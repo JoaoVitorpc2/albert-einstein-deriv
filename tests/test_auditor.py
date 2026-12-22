@@ -127,6 +127,31 @@ class ProfessorEinsteinTests(unittest.TestCase):
         self.assertEqual(professor.active_model, "baseline")
         self.assertEqual(professor.snapshot()["promotion_history"][-1]["action"], "ROLLBACK")
 
+    def test_trade_audit_calculates_expected_value_and_context_performance(self):
+        professor = ProfessorEinstein()
+        result = professor.record_trade(
+            trade_id="contract-ev",
+            forecast_id="forecast-ev",
+            direction="EVEN",
+            stake=1.0,
+            profit=-1.0,
+            symbol="R_10",
+            context_key="R_10|balanced|convergent",
+            prediction_probability=0.7,
+            ask_price=1.0,
+            payout=1.8,
+            votes_for=5,
+        )
+        self.assertFalse(result["duplicate"])
+        trade = result["trade"]
+        self.assertAlmostEqual(trade["expected_value"], 0.26)
+        self.assertAlmostEqual(trade["trade_brier"], 0.49)
+        report = professor.snapshot()["trades"]
+        self.assertAlmostEqual(report["average_expected_value"], 0.26)
+        self.assertAlmostEqual(report["executed_contract_brier"], 0.49)
+        self.assertEqual(report["context_performance"][0]["direction"], "EVEN")
+        self.assertEqual(report["confidence_buckets"]["70–79%"]["n"], 1)
+
     def test_trade_results_are_idempotent_and_persisted(self):
         professor = ProfessorEinstein()
         first = professor.record_trade(
