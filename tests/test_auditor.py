@@ -33,6 +33,7 @@ class ProfessorEinsteinTests(unittest.TestCase):
             "context_key": "R_10|context-a",
             "baseline_p_even": 0.7,
             "challenger_p_even": 0.7,
+            "agent_weights": {"core:10": 0.25, "direction:10": 0.5},
             "agent_predictions": _agents_for(0.7),
         }
         professor.resolve(pending, target_even=True, actual_digit=2)
@@ -40,6 +41,9 @@ class ProfessorEinsteinTests(unittest.TestCase):
         self.assertEqual(report["evaluated_forecasts"], 1)
         self.assertEqual(len([x for x in report["agent_metrics"] if x["samples"] == 1]), 18)
         self.assertEqual(report["experience_memory"][0]["actual_parity"], "EVEN")
+        self.assertEqual(report["current_context_key"], "R_10|context-a")
+        self.assertEqual(report["matched_experiences"][0]["forecast_id"], "f-1")
+        self.assertEqual(report["experience_memory"][0]["agent_weights"]["core:10"], 0.25)
 
     def test_contextual_reliability_prefers_agent_with_better_brier(self):
         professor = ProfessorEinstein()
