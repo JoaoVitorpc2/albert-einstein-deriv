@@ -1,0 +1,1284 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="description" content="Albert Einstein AI: agentes neurais multijanelas, validação histórica walk-forward e execução restrita à conta demo Deriv.">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <title>Albert Einstein AI · Deriv Even/Odd</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg:#080d19; --panel:#111a2c; --panel2:#0d1525; --line:#25334b;
+      --text:#edf3ff; --muted:#92a1bb; --blue:#74a7ff; --green:#35d39a;
+      --red:#ff7185; --yellow:#f6c85f; --radius:18px;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:radial-gradient(circle at 20% 0%,#142342 0,transparent 34%),var(--bg);color:var(--text);font:15px/1.45 Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+    button,input,select{font:inherit}
+    .wrap{width:min(100%,1120px);margin:0 auto;padding:18px 14px 40px}
+    header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}
+    .brand{display:flex;align-items:center;gap:11px}
+    .logo{height:42px;width:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#5f96ff,#2851a2);font-weight:900;font-size:19px;box-shadow:0 8px 25px #2753aa55}
+    h1{font-size:19px;line-height:1.1;margin:0;font-weight:850;letter-spacing:-.4px}
+    .sub{font-size:11px;color:var(--muted);margin-top:4px}
+    .status{display:flex;align-items:center;gap:7px;padding:8px 11px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;white-space:nowrap}
+    .dot{width:8px;height:8px;border-radius:50%;background:#77849a}.dot.on{background:var(--green);box-shadow:0 0 12px #35d39a99}
+    .grid{display:grid;grid-template-columns:1.15fr .85fr;gap:14px;align-items:start}
+    .stack{display:grid;gap:14px;min-width:0}
+    .card{background:linear-gradient(180deg,#121d31,#0e1727);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:0 10px 28px #0003;min-width:0}
+    .card h2{font-size:14px;text-transform:uppercase;letter-spacing:.8px;color:#b8c8e3;margin:0 0 13px;font-weight:800}
+    .topline{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px}
+    .topline h2{margin:0}
+    .tag{font-size:10px;color:var(--blue);border:1px solid #31558a;background:#14294a;padding:4px 8px;border-radius:99px;white-space:nowrap}
+    .signal{min-height:205px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;border:1px solid #2b4165;background:radial-gradient(circle at 50% 0%,#1b3155,#101b2e 70%);border-radius:16px;padding:18px 10px}
+    .signal-label{font-size:11px;text-transform:uppercase;letter-spacing:1.2px;color:var(--muted)}
+    .signal-main{font-size:36px;line-height:1;font-weight:950;letter-spacing:-1.2px;margin:12px 0 7px}
+    .signal-main.even{color:var(--green)} .signal-main.odd{color:#ff9a72} .signal-main.wait{color:#b7c4d8;font-size:28px}
+    .confidence{font-size:14px;color:#d8e4f8}.signal-note{font-size:11px;color:var(--muted);margin-top:8px;max-width:340px}
+    .bars{display:grid;gap:10px;margin-top:15px}
+    .barrow{display:grid;grid-template-columns:45px 1fr 43px;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+    .bar{height:9px;background:#27364e;border-radius:20px;overflow:hidden}.fill{height:100%;width:50%;border-radius:20px;transition:width .2s}.fill.even{background:var(--green)}.fill.odd{background:#ff9a72}
+    .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
+    .kpi{background:var(--panel2);border:1px solid var(--line);border-radius:13px;padding:12px 10px;min-width:0}
+    .kpi .v{font-size:21px;font-weight:850;letter-spacing:-.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .kpi .l{font-size:10px;color:var(--muted);margin-top:4px;text-transform:uppercase;letter-spacing:.45px}
+    .formgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    label{display:block;font-size:11px;color:var(--muted);margin:0 0 5px}
+    input,select{width:100%;background:#091221;border:1px solid #31415c;border-radius:10px;padding:11px 10px;color:var(--text);outline:none;min-height:43px}
+    input:focus,select:focus{border-color:#6c9eff;box-shadow:0 0 0 2px #6c9eff20}
+    input[type=checkbox]{width:18px;height:18px;min-height:0;accent-color:#65a1ff}
+    .field{min-width:0}
+    .buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    button{border:0;border-radius:11px;padding:11px 14px;color:white;font-weight:800;font-size:12px;background:#315b9d;cursor:pointer;min-height:42px}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    button.secondary{background:#24334b;border:1px solid #3a4e6e;color:#d9e5f9}
+    button.green{background:#157b5c}button.stop{background:#9b3548}button.small{padding:8px 10px;min-height:34px}
+    .hint{font-size:11px;color:var(--muted);margin:9px 0 0}
+    .switchrow{display:flex;align-items:center;gap:9px;margin-top:13px;padding:11px;background:#0b1423;border:1px solid var(--line);border-radius:12px}
+    .switchrow strong{display:block;font-size:12px}.switchrow span{display:block;color:var(--muted);font-size:10px;margin-top:2px}
+    .tickstrip{display:flex;gap:6px;overflow-x:auto;padding:2px 0 5px;scrollbar-width:thin}
+    .digit{flex:0 0 31px;height:35px;border:1px solid var(--line);border-radius:9px;display:grid;place-items:center;font-weight:850;background:#0b1423;font-size:14px}
+    .digit.e{color:var(--green);border-color:#236c58}.digit.o{color:#ff9a72;border-color:#825044}
+    .metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .metric{padding:10px;border-radius:11px;background:#0b1423;border:1px solid var(--line)}
+    .metric b{font-size:17px}.metric small{display:block;font-size:10px;color:var(--muted);margin-top:3px}
+    .log{max-height:285px;overflow:auto;display:grid;gap:6px}
+    .logitem{display:grid;grid-template-columns:58px 1fr auto;gap:8px;align-items:center;font-size:11px;border-bottom:1px solid #233149;padding:7px 1px}
+    .logitem:last-child{border-bottom:0}.muted{color:var(--muted)}.win{color:var(--green)}.loss{color:var(--red)}
+    .notice{font-size:11px;color:#c3d1e6;background:#111e32;border:1px solid #344969;border-radius:12px;padding:11px;margin-top:13px}
+    .warning{color:#f5d58a;border-color:#6c5730;background:#2a2416}
+    details summary{cursor:pointer;color:#cfdbef;font-size:12px;font-weight:800;list-style:none;display:flex;justify-content:space-between;align-items:center}
+    details summary::-webkit-details-marker{display:none}
+    .detailsbody{margin-top:14px}
+    .footer{text-align:center;color:#7586a1;font-size:10px;margin:17px 4px 0}
+    .forecast-list{display:grid;gap:7px;max-height:330px;overflow:auto}
+    .forecast-row{display:grid;grid-template-columns:1.1fr .8fr .75fr;gap:8px;align-items:center;padding:9px 8px;border-bottom:1px solid #233149;font-size:11px}
+    .forecast-row:last-child{border-bottom:0}
+    .forecast-row small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+    .forecast-row .forecast-result{text-align:right;font-weight:800}
+    .corr-section{margin-top:13px}
+    .corr-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:10px;background:#091221}
+    .corr-table{border-collapse:collapse;min-width:520px;width:100%;font-size:10px;text-align:center}
+    .corr-table th,.corr-table td{padding:7px 6px;border-bottom:1px solid #233149;border-right:1px solid #233149;white-space:nowrap}
+    .corr-table th{color:#c4d3ea;background:#111d30;font-weight:800}
+    .corr-table tr:last-child td{border-bottom:0}
+    .corr-table td:first-child{font-weight:800;color:#c4d3ea;background:#111d30}
+    .corr-strong{color:#ff9a72}.corr-medium{color:#f6c85f}.corr-low{color:#67d8ac}.corr-neutral{color:var(--muted)}
+    .corr-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:10px;color:var(--muted);margin-top:7px}
+    .corr-module-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+    .corr-module{background:#0b1423;border:1px solid var(--line);border-radius:10px;padding:9px;min-width:0}
+    .corr-module b{font-size:12px}.corr-module small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+    @media(max-width:390px){.corr-module-grid{grid-template-columns:1fr}}
+    .hidden{display:none!important}
+    @media(max-width:820px){.grid{grid-template-columns:1fr}.wrap{padding:14px 11px 30px}.kpis{grid-template-columns:repeat(2,1fr)}.signal{min-height:190px}}
+    @media(max-width:390px){.formgrid{grid-template-columns:1fr}.status{font-size:10px;padding:7px 8px}.brand h1{font-size:17px}.card{padding:13px}.kpi .v{font-size:19px}}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">AE</div><div><h1>ALBERT EINSTEIN AI</h1><div class="sub">Conselho multiagente · Deriv Even / Odd</div></div></div>
+    <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Desconectado</span></div>
+  </header>
+
+  <div class="grid">
+    <main class="stack">
+      <section class="card">
+        <div class="topline"><h2>Previsão em tempo real</h2><span class="tag" id="modeTag">SEM CONEXÃO</span></div>
+        <div class="signal">
+          <div class="signal-label" id="signalLabel">Aguardando dados do mercado</div>
+          <div class="signal-main wait" id="signalMain">AGUARDANDO</div>
+          <div class="confidence" id="confidence">—</div>
+          <div class="signal-note" id="signalNote">Conecte-se para carregar o histórico e iniciar o replay da Máquina do Tempo.</div>
+        </div>
+        <div class="bars">
+          <div class="barrow"><span>PAR</span><div class="bar"><div id="evenBar" class="fill even" style="width:50%"></div></div><b id="evenPct">50,0%</b></div>
+          <div class="barrow"><span>ÍMPAR</span><div class="bar"><div id="oddBar" class="fill odd" style="width:50%"></div></div><b id="oddPct">50,0%</b></div>
+        </div>
+      </section>
+
+      <section class="kpis">
+        <div class="kpi"><div class="v" id="accuracy">—</div><div class="l">Acerto do modelo</div></div>
+        <div class="kpi"><div class="v" id="forecastCount">0</div><div class="l">Previsões avaliadas</div></div>
+        <div class="kpi"><div class="v" id="tradeCount">0</div><div class="l">Operações demo</div></div>
+        <div class="kpi"><div class="v" id="sessionPL">0.00</div><div class="l">Resultado demo</div></div>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Últimos dígitos</h2><span class="tag" id="tickCounter">0 ticks</span></div>
+        <div class="tickstrip" id="digitStrip"><span class="muted">Sem dados ainda.</span></div>
+        <p class="hint">Verde = par · Laranja = ímpar. O dígito é extraído da cotação conforme a precisão informada pela Deriv.</p>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Aprendizado e validação</h2><span class="tag">FEEDBACK CONTÍNUO</span></div>
+        <div class="metrics">
+          <div class="metric"><b id="recentAccuracy">—</b><small>Acerto nas últimas 250 previsões</small></div>
+          <div class="metric"><b id="brierScore">—</b><small>Brier recente · últimas 250 previsões</small><small id="brierComparison">Referência aleatória: 0,25000</small></div>
+          <div class="metric"><b id="evenSamples">0</b><small>Par observados</small></div>
+          <div class="metric"><b id="oddSamples">0</b><small>Ímpar observados</small></div>
+        </div>
+        <div class="notice">Seis redes neurais especializadas analisam 10, 25, 50, 75, 100 e até 1.000 ticks. Um Conselho Einstein aprende a combinar as seis previsões com feedback do próximo dígito real. A direção exige maioria mínima de 4/6; a probabilidade do conselho é usada na avaliação de payout. Cada previsão é pontuada somente quando chega o tick seguinte. Nenhum padrão histórico garante vantagem em uma sequência aleatória.</div>
+        <div class="switchrow"><input type="checkbox" id="brierRequirement" checked><div><strong>Exigir Brier abaixo de 0,25000 para operar</strong><span>Filtro adicional opcional. A direção vem da maioria mínima de 4 das 6 redes; a análise ainda exige amostra mínima, sincronização correta e validação matemática.</span></div></div>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Rede neural multijanelas</h2><span class="tag">6 MÓDULOS</span></div>
+        <div id="neuralWindows" class="metrics">
+          <div class="metric"><b>10 ticks</b><small>Aguardando conexão neural</small></div>
+          <div class="metric"><b>25 ticks</b><small>Aguardando conexão neural</small></div>
+          <div class="metric"><b>50 ticks</b><small>Aguardando conexão neural</small></div>
+          <div class="metric"><b>75 ticks</b><small>Aguardando conexão neural</small></div>
+          <div class="metric"><b>100 ticks</b><small>Aguardando conexão neural</small></div>
+          <div class="metric"><b>1000 ticks</b><small>Aguardando conexão neural</small></div>
+        </div>
+        <div id="neuralGuardian" class="notice warning">Neural Math Guardian: aguardando dados do servidor.</div>
+        <p class="hint" id="neuralLatency">Latência do motor: aguardando a primeira resposta.</p>
+        <p class="hint">Cada janela utiliza escalas e hiperparâmetros próprios. Os pesos do ensemble consideram desempenho recente, contribuição incremental e redundância observada; o Conselho Einstein aprende com os erros conjuntos de todas as redes.</p>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Máquina do Tempo</h2><span class="tag" id="timeMachineStatus">AGUARDANDO HISTÓRICO</span></div>
+        <div class="metrics" id="timeMachinePanel"><div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Teste fora da amostra</small></div><div class="metric"><b>—</b><small>Brier de teste</small></div><div class="metric"><b>—</b><small>Wilson 95% (decisões)</small></div></div>
+        <div class="notice warning" id="timeMachineReason">Carregue o histórico de ticks para executar o replay temporal.</div>
+        <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
+        <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
+        <p class="hint">A Máquina do Tempo faz replay prequential: cada previsão usa apenas ticks anteriores, e o resultado futuro só entra no treinamento depois de ser observado. Ela não reutiliza o mesmo período como treino e teste.</p>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Correlação e diversidade</h2><span class="tag" id="correlationStatus">AGUARDANDO DADOS</span></div>
+        <div id="correlationSummary" class="notice warning">A matriz será preenchida após pelo menos 30 previsões completas da arquitetura atual.</div>
+        <div id="correlationDiagnostics">
+          <div class="muted">Aguardando previsões avaliadas das seis janelas.</div>
+        </div>
+        <p class="hint">Correlação positiva de probabilidade mede movimentos no mesmo sentido e possível redundância; valores negativos podem indicar previsões complementares. Concordância mede sinais iguais. Correlação de erros mede se erram juntos. Contribuição leave-one-out compara o ensemble completo com a retirada de cada rede. A matriz refere-se ao ativo atualmente selecionado; escolha R_10, R_25, R_50, R_75 ou R_100 para ver cada série separadamente. Esses indicadores não provam independência ou capacidade de prever o próximo dígito.</p>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Previsões salvas automaticamente</h2><span class="tag" id="forecastSavedCount">0 salvas</span></div>
+        <div class="forecast-list" id="savedForecastList"><div class="muted">Carregando previsões salvas...</div></div>
+        <div class="notice warning" id="forecastStorageStatus">Verificando armazenamento de previsões...</div>
+        <p class="hint">O servidor registra cada previsão e seu resultado posterior. O painel recupera automaticamente o histórico ao abrir, usando o mesmo navegador/identificador de sessão.</p>
+      </section>
+
+      <section class="card">
+        <div class="topline"><h2>Histórico de eventos</h2><button class="secondary small" id="clearLog">Limpar tela</button></div>
+        <div class="log" id="eventLog"><div class="muted">Os eventos aparecerão aqui.</div></div>
+      </section>
+    </main>
+
+    <aside class="stack">
+      <section class="card">
+        <h2>Configuração da análise</h2>
+        <div class="formgrid">
+          <div class="field"><label for="symbol">Ativo sintético</label><select id="symbol"><option>R_10</option><option>R_25</option><option>R_50</option><option>R_75</option><option>R_100</option></select></div>
+          <div class="field"><label for="minSamples">Mínimo de previsões para operar</label><select id="minSamples"><option value="150">150</option><option value="250" selected>250</option><option value="400">400</option><option value="600">600</option></select></div>
+          <div class="field"><label for="stake">Stake base (operação inicial)</label><input id="stake" type="number" min="0.35" step="0.01" value="0.35" inputmode="decimal"></div>
+          <div class="field"><label for="martingaleMultiplier">Multiplicador após derrota</label><input id="martingaleMultiplier" type="text" value="2,20x" readonly aria-readonly="true"></div>
+          <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" step="0.01" value="1.05" inputmode="decimal"></div>
+          <div class="field"><label for="minEdge">Margem de consenso acima do ponto de equilíbrio</label><select id="minEdge"><option value="0.01">1%</option><option value="0.02">2%</option><option value="0.025" selected>2,5%</option><option value="0.04">4%</option></select></div>
+        </div>
+        <p class="hint">A direção exige maioria mínima de 4/6. Na validação do payout, o bot compara a probabilidade estimada para o lado escolhido com o ponto de equilíbrio da proposta + margem. A votação é concordância entre agentes, não probabilidade de vitória. O envio é limitado pelo intervalo de segurança da API e por uma operação aberta por vez. O martingale é limitado a dois aumentos, com pausa após três derrotas consecutivas e limite de perda da sessão.</p>
+      </section>
+
+      <section class="card">
+        <h2>Conexão com a Deriv</h2>
+        <div class="buttons" style="margin-top:0">
+          <button class="secondary" id="connectMarket">Conectar análise grátis</button>
+          <button class="green" id="showDemo">Conectar conta demo</button>
+        </div>
+        <p class="hint">A análise de ticks funciona sem token. Para operar, conecte uma conta demonstração Deriv.</p>
+        <div id="demoBox" class="hidden" style="margin-top:14px">
+          <div class="field"><label for="appId">App ID da aplicação Deriv</label><input id="appId" type="text" inputmode="text" autocomplete="off" placeholder="App ID"></div>
+          <div class="field" style="margin-top:9px"><label for="apiToken">Token pessoal (PAT) com permissão trade</label><input id="apiToken" type="password" autocomplete="off" placeholder="Cole seu token da Deriv"></div>
+          <div class="buttons"><button class="secondary" id="loadAccounts">Carregar contas demo</button></div>
+          <div class="field" style="margin-top:9px"><label for="account">Conta demonstração</label><select id="account" disabled><option value="">Carregue suas contas primeiro</option></select></div>
+          <div class="buttons"><button class="green" id="connectDemo" disabled>Conectar à demo</button><button class="secondary" id="cancelDemo">Cancelar</button></div>
+          <p class="hint">A conta real é rejeitada pelo servidor. O token é usado apenas para solicitar uma conexão temporária e não é gravado pelo aplicativo.</p>
+        </div>
+        <div class="notice warning">Este projeto está bloqueado para contas reais. Teste em demonstração antes de considerar qualquer uso financeiro.</div>
+      </section>
+
+      <section class="card">
+        <h2>Controle de operações</h2>
+        <div class="switchrow"><input type="checkbox" id="autoTrade"><div><strong>Operar automaticamente na DEMO</strong><span>Começa desligado. Só funciona após conectar uma conta demo.</span></div></div>
+        <div class="buttons"><button class="stop" id="stopBot" disabled>Parar bot</button><button class="secondary" id="disconnect" disabled>Desconectar</button></div>
+        <div class="metrics" style="margin-top:12px">
+          <div class="metric"><b id="wins">0</b><small>Vitórias demo</small></div>
+          <div class="metric"><b id="losses">0</b><small>Derrotas demo</small></div>
+          <div class="metric"><b id="nextStake">0,35</b><small>Próxima stake estimada</small></div>
+          <div class="metric"><b id="martingaleLevel">0/2</b><small>Nível do martingale</small></div>
+        </div>
+        <p class="hint" id="martingaleStatus">Martingale aguardando a primeira operação.</p>
+        <p class="hint" id="riskState">Sem limite fixo de quantidade de operações. Proteções: limite de perda da sessão, até dois aumentos de martingale, pausa após três derrotas consecutivas e uma posição de cada vez.</p>
+      </section>
+
+      <section class="card">
+        <details>
+          <summary>Como configurar sua API Deriv <span>＋</span></summary>
+          <div class="detailsbody">
+            <p class="hint">1. Entre em developers.deriv.com e registre uma aplicação do tipo Personal Access Token (PAT).</p>
+            <p class="hint">2. Gere um token com o escopo <b>trade</b>. Não compartilhe o token nem a senha da Deriv.</p>
+            <p class="hint">3. Informe o App ID e o token acima. O bot consulta suas contas e mostra somente as contas demo compatíveis.</p>
+            <p class="hint">4. Escolha a conta demo e conecte. O bot carrega o histórico e começa a validar previsões.</p>
+          </div>
+        </details>
+      </section>
+    </aside>
+  </div>
+  <div class="footer">Deriv Even/Odd AI · Ferramenta experimental de análise · Não garante lucro nem taxa de acerto.</div>
+</div>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
+  // Multiplicador fixo solicitado. O martingale é limitado a dois aumentos
+  // após a stake base; a trava de três derrotas seguidas continua ativa.
+  const MARTINGALE_MULTIPLIER = 2.20;
+  const MAX_MARTINGALE_LEVELS = 2;
+  const MAX_CONSECUTIVE_LOSSES = 3;
+  const state = {
+    ws:null, mode:'off', symbol:'R_10', pipSize:2, history:[], lastDigit:null,
+    subscriptionId:null, balance:null, currency:null, balanceRequested:false, lastPrediction:null,
+    pendingProposal:null, activeContract:null, auto:false, paused:false,
+    tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
+    log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000, lastTradeRequestAt:0,
+    pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
+    manualDisconnect:false, lastTickAt:0, demoAuth:null,
+    martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
+    contractSubscriptionId:null, settledContractIds:new Set(),
+    neuralClientId:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
+    neuralGeneration:0, neuralBlocked:false, savedForecasts:[], forecastTotal:0,
+    persistenceStatus:null, requireBrierImprovement:true, localBrierPolicyAvailable:false,
+    lastCorrelationRenderSeq:null
+  };
+  const STORE_KEY='derivEvenOddAI_v1';
+  let store={learners:{}};
+  try { store=Object.assign(store,JSON.parse(localStorage.getItem(STORE_KEY)||'{}')); } catch(_) {}
+  if(!store.learners) store.learners={};
+  const NEURAL_CLIENT_KEY='derivEvenOddNeuralClient_v2';
+  const BRIER_POLICY_KEY='derivEvenOddBrierPolicy_v1';
+  try{
+    const savedPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);
+    if(savedPolicy!==null){state.requireBrierImprovement=savedPolicy!=='false';state.localBrierPolicyAvailable=true;}
+    $('brierRequirement').checked=state.requireBrierImprovement;
+  }catch(_){}
+  try{
+    let savedClient=localStorage.getItem(NEURAL_CLIENT_KEY);
+    if(!savedClient){
+      savedClient=(window.crypto&&window.crypto.randomUUID)?window.crypto.randomUUID().replace(/-/g,''):(String(Date.now())+String(Math.random()).slice(2));
+      localStorage.setItem(NEURAL_CLIENT_KEY,savedClient);
+    }
+    state.neuralClientId=savedClient;
+  }catch(_){state.neuralClientId='client'+String(Date.now())+String(Math.random()).slice(2);}
+
+  function saveStore(){
+    try { localStorage.setItem(STORE_KEY,JSON.stringify(store)); } catch(_) { addLog('Não foi possível salvar o aprendizado neste navegador.','warn'); }
+  }
+  function roundStake(value){
+    if(!Number.isFinite(value))return NaN;
+    return Math.round((value+Number.EPSILON)*100)/100;
+  }
+  function getBaseStake(){
+    const value=Number($('stake').value);
+    return Number.isFinite(value)?value:NaN;
+  }
+  function getNextStake(){
+    const base=getBaseStake();
+    const step=Number(state.session.martingaleStep)||0;
+    if(!Number.isFinite(base)||base<0.35||step<0||step>MAX_MARTINGALE_LEVELS)return NaN;
+    return roundStake(base*Math.pow(MARTINGALE_MULTIPLIER,step));
+  }
+  function renderMartingaleStatus(){
+    const amount=getNextStake();
+    const step=Number(state.session.martingaleStep)||0;
+    if($('nextStake'))$('nextStake').textContent=Number.isFinite(amount)?amount.toFixed(2).replace('.',','):'BLOQ.';
+    if($('martingaleLevel'))$('martingaleLevel').textContent=`${step}/${MAX_MARTINGALE_LEVELS}`;
+    if($('martingaleStatus')){
+      if(step===0)$('martingaleStatus').textContent='Nível base: próxima entrada usa a stake inicial.';
+      else if(Number.isFinite(amount))$('martingaleStatus').textContent=`Após ${step} derrota(s), próxima entrada calculada em ${amount.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x por nível).`;
+      else $('martingaleStatus').textContent='Progressão bloqueada: limite de níveis do martingale atingido.';
+    }
+  }
+  function makeMartingaleStorageKey(accountId,symbol){
+    return `derivEvenOddMartingale_v2:${String(accountId||'unknown')}:${String(symbol||'R_10')}`;
+  }
+  function persistMartingaleState(){
+    if(!state.martingaleStorageKey)return;
+    try{
+      const payload={
+        trades:state.session.trades,wins:state.session.wins,losses:state.session.losses,
+        pl:state.session.pl,lossStreak:state.session.lossStreak,
+        martingaleStep:state.session.martingaleStep,lastStake:state.session.lastStake,
+        activeContract:state.activeContract,activeContractMeta:state.activeContractMeta,
+        settledIds:Array.from(state.settledContractIds).slice(-50),savedAt:Date.now()
+      };
+      localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));
+    }catch(e){addLog('Não foi possível salvar o estado do martingale neste navegador.','warn');}
+  }
+  function loadMartingaleState(accountId,symbol){
+    state.martingaleStorageKey=makeMartingaleStorageKey(accountId,symbol);
+    try{
+      const saved=JSON.parse(localStorage.getItem(state.martingaleStorageKey)||'null');
+      state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
+      state.activeContract=null;state.activeContractMeta=null;state.settledContractIds=new Set();
+      if(saved&&typeof saved==='object'){
+        for(const key of ['trades','wins','losses','pl','lossStreak','lastStake']){
+          const n=Number(saved[key]);if(Number.isFinite(n))state.session[key]=n;
+        }
+        const step=Number(saved.martingaleStep);
+        if(Number.isInteger(step)&&step>=0&&step<=MAX_MARTINGALE_LEVELS+1)state.session.martingaleStep=step;
+        if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
+        if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
+        if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
+        addLog(`Martingale restaurado para ${symbol}: nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+      }else addLog(`Martingale iniciado na stake-base para ${symbol}.`);
+    }catch(e){
+      state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
+      state.activeContract=null;state.activeContractMeta=null;state.settledContractIds=new Set();
+      addLog('Estado salvo do martingale inválido; sessão reiniciada na stake-base.','warn');
+    }
+    renderStats();
+  }
+  function isApiTrue(value){return value===true||value===1||value==='1';}
+  function isContractSettled(contract){
+    const status=String(contract.status||'').toLowerCase();
+    return isApiTrue(contract.is_sold)||isApiTrue(contract.is_expired)||
+      ['won','lost','sold','expired','settled','closed'].includes(status);
+  }
+  function freshLearner(){return {w:[0,0,0,0,0,0,0,0],n:0,correct:0,brier:0,even:0,odd:0,rolling:[],last100:[]};}
+  function getLearner(symbol){
+    if(!store.learners[symbol]) store.learners[symbol]=freshLearner();
+    const l=store.learners[symbol];
+    if(!Array.isArray(l.w)||l.w.length!==8) store.learners[symbol]=freshLearner();
+    return store.learners[symbol];
+  }
+  state.learner=getLearner(state.symbol);
+
+  function addLog(message,type='info'){
+    const time=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    state.log.unshift({time,message,type}); state.log=state.log.slice(0,45);
+    $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'ERRO':x.type==='warn'?'!':''}</b></div>`).join('');
+  }
+  function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+  function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');}
+  function setMode(mode){state.mode=mode;$('modeTag').textContent=mode==='demo'?'CONTA DEMO':mode==='public'?'ANÁLISE PÚBLICA':'SEM CONEXÃO';$('disconnect').disabled=mode==='off';$('stopBot').disabled=mode==='off';}
+  function send(obj){if(state.ws&&state.ws.readyState===WebSocket.OPEN)state.ws.send(JSON.stringify(obj));else addLog('Conexão WebSocket indisponível.','warn');}
+  function nextId(){state.requestSeq+=1;return state.requestSeq;}
+  function clearConnectionTimers(){
+    if(state.pingTimer){clearInterval(state.pingTimer);state.pingTimer=null;}
+    if(state.staleTimer){clearInterval(state.staleTimer);state.staleTimer=null;}
+    if(state.reconnectTimer){clearTimeout(state.reconnectTimer);state.reconnectTimer=null;}
+  }
+  function startConnectionKeepalive(ws){
+    if(state.pingTimer)clearInterval(state.pingTimer);
+    // A Deriv recomenda enviar ping periódico para manter o WebSocket ativo.
+    state.pingTimer=setInterval(()=>{
+      if(state.ws===ws&&ws.readyState===WebSocket.OPEN){
+        try{ws.send(JSON.stringify({ping:1,req_id:nextId()}));}
+        catch(_){try{ws.close();}catch(__){}}
+      }
+    },30000);
+    if(state.staleTimer)clearInterval(state.staleTimer);
+    state.staleTimer=setInterval(()=>{
+      if(state.ws!==ws||ws.readyState!==WebSocket.OPEN)return;
+      if(state.lastTickAt&&Date.now()-state.lastTickAt>65000){
+        addLog('O fluxo de ticks ficou sem atualização por mais de 65 segundos. Reconectando.','warn');
+        try{ws.close();}catch(_){}
+      }
+    },10000);
+  }
+  function scheduleReconnect(mode){
+    if(state.manualDisconnect||state.reconnectTimer)return;
+    if(mode==='demo'&&!state.demoAuth){
+      status('Reconexão necessária',false);
+      addLog('A conexão demo caiu. Reconecte novamente informando seu PAT; ele não foi salvo no aparelho.','warn');
+      return;
+    }
+    if(state.reconnectAttempts>=6){
+      status('Reconexão necessária',false);
+      addLog('Não foi possível restabelecer a conexão após 6 tentativas. Reconecte manualmente.','warn');
+      return;
+    }
+    const attempt=state.reconnectAttempts++;
+    const delay=Math.min(30000,1000*Math.pow(2,attempt))+Math.floor(Math.random()*500);
+    status('Reconectando…',false);
+    addLog(`Conexão interrompida. Nova tentativa em ${(delay/1000).toFixed(1)} s.`,'warn');
+    state.reconnectTimer=setTimeout(async()=>{
+      state.reconnectTimer=null;
+      if(state.manualDisconnect)return;
+      try{
+        if(mode==='public'){
+          connectSocket(PUBLIC_WS,'public',true);
+        }else{
+          const auth=state.demoAuth;
+          if(!auth)throw new Error('Credenciais temporárias da demo indisponíveis.');
+          const data=await apiPost('/api/otp',{token:auth.token,app_id:auth.appId,account_id:auth.accountId});
+          if(data.mode!=='demo'||!String(data.url).includes('/ws/demo?'))throw new Error('A Deriv não autorizou uma nova sessão demo.');
+          state.demoUrl=data.url;
+          connectSocket(data.url,'demo',true);
+        }
+      }catch(e){
+        addLog(`Falha na reconexão: ${e.message}`,'warn');
+        scheduleReconnect(mode);
+      }
+    },delay);
+  }
+  function lastDigitFromQuote(quote,pipSize){
+    const n=Number(quote); if(!Number.isFinite(n)) return null;
+    const p=Math.max(0,Math.min(10,Number(pipSize)||0));
+    const str=n.toFixed(p).replace(/\D/g,'');
+    return str.length?Number(str[str.length-1]):null;
+  }
+  function features(history){
+    const n=history.length, last=(k)=>history[n-k]===undefined?0:(history[n-k]%2===0?1:-1);
+    const mean=(len)=>{const a=history.slice(-len);return a.length?a.reduce((s,d)=>s+(d%2===0?1:0),0)/a.length:0.5;};
+    let run=0;if(n){const p=history[n-1]%2;for(let i=n-1;i>=0&&history[i]%2===p;i--)run++;run=Math.min(run,8)*(p===0?1:-1)/8;}
+    const lastCentered=n?(history[n-1]-4.5)/4.5:0;
+    return [1,last(1),last(2),last(3),(mean(20)-.5)*2,(mean(60)-.5)*2,run,lastCentered];
+  }
+  function sigmoid(x){return 1/(1+Math.exp(-Math.max(-20,Math.min(20,x))));}
+  function predictNext(){
+    const l=state.learner, x=features(state.history); let z=0;
+    for(let i=0;i<x.length;i++)z+=l.w[i]*x[i];
+    const raw=sigmoid(z);
+    // Pull early predictions toward 50% until enough out-of-sample feedback exists.
+    const shrink=Math.min(1,Math.max(0,l.n/250));
+    const pEven=.5+(raw-.5)*shrink;
+    return {x,pEven,createdAt:Date.now()};
+  }
+  function learnFromOutcome(digit){
+    if(state.lastPrediction){
+      const l=state.learner, y=digit%2===0?1:0, pred=state.lastPrediction.pEven, err=y-pred;
+      l.n+=1;if((pred>=.5)===(y===1))l.correct+=1;
+      l.brier+=(pred-y)*(pred-y);
+      l.rolling.push({hit:(pred>=.5)===(y===1),brier:(pred-y)*(pred-y)});
+      if(l.rolling.length>300)l.rolling.shift();
+      const rate=.035; // online logistic gradient descent
+      for(let i=0;i<l.w.length;i++)l.w[i]=Math.max(-4,Math.min(4,l.w[i]+rate*err*state.lastPrediction.x[i]));
+      if(l.n%15===0)saveStore();
+    }
+    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
+  }
+  function updatePredictionUI(pred){
+    if(!pred||!Number.isFinite(pred.pEven)){
+      $('signalLabel').textContent='Aguardando análise neural';
+      $('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';
+      $('confidence').textContent='—';$('signalNote').textContent='Conecte o fluxo de ticks para iniciar as seis janelas.';
+      return;
+    }
+    const p=pred.pEven, odd=1-p, evenPct=(p*100).toFixed(1),oddPct=(odd*100).toFixed(1);
+    $('evenBar').style.width=evenPct+'%';$('oddBar').style.width=oddPct+'%';$('evenPct').textContent=evenPct.replace('.',',')+'%';$('oddPct').textContent=oddPct.replace('.',',')+'%';
+    const decision=pred.decision||'WAIT';
+    const side=decision==='EVEN'?'PAR':decision==='ODD'?'ÍMPAR':'SEM MAIORIA';
+    const neural=state.neuralResult;
+    const samples=neural?Number(neural.forecast_count||0):Number(pred.samples||0);
+    const minimum=Math.max(250,Number($('minSamples').value)||250);
+    const eligible=Boolean(neural&&neural.eligible_for_demo_trade);
+    const votesEven=Number(pred.votesEven??neural?.ensemble?.votes_even??0);
+    const votesOdd=Number(pred.votesOdd??neural?.ensemble?.votes_odd??0);
+    const votesNeutral=Number(pred.votesNeutral??neural?.ensemble?.votes_neutral??0);
+    $('signalLabel').textContent=decision==='WAIT'?'VOTAÇÃO DAS SEIS REDES — SEM MAIORIA':'MAIORIA DAS SEIS REDES PARA O PRÓXIMO TICK';
+    $('signalMain').textContent=side;
+    $('signalMain').className='signal-main '+(decision==='EVEN'?'even':decision==='ODD'?'odd':'wait');
+    $('confidence').textContent=`Votos: PAR ${votesEven}/6 · ÍMPAR ${votesOdd}/6 · neutros ${votesNeutral} | Prob. combinada: PAR ${evenPct.replace('.',',')}% / ÍMPAR ${oddPct.replace('.',',')}%`;
+    if(eligible){
+      $('signalNote').textContent=state.mode==='demo'&&!state.auto
+        ?'Maioria aprovada (mínimo 4/6). Para enviar ordens, ative a DEMO. A proposta será comparada com a probabilidade estimada do Conselho Einstein e o ponto de equilíbrio + margem.'
+        :'Maioria aprovada (mínimo 4/6). A probabilidade do Conselho Einstein precisa superar o ponto de equilíbrio + margem. A concordância entre agentes não é uma taxa real de acerto.';
+    }else if(neural&&neural.trade_block_reason){
+      $('signalNote').textContent=neural.trade_block_reason+` (${samples}/${minimum} previsões avaliadas).`;
+    }else if(decision==='WAIT'){
+      $('signalNote').textContent='Nenhum lado alcançou 4 votos. O sistema recalcula a votação a cada novo tick e não força uma direção.';
+    }else{
+      $('signalNote').textContent=`Sinal por maioria identificado. Aguardando ${samples}/${minimum} previsões avaliadas e os filtros restantes.`;
+    }
+  }
+
+  function correlationTone(value, percent=false){
+    if(value===null||value===undefined||!Number.isFinite(Number(value)))return 'corr-neutral';
+    const v=Math.abs(Number(value));
+    const threshold=percent?0.75:0.75;
+    if(v>=threshold)return 'corr-strong';
+    if(v>=0.40)return 'corr-medium';
+    return 'corr-low';
+  }
+  function renderCorrelationMatrix(title, matrix, format='signed'){
+    const windows=[10,25,50,75,100,1000];
+    if(!Array.isArray(matrix)||!matrix.length)return '';
+    const header=`<tr><th>${title}</th>${windows.map(w=>`<th>${w}</th>`).join('')}</tr>`;
+    const rows=windows.map((w,i)=>{
+      const row=matrix.find(x=>Number(x.window)===w)||matrix[i]||{};
+      const values=Array.isArray(row.values)?row.values:[];
+      const cells=windows.map((other,j)=>{
+        const value=values[j];
+        if(value===null||value===undefined||!Number.isFinite(Number(value)))return '<td class="corr-neutral">—</td>';
+        const number=Number(value);
+        const text=format==='percent'?(number*100).toFixed(1).replace('.',',')+'%':(number>=0?'+':'')+number.toFixed(2).replace('.',',');
+        return `<td class="${correlationTone(number,format==='percent')}">${text}</td>`;
+      }).join('');
+      return `<tr><td>${w}</td>${cells}</tr>`;
+    }).join('');
+    return `<div class="corr-section"><div class="hint" style="margin:0 0 6px">${title}</div><div class="corr-scroll"><table class="corr-table">${header}${rows}</table></div></div>`;
+  }
+  function renderCorrelationDiagnostics(report, architectureMigrated=false){
+    const container=$('correlationDiagnostics');
+    if(!container)return;
+    if(!report||typeof report!=='object'){
+      $('correlationStatus').textContent='AGUARDANDO DADOS';
+      $('correlationSummary').textContent='A matriz será preenchida após pelo menos 30 previsões completas da arquitetura atual.';
+      $('correlationSummary').className='notice warning';
+      container.innerHTML='<div class="muted">Aguardando previsões avaliadas das seis janelas.</div>';
+      return;
+    }
+    const samples=Number(report.sample_count||0);
+    const min=Number(report.minimum_samples||30);
+    const avg=report.average_positive_probability_correlation;
+    const avgText=avg===null||avg===undefined?'—':Number(avg).toFixed(3).replace('.',',');
+    const negAvg=report.average_negative_probability_correlation;
+    const negAvgText=negAvg===null||negAvg===undefined?'—':Number(negAvg).toFixed(3).replace('.',',');
+    const absAvg=report.average_absolute_probability_correlation;
+    const absAvgText=absAvg===null||absAvg===undefined?'—':Number(absAvg).toFixed(3).replace('.',',');
+    const ready=report.ready===true;
+    const statusMap={high_redundancy:'REDUNDÂNCIA ALTA',moderate_redundancy:'REDUNDÂNCIA MODERADA',lower_redundancy:'POUCA REDUNDÂNCIA POSITIVA',low_probability_variation:'POUCA VARIAÇÃO',insufficient_samples:'AMOSTRA INSUFICIENTE'};
+    $('correlationStatus').textContent=ready?(statusMap[report.status]||'DIAGNÓSTICO'):`AMOSTRA PROVISÓRIA ${samples}/${min}`;
+    const migrationNote=architectureMigrated?' A arquitetura especializada foi instalada; os pesos antigos foram arquivados e as novas redes estão aprendendo com os novos recursos.':'';
+    $('correlationSummary').textContent=`${report.interpretation||'Diagnóstico de correlação.'} Amostras completas: ${samples}/${min}. Correlação positiva média (redundância): ${avgText}; magnitude negativa média (complementaridade): ${negAvgText}; associação linear média absoluta: ${absAvgText}.${migrationNote}`;
+    $('correlationSummary').className='notice '+(ready?(report.status==='high_redundancy'?'warning':''):'warning');
+    if(samples<3){
+      container.innerHTML=`<div class="muted">A matriz de Pearson precisa de pelo menos 3 previsões completas; há ${samples} registradas.</div>`;
+      return;
+    }
+    const matrices=[
+      renderCorrelationMatrix('Correlação das probabilidades (Pearson)',report.probability_correlation,'signed'),
+      renderCorrelationMatrix('Concordância dos sinais',report.signal_agreement,'percent'),
+      renderCorrelationMatrix('Correlação dos erros (Pearson)',report.error_correlation,'signed'),
+      renderCorrelationMatrix('Taxa de erros simultâneos',report.co_error_rate,'percent')
+    ].join('');
+    const modules=Array.isArray(report.modules)?report.modules:[];
+    const cards=modules.map(m=>{
+      const corr=m.average_positive_probability_correlation===null||m.average_positive_probability_correlation===undefined?'—':Number(m.average_positive_probability_correlation).toFixed(3).replace('.',',');
+      const negCorr=m.average_negative_probability_correlation===null||m.average_negative_probability_correlation===undefined?'—':Number(m.average_negative_probability_correlation).toFixed(3).replace('.',',');
+      const absCorr=m.average_abs_probability_correlation===null||m.average_abs_probability_correlation===undefined?'—':Number(m.average_abs_probability_correlation).toFixed(3).replace('.',',');
+      const delta=Number(m.leave_one_out_brier_delta||0);
+      const deltaText=(delta>=0?'+':'')+delta.toFixed(5).replace('.',',');
+      const contribution=m.contribution==='helps'?'Ajuda o ensemble':m.contribution==='hurts'?'Piora o ensemble':'Contribuição neutra';
+      const tone=m.contribution==='helps'?'win':m.contribution==='hurts'?'loss':'muted';
+      const accuracy=m.accuracy===null||m.accuracy===undefined?'—':(Number(m.accuracy)*100).toFixed(1).replace('.',',')+'%';
+      const brier=m.brier===null||m.brier===undefined?'—':Number(m.brier).toFixed(5).replace('.',',');
+      return `<div class="corr-module"><b>${m.window} ticks</b><small>Acerto individual: ${accuracy} · Brier: ${brier}</small><small>Redundância positiva: ${corr} · associação negativa: ${negCorr} · absoluta: ${absCorr}</small><small>Δ Brier sem a rede: ${deltaText}</small><small class="${tone}">${contribution}</small></div>`;
+    }).join('');
+    const provisionalNote=ready?'':`<div class="notice warning">Matriz provisória: ${samples}/${min} observações completas. Use a leitura com cautela; o diagnóstico só será classificado após ${min} previsões pareadas.</div>`;
+    container.innerHTML=provisionalNote+matrices+`<div class="corr-section"><div class="hint" style="margin:0 0 6px">Contribuição individual (leave-one-out)</div><div class="corr-module-grid">${cards||'<div class="muted">Sem métricas individuais.</div>'}</div></div><div class="corr-legend"><span class="corr-low">● Baixa associação</span><span class="corr-medium">● Associação moderada</span><span class="corr-strong">● Associação elevada</span></div>`;
+  }
+  function renderNeuralModules(result){
+    const container=$('neuralWindows');
+    renderTimeMachine(result?.time_machine);
+    renderEinsteinCouncil(result?.council,result?.ensemble);
+    if(!container)return;
+    if(!result||!Array.isArray(result.modules)){
+      container.innerHTML=[10,25,50,75,100,1000].map(w=>`<div class="metric"><b>${w} ticks</b><small>Aguardando dados</small></div>`).join('');
+      $('neuralGuardian').textContent='Neural Math Guardian: aguardando resposta do servidor.';
+      $('neuralGuardian').className='notice warning';
+      state.lastCorrelationRenderSeq=null;
+      renderCorrelationDiagnostics(null);
+      return;
+    }
+    container.innerHTML=result.modules.map(m=>{
+      const recentValue=m.recent_accuracy??m.accuracy;
+      const brierValue=m.recent_brier??m.brier;
+      const lifetimeValue=m.lifetime_accuracy;
+      const recentAccuracy=recentValue===null||recentValue===undefined?'—':(Number(recentValue)*100).toFixed(1).replace('.',',')+'%';
+      const lifetimeAccuracy=lifetimeValue===null||lifetimeValue===undefined?'—':(Number(lifetimeValue)*100).toFixed(1).replace('.',',')+'%';
+      const brier=brierValue===null||brierValue===undefined?'—':Number(brierValue).toFixed(5).replace('.',',');
+      const hasProbability=m.ready===true&&Number.isFinite(Number(m.p_even));
+      const prob=hasProbability?(Number(m.p_even)*100).toFixed(1).replace('.',',')+'% PAR':(m.history_ready?'Aguardando próximo tick':'Contexto incompleto');
+      const voteLabel=m.vote==='EVEN'?'VOTO: PAR':m.vote==='ODD'?'VOTO: ÍMPAR':'VOTO: NEUTRO';
+      const samples=Number(m.samples||0), recentN=Number(m.recent_n??Math.min(samples,250));
+      const weight=m.ensemble_weight===undefined?0:Number(m.ensemble_weight);
+      const scales=Array.isArray(m.feature_scales)?m.feature_scales.join('/'):'';
+      const specialization=m.specialization?escapeHtml(m.specialization):'perfil especializado';
+      const legacy=m.legacy_metrics?`<small>Versão anterior arquivada: ${m.legacy_metrics.samples||0} amostras · acerto ${m.legacy_metrics.recent_accuracy===null||m.legacy_metrics.recent_accuracy===undefined?'—':(Number(m.legacy_metrics.recent_accuracy)*100).toFixed(1).replace('.',',')+'%'}</small>`:'';
+      return `<div class="metric"><b>${m.window} ticks</b><small>${voteLabel} · ${prob}</small><small>${samples} avaliações novas · ${specialization}</small><small>Escalas ${scales} · acerto recente (${recentN}): ${recentAccuracy}</small><small>Acerto acumulado: ${lifetimeAccuracy} · Brier: ${brier}</small><small>Peso probabilístico: ${(weight*100).toFixed(1).replace('.',',')}%</small>${legacy}</div>`;
+    }).join('');
+    const guard=result.math_guard||{};
+    const ok=guard.ok===true&&Number(guard.tick_gaps||0)===0;
+    $('neuralGuardian').textContent=ok
+      ?`Neural Math Guardian: OK · valores finitos · dimensões válidas · probabilidades normalizadas · lacunas: ${guard.tick_gaps||0}`
+      :`Neural Math Guardian: BLOQUEIO · lacunas: ${guard.tick_gaps||0} · erros: ${guard.errors||0}`;
+    $('neuralGuardian').className='notice '+(ok?'':'warning');
+    const correlationSeq=Number(result.seq||0);
+    if(result.correlation && (
+      state.lastCorrelationRenderSeq===null ||
+      correlationSeq===0 ||
+      correlationSeq-state.lastCorrelationRenderSeq>=10
+    )){
+      renderCorrelationDiagnostics(result.correlation, result.architecture_migrated===true);
+      state.lastCorrelationRenderSeq=correlationSeq;
+    }
+  }
+
+  function renderTimeMachine(report){
+    const panel=$('timeMachinePanel'), reason=$('timeMachineReason'), status=$('timeMachineStatus');
+    if(!panel||!reason||!status)return;
+    if(!report||typeof report!=='object'){
+      status.textContent='AGUARDANDO HISTÓRICO';
+      panel.innerHTML='<div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Teste fora da amostra</small></div><div class="metric"><b>—</b><small>Brier de teste</small></div><div class="metric"><b>—</b><small>Wilson 95%</small></div>';
+      reason.textContent='Carregue o histórico da Deriv para executar o replay temporal.';
+      reason.className='notice warning';return;
+    }
+    const pct=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';
+    const num=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toFixed(5).replace('.',',');
+    status.textContent=report.passed?'TESTE APROVADO':'SEM VANTAGEM DEMONSTRADA';
+    panel.innerHTML=`<div class="metric"><b>${Number(report.training_ticks||0)}</b><small>Ticks de treino · replay ${Number(report.replay_ticks||0)}</small></div><div class="metric"><b>${Number(report.test_forecasts||0)}</b><small>Previsões no teste · mínimo ${Number(report.minimum_test_forecasts||250)}</small></div><div class="metric"><b>${num(report.test_brier)}</b><small>Brier OOS · referência 0,25000</small></div><div class="metric"><b>${pct(report.wilson_lower_95)}</b><small>Limite inferior Wilson 95% · ${Number(report.decisive_forecasts||0)} decisões</small></div><div class="metric"><b>${pct(report.test_accuracy)}</b><small>Acerto direcional geral</small></div><div class="metric"><b>${pct(report.decisive_accuracy)}</b><small>Acerto das decisões 4/6</small></div>`;
+    reason.textContent=(report.reason||'Validação concluída.')+` Histórico recebido: ${Number(report.historical_ticks||0)} ticks · replay: ${Number(report.elapsed_ms||0).toFixed(0)} ms.`;
+    reason.className='notice '+(report.passed?'':'warning');
+  }
+  function renderEinsteinCouncil(council, ensemble){
+    const panel=$('einsteinCouncilPanel');if(!panel)return;
+    const c=council||{};const pct=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';
+    const brier=c.brier===null||c.brier===undefined?'—':Number(c.brier).toFixed(5).replace('.',',');
+    const influence=ensemble&&Number.isFinite(Number(ensemble.council_weight))?Number(ensemble.council_weight):0;
+    panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência na probabilidade final</small></div>`;
+  }
+
+  function renderNeuralStats(result){
+    if(!result)return;
+    const total=Number(result.forecast_count||0);
+    const accuracy=result.accuracy===null||result.accuracy===undefined?null:Number(result.accuracy)*100;
+    const recent=result.recent_accuracy===null||result.recent_accuracy===undefined?null:Number(result.recent_accuracy)*100;
+    const brier=result.recent_brier===null||result.recent_brier===undefined?null:Number(result.recent_brier);
+    const brierN=Number(result.recent_brier_n||0);
+    const baseline=Number.isFinite(Number(result.brier_reference))?Number(result.brier_reference):0.25;
+    $('accuracy').textContent=accuracy===null?'—':accuracy.toFixed(1).replace('.',',')+'%';
+    $('forecastCount').textContent=String(total);
+    $('recentAccuracy').textContent=recent===null?'—':recent.toFixed(1).replace('.',',')+'%';
+    $('brierScore').textContent=brier===null?'—':brier.toFixed(5).replace('.',',');
+    if(brier===null){
+      $('brierComparison').textContent='Aguardando previsões avaliadas.';
+      $('brierComparison').style.color='var(--muted)';
+    }else{
+      const delta=brier-baseline;
+      const relation=Math.abs(delta)<0.000005?'próximo da referência':delta<0?'melhor que a referência':'pior que a referência';
+      $('brierComparison').textContent=`${brierN} amostras · referência 0,25000 · diferença ${delta>=0?'+':''}${delta.toFixed(5).replace('.',',')} (${relation})`;
+      $('brierComparison').style.color=delta< -0.000005?'var(--green)':delta>0.000005?'var(--red)':'var(--muted)';
+    }
+  }
+
+  function localForecastBackupKey(){
+    return `derivEvenOddForecastBackup_v1:${state.neuralClientId}:${state.symbol}`;
+  }
+  function saveLocalForecastBackup(){
+    try{
+      const payload={saved_at:Date.now(),total:state.forecastTotal,items:state.savedForecasts.slice(0,500)};
+      localStorage.setItem(localForecastBackupKey(),JSON.stringify(payload));
+    }catch(_){/* A cópia local é complementar; o servidor continua sendo o arquivo principal. */}
+  }
+  function loadLocalForecastBackup(){
+    try{
+      const payload=JSON.parse(localStorage.getItem(localForecastBackupKey())||'null');
+      if(!payload||!Array.isArray(payload.items))return {items:[],total:0};
+      return {items:payload.items.slice(0,500),total:Math.max(0,Number(payload.total)||payload.items.length)};
+    }catch(_){return {items:[],total:0};}
+  }
+  function mergeForecastBackups(serverItems,serverTotal){
+    const local=loadLocalForecastBackup();
+    const merged=new Map();
+    for(const item of [...(Array.isArray(serverItems)?serverItems:[]),...local.items]){
+      if(!item||!item.forecast_id)continue;
+      const existing=merged.get(item.forecast_id);
+      if(!existing||item.status==='EVALUATED'||item.status==='INTERRUPTED')merged.set(item.forecast_id,{...(existing||{}),...item});
+    }
+    const items=Array.from(merged.values()).sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0)).slice(0,500);
+    return {items,total:Math.max(Number(serverTotal)||0,local.total,items.length)};
+  }
+
+  function renderSavedForecasts(items,total,persistence){
+    state.savedForecasts=Array.isArray(items)?items.slice(0,500):state.savedForecasts;
+    if(Number.isFinite(Number(total)))state.forecastTotal=Number(total);
+    saveLocalForecastBackup();
+    if(persistence)state.persistenceStatus=persistence;
+    const list=$('savedForecastList');
+    const rows=state.savedForecasts.slice(0,30);
+    $('forecastSavedCount').textContent=`${state.forecastTotal} salvas`;
+    if(!rows.length){
+      list.innerHTML='<div class="muted">Nenhuma previsão registrada ainda. As próximas serão salvas automaticamente.</div>';
+    }else{
+      list.innerHTML=rows.map(item=>{
+        const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM MAIORIA';
+        const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
+        const when=Number.isFinite(Number(item.created_at))?new Date(Number(item.created_at)*1000).toLocaleString('pt-BR'):'—';
+        let result='PENDENTE',klass='muted';
+        if(item.status==='EVALUATED'){
+          result=item.hit?'ACERTO':'ERRO';klass=item.hit?'win':'loss';
+        }else if(item.status==='INTERRUPTED'){
+          result='INTERROMPIDA';klass='muted';
+        }
+        const actual=item.actual_parity?`Resultado: ${item.actual_parity}`:'Aguardando próximo tick';
+        const brier=item.brier!==null&&item.brier!==undefined&&Number.isFinite(Number(item.brier))?`Brier ${Number(item.brier).toFixed(5).replace('.',',')}`:'Sem Brier ainda';
+        return `<div class="forecast-row"><div><b>${side}</b><small>${when} · tick ${Number(item.seq)||'—'}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div></div>`;
+      }).join('');
+    }
+    const status=$('forecastStorageStatus');
+    const st=state.persistenceStatus||{};
+    if(st.prediction_history_saved&&st.model_state_saved){
+      if(st.durable_across_redeploys){
+        status.textContent='Salvamento automático confirmado: previsões, resultados, pesos e métricas estão em armazenamento persistente.';
+        status.className='notice';
+      }else{
+        status.textContent='Salvamento automático ativo no servidor, mas ainda temporário. Para preservar após reinicializações e deploys, configure um Render Disk em /var/data.';
+        status.className='notice warning';
+      }
+    }else{
+      status.textContent='Atenção: o servidor ainda não confirmou o salvamento de previsões ou do estado neural. Confira o armazenamento no Render.';
+      status.className='notice warning';
+    }
+  }
+
+  function applyNeuralSnapshot(snapshot){
+    if(!snapshot||typeof snapshot!=='object')return;
+    state.neuralSeq=0; // O próximo seed do fluxo inicia a sequência WebSocket novamente.
+    const serverPolicyInitialized=snapshot.brier_policy_initialized===true;
+    if(serverPolicyInitialized){
+      state.requireBrierImprovement=snapshot.require_brier_improvement!==false;
+    }else if(!state.localBrierPolicyAvailable){
+      state.requireBrierImprovement=snapshot.require_brier_improvement!==false;
+    }
+    $('brierRequirement').checked=state.requireBrierImprovement;
+    try{localStorage.setItem(BRIER_POLICY_KEY+':'+state.symbol,String(state.requireBrierImprovement));}catch(_){}
+    if(!serverPolicyInitialized&&state.localBrierPolicyAvailable){
+      persistBrierPolicy();
+    }
+    const mergedForecasts=mergeForecastBackups(snapshot.forecast_history,snapshot.forecast_total);
+    state.savedForecasts=mergedForecasts.items;
+    state.forecastTotal=mergedForecasts.total;
+    state.persistenceStatus=snapshot.persistence||null;
+    state.neuralResult=snapshot.last_prediction||snapshot;
+    const last=snapshot.last_prediction;
+    if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
+      state.lastPrediction={
+        pEven:Number(last.ensemble.p_even),
+        decision:last.ensemble.decision||'WAIT',
+        votesEven:Number(last.ensemble.votes_even||0),
+        votesOdd:Number(last.ensemble.votes_odd||0),
+        votesNeutral:Number(last.ensemble.votes_neutral||0),
+        samples:Number(last.forecast_count||0),
+        pDecision:last.ensemble.decision_probability===null||last.ensemble.decision_probability===undefined?null:Number(last.ensemble.decision_probability),
+        eligible:Boolean(last.eligible_for_demo_trade)
+      };
+    }else state.lastPrediction=null;
+    renderNeuralStats(state.neuralResult);
+    renderNeuralModules(last||snapshot);
+    renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
+    if(state.lastPrediction)updatePredictionUI(state.lastPrediction);
+    else{
+      $('signalLabel').textContent='Histórico neural restaurado';
+      $('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';
+      $('confidence').textContent='—';$('signalNote').textContent='As previsões anteriores foram recuperadas. Aguardando novos ticks ao conectar à Deriv.';
+    }
+  }
+
+  async function restoreSavedNeuralData(){
+    try{
+      const snapshot=await apiPost('/api/neural/state',{client_id:state.neuralClientId,symbol:state.symbol});
+      applyNeuralSnapshot(snapshot);
+      if(Number(snapshot.forecast_total||0)>0){
+        addLog(`${snapshot.forecast_total} previsões recuperadas automaticamente do servidor.`);
+      }
+    }catch(e){
+      const local=loadLocalForecastBackup();
+      state.savedForecasts=local.items;state.forecastTotal=local.total;
+      renderSavedForecasts(state.savedForecasts,state.forecastTotal,{prediction_history_saved:false,model_state_saved:false,durable_across_redeploys:false});
+      addLog('Não foi possível carregar o histórico do servidor; exibindo cópia local: '+e.message,'warn');
+    }
+  }
+
+  function updateSavedForecastsFromTick(result){
+    const events=Array.isArray(result.batch_events)
+      ?result.batch_events
+      :[
+        ...(result.resolved_forecast?[{kind:'resolved',forecast:result.resolved_forecast}]:[]),
+        ...(result.new_forecast?[{kind:'created',forecast:result.new_forecast}]:[])
+      ];
+    for(const event of events){
+      const forecast=event?.forecast;
+      if(!forecast?.forecast_id)continue;
+      const index=state.savedForecasts.findIndex(x=>x.forecast_id===forecast.forecast_id);
+      if(index>=0){
+        state.savedForecasts[index]={...state.savedForecasts[index],...forecast};
+      }else{
+        state.savedForecasts.unshift(forecast);
+        if(event.kind==='created'||event.kind==='resolved')state.forecastTotal+=1;
+      }
+    }
+    state.savedForecasts=state.savedForecasts.slice(0,500);
+    renderSavedForecasts(state.savedForecasts,state.forecastTotal,result.persistence||state.persistenceStatus);
+  }
+
+  function persistBrierPolicy(){
+    const enabled=$('brierRequirement').checked;
+    state.requireBrierImprovement=enabled;
+    try{localStorage.setItem(BRIER_POLICY_KEY+':'+state.symbol,String(enabled));}catch(_){}
+    state.neuralQueue=state.neuralQueue.then(async()=>{
+      const response=await apiPost('/api/neural/settings',{
+        client_id:state.neuralClientId,
+        symbol:state.symbol,
+        require_brier_improvement:enabled
+      });
+      state.persistenceStatus=response.persistence||state.persistenceStatus;
+      renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
+      addLog(enabled
+        ?'Filtro Brier ativado: exige erro abaixo de 0,25000.'
+        :'Filtro Brier desativado: os demais filtros estatísticos e matemáticos continuam ativos.');
+      if(state.neuralResult)updatePredictionUI(state.lastPrediction);
+    }).catch(error=>{
+      state.requireBrierImprovement=!enabled;
+      $('brierRequirement').checked=!enabled;
+      try{localStorage.setItem(BRIER_POLICY_KEY+':'+state.symbol,String(!enabled));}catch(_){}
+      addLog('Não foi possível salvar a preferência Brier no servidor: '+error.message,'warn');
+    });
+  }
+
+  function seedNeuralHistory(digits){
+    const symbol=state.symbol, generation=state.neuralGeneration, snapshot=digits.slice(-1000);
+    state.neuralSeq=0;state.neuralBlocked=true;state.neuralPendingDigits=[];
+    state.neuralQueue=state.neuralQueue.then(async()=>{
+      if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
+      $('timeMachineStatus').textContent='ANALISANDO HISTÓRICO';
+      $('timeMachineReason').textContent='Albert Einstein está reproduzindo a sequência em ordem cronológica, separando treino e teste.';
+      $('timeMachineReason').className='notice';
+      const replayStarted=performance.now();
+      const result=await apiPost('/api/neural/seed',{client_id:state.neuralClientId,symbol,digits:snapshot});
+      if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
+      state.neuralSeq=Number(result.last_seq||0);
+      state.neuralBlocked=false;
+      const mergedForecasts=mergeForecastBackups(result.forecast_history,result.forecast_total);
+      state.savedForecasts=mergedForecasts.items;
+      state.forecastTotal=mergedForecasts.total;
+      state.persistenceStatus=result.persistence||state.persistenceStatus;
+      const serverPolicyInitialized=result.brier_policy_initialized===true;
+      if(serverPolicyInitialized){
+        state.requireBrierImprovement=result.require_brier_improvement!==false;
+      }else{
+        try{
+          const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+symbol);
+          if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}
+        }catch(_){}
+      }
+      $('brierRequirement').checked=state.requireBrierImprovement;
+      try{localStorage.setItem(BRIER_POLICY_KEY+':'+symbol,String(state.requireBrierImprovement));}catch(_){}
+      if(!serverPolicyInitialized&&state.localBrierPolicyAvailable){
+        const policyResult=await apiPost('/api/neural/settings',{client_id:state.neuralClientId,symbol,require_brier_improvement:state.requireBrierImprovement});
+        state.persistenceStatus=policyResult.persistence||state.persistenceStatus;
+      }
+      state.neuralResult=result.last_prediction||result;
+      state.lastPrediction=null; // A previsão antiga não é reutilizada depois da sincronização do feed.
+      renderNeuralStats(state.neuralResult);renderNeuralModules(result.last_prediction||result);
+      renderTimeMachine(result.time_machine);
+      renderEinsteinCouncil(result.council,result.ensemble);
+      renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
+      $('signalLabel').textContent='Histórico neural restaurado';
+      $('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';
+      $('confidence').textContent='—';$('signalNote').textContent='Contexto sincronizado. Aguardando o próximo tick para produzir uma nova previsão.';
+      addLog(result.resumed
+        ?`Estado neural restaurado: ${result.forecast_total||0} previsões preservadas; Máquina do Tempo auditou ${result.time_machine?.test_forecasts||0} previsões fora da amostra.`
+        :`Albert Einstein treinou os agentes com ${result.history_size} ticks históricos; replay concluído em ${Number(result.training_ms||performance.now()-replayStarted).toFixed(0)} ms.`);
+    }).catch(e=>{
+      state.neuralBlocked=true;state.auto=false;$('autoTrade').checked=false;
+      addLog('Falha ao sincronizar o motor neural: '+e.message,'warn');
+    });
+  }
+
+  function queueNeuralTick(digit){
+    const symbol=state.symbol, generation=state.neuralGeneration;
+    state.neuralPendingDigits.push(digit);
+    state.neuralQueue=state.neuralQueue.then(async()=>{
+      if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
+      while(state.neuralPendingDigits.length){
+        const batch=state.neuralPendingDigits.splice(0,30);
+        const seqStart=state.neuralSeq+1;
+        const requestStarted=performance.now();
+        const result=batch.length===1
+          ?await apiPost('/api/neural/tick',{client_id:state.neuralClientId,symbol,seq:seqStart,digit:batch[0]})
+          :await apiPost('/api/neural/tick_batch',{client_id:state.neuralClientId,symbol,seq_start:seqStart,digits:batch});
+        const roundTripMs=performance.now()-requestStarted;
+        const serverMs=Number(result.server_processing_ms);
+        $('neuralLatency').textContent=Number.isFinite(serverMs)
+          ?`Servidor: ${serverMs.toFixed(1)} ms · ida e volta navegador–Render: ${roundTripMs.toFixed(0)} ms · lote: ${batch.length}`
+          :`Ida e volta navegador–Render: ${roundTripMs.toFixed(0)} ms · lote: ${batch.length}`;
+        if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
+        if(result.duplicate){
+          state.neuralBlocked=true;state.auto=false;$('autoTrade').checked=false;
+          state.neuralPendingDigits=[];
+          addLog('Resposta duplicada do motor neural. Negociação bloqueada até sincronizar novamente.','warn');return;
+        }
+        state.neuralSeq=seqStart+batch.length-1;
+        state.neuralResult=result;
+        state.lastPrediction={
+          pEven:Number(result.ensemble.p_even),
+          decision:result.ensemble.decision||'WAIT',
+          votesEven:Number(result.ensemble.votes_even||0),
+          votesOdd:Number(result.ensemble.votes_odd||0),
+          votesNeutral:Number(result.ensemble.votes_neutral||0),
+          samples:Number(result.forecast_count||0),
+          pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
+          eligible:Boolean(result.eligible_for_demo_trade)
+        };
+        updateSavedForecastsFromTick(result);
+        renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
+        // Só o estado mais recente do lote pode gerar uma ordem; sinais antigos
+        // acumulados durante a latência nunca são executados atrasados.
+        if(state.auto&&state.mode==='demo'&&!state.paused&&result.eligible_for_demo_trade){
+          maybeRequestTrade(state.lastPrediction);
+        }
+      }
+    }).catch(e=>{
+      if(generation!==state.neuralGeneration)return;
+      state.neuralBlocked=true;state.auto=false;$('autoTrade').checked=false;
+      state.neuralPendingDigits=[];
+      addLog('Motor neural indisponível ou fora de sincronismo; operação bloqueada: '+e.message,'warn');
+      $('neuralGuardian').textContent='Neural Math Guardian: sem resposta válida do servidor. Reconecte o fluxo para sincronizar.';
+      $('neuralGuardian').className='notice warning';
+    });
+  }
+  function renderDigits(){
+    const arr=state.history.slice(-30).reverse();
+    $('digitStrip').innerHTML=arr.length?arr.map(d=>`<span class="digit ${d%2===0?'e':'o'}">${d}</span>`).join(''):'<span class="muted">Sem dados ainda.</span>';
+    $('tickCounter').textContent=state.tickCount+' ticks';
+  }
+  function renderStats(){
+    const l=state.learner;
+    if(!state.neuralResult){
+      $('accuracy').textContent='—';$('forecastCount').textContent='0';
+      $('recentAccuracy').textContent='—';$('brierScore').textContent='—';
+      $('brierComparison').textContent='Referência aleatória: 0,25000';
+      $('brierComparison').style.color='var(--muted)';
+    }else{renderNeuralStats(state.neuralResult);}
+    $('evenSamples').textContent=String(l.even);$('oddSamples').textContent=String(l.odd);
+    $('tradeCount').textContent=String(state.session.trades);
+    $('wins').textContent=String(state.session.wins);$('losses').textContent=String(state.session.losses);
+    $('sessionPL').textContent=state.session.pl.toFixed(2);
+    $('sessionPL').style.color=state.session.pl>0?'var(--green)':state.session.pl<0?'var(--red)':'var(--text)';
+    renderMartingaleStatus();
+  }
+  function onTick(tick){
+    if(tick.symbol&&tick.symbol!==state.symbol)return;
+    if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
+    const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
+    state.history.push(digit);if(state.history.length>1200)state.history.shift();
+    state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
+    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
+    renderDigits();renderStats();
+    queueNeuralTick(digit);
+  }
+  function onHistory(data){
+    const h=data.history||{};const prices=h.prices||[];
+    const pip=data.pip_size??h.pip_size??state.pipSize;state.pipSize=Number(pip)||state.pipSize;
+    const digits=prices.map(q=>lastDigitFromQuote(q,state.pipSize)).filter(d=>d!==null);
+    state.history=digits.slice(-1000);state.tickCount=state.history.length;
+    state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
+    renderDigits();renderStats();renderNeuralModules(null);updatePredictionUI(null);
+    if(state.history.length){seedNeuralHistory(state.history.slice());addLog(`${state.history.length} ticks históricos carregados para ${state.symbol}.`);}
+    else addLog('A Deriv não retornou histórico para este ativo.','warn');
+  }
+  function requestFeed(){
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
+    const sym=state.symbol;
+    send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
+    send({ticks:sym,subscribe:1,req_id:nextId()});
+    if(state.mode==='demo'&&!state.balanceRequested){send({balance:1,subscribe:1,req_id:nextId()});state.balanceRequested=true;}
+  }
+  function connectSocket(url,mode,isReconnect=false){
+    if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
+    clearConnectionTimers();
+    if(!isReconnect){state.manualDisconnect=false;state.reconnectAttempts=0;state.auto=false;$('autoTrade').checked=false;}
+    status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
+    state.balance=null;state.currency=null;state.balanceRequested=false;
+    const ws=new WebSocket(url);state.ws=ws;
+    ws.onopen=()=>{
+      if(state.ws!==ws)return;
+      state.reconnectAttempts=0;state.lastTickAt=Date.now();
+      setMode(mode);status(mode==='demo'?'Demo conectada':'Mercado conectado',true);
+      $('stopBot').disabled=false;$('disconnect').disabled=false;
+      addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração.':'Conexão pública estabelecida.'));
+      startConnectionKeepalive(ws);
+      requestFeed();
+      if(mode==='demo'&&state.activeContract){
+        send({proposal_open_contract:1,contract_id:Number(state.activeContract),subscribe:1,req_id:nextId()});
+      }
+    };
+    ws.onmessage=(event)=>{
+      if(state.ws!==ws)return;
+      let data;try{data=JSON.parse(event.data);}catch(_){return;}
+      if(data.error){
+        addLog((data.error.code?data.error.code+': ':'')+(data.error.message||'Erro retornado pela Deriv.'),'warn');
+        if(state.pendingProposal)state.pendingProposal=null;
+        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
+        return;
+      }
+      if(data.msg_type==='history'){onHistory(data);return;}
+      if(data.msg_type==='tick'&&data.tick){
+        if(data.subscription?.id)state.subscriptionId=data.subscription.id;
+        onTick(data.tick);return;
+      }
+      if(data.msg_type==='balance'&&data.balance){
+        state.balance=Number(data.balance.balance);state.currency=data.balance.currency||state.currency;
+        addLog(`Saldo demo atualizado (${state.currency||''}).`);return;
+      }
+      if(data.msg_type==='proposal'&&state.pendingProposal){handleProposal(data);return;}
+      if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
+      if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
+        if(data.subscription?.id)state.contractSubscriptionId=data.subscription.id;
+        handleContract(data.proposal_open_contract);return;
+      }
+    };
+    ws.onerror=()=>{addLog('Falha na conexão WebSocket. Verifique a rede e tente novamente.','warn');};
+    ws.onclose=()=>{
+      if(state.ws!==ws)return;
+      const closedMode=mode;
+      state.ws=null;clearConnectionTimers();setMode('off');status('Conexão interrompida',false);
+      $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
+      addLog('Conexão encerrada. O bot tentará restabelecer o fluxo automaticamente.','warn');
+      scheduleReconnect(closedMode);
+    };
+  }
+  async function connectPublic(){
+    if(state.ws)disconnectNow();
+    connectSocket(PUBLIC_WS,'public');
+  }
+  async function apiPost(path,payload){
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    let data={};try{data=await r.json();}catch(_){}
+    if(!r.ok)throw new Error(data.detail||`Falha HTTP ${r.status}`);
+    return data;
+  }
+  async function loadDemoAccounts(){
+    const token=$('apiToken').value.trim(),appId=$('appId').value.trim();
+    if(!token||!appId){addLog('Informe o App ID e o token PAT.','warn');return;}
+    $('loadAccounts').disabled=true;$('loadAccounts').textContent='Consultando…';
+    try{
+      const data=await apiPost('/api/accounts',{token,app_id:appId});
+      const sel=$('account');sel.innerHTML='';
+      if(!data.accounts?.length){sel.innerHTML='<option value="">Nenhuma conta demo retornada</option>';sel.disabled=true;$('connectDemo').disabled=true;addLog('Nenhuma conta demo foi encontrada neste token.','warn');return;}
+      for(const a of data.accounts){const opt=document.createElement('option');opt.value=a.account_id;opt.textContent=`${a.name||'DEMO'} · ${a.account_id}${a.currency?' · '+a.currency:''}`;opt.dataset.currency=a.currency||'';sel.appendChild(opt);}
+      sel.disabled=false;$('connectDemo').disabled=false;addLog(`${data.accounts.length} conta(s) demo localizada(s).`);
+    }catch(e){addLog(e.message,'warn');}
+    finally{$('loadAccounts').disabled=false;$('loadAccounts').textContent='Carregar contas demo';}
+  }
+  async function connectDemo(){
+    const token=$('apiToken').value.trim(),appId=$('appId').value.trim(),accountId=$('account').value;
+    if(!token||!appId||!accountId){addLog('Preencha as credenciais e selecione uma conta demo.','warn');return;}
+    $('connectDemo').disabled=true;$('connectDemo').textContent='Conectando…';
+    try{
+      const data=await apiPost('/api/otp',{token,app_id:appId,account_id:accountId});
+      if(data.mode!=='demo'||!String(data.url).includes('/ws/demo?'))throw new Error('O servidor não autorizou essa conta.');
+      // Keep the PAT in memory only, so a reconnect can request a fresh one-time OTP.
+      // It is never written to localStorage, sessionStorage, logs, or the server filesystem.
+      state.demoAuth={token,appId,accountId};
+      state.demoAccountId=accountId;
+      loadMartingaleState(accountId,state.symbol);
+      $('apiToken').value='';
+      state.demoUrl=data.url;connectSocket(data.url,'demo');$('demoBox').classList.add('hidden');
+    }catch(e){addLog(e.message,'warn');}
+    finally{$('connectDemo').disabled=false;$('connectDemo').textContent='Conectar à demo';}
+  }
+  function maybeRequestTrade(pred){
+    if(state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
+    const minSamples=Math.max(250,Number($('minSamples').value));
+    if(!state.neuralResult||!state.neuralResult.eligible_for_demo_trade||Number(state.neuralResult.forecast_count||0)<minSamples)return;
+    if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
+    // A análise acompanha todo tick, mas o envio de propostas tem limitador
+    // local para preservar a cota de chamadas da Deriv (80/min no grupo de trading).
+    if(state.tickCount<=state.lastTradeTick)return;
+    const tradeCooldownMs=2800;
+    if(Date.now()-state.lastTradeRequestAt<tradeCooldownMs)return;
+    if(state.session.pl<=-Math.abs(Number($('maxLoss').value))){pauseBot('Limite de perda da sessão atingido.');return;}
+    if(state.session.lossStreak>=MAX_CONSECUTIVE_LOSSES){pauseBot('Limite de derrotas consecutivas atingido.');return;}
+    const step=Number(state.session.martingaleStep)||0;
+    if(step>MAX_MARTINGALE_LEVELS){pauseBot('Limite de níveis do martingale atingido.');return;}
+    const type=pred.decision==='EVEN'?'DIGITEVEN':'DIGITODD';
+    const votesFor=pred.decision==='EVEN'?Number(pred.votesEven||0):Number(pred.votesOdd||0);
+    if(votesFor<4){addLog('Ordem não enviada: a maioria atual não alcança 4/6 votos.');return;}
+    const baseStake=getBaseStake();
+    const amount=getNextStake();
+    if(!Number.isFinite(baseStake)||baseStake<.35||!Number.isFinite(amount)||amount<.35){pauseBot('Stake inválida. Use uma stake base de pelo menos 0,35.');return;}
+    const decisionProbability=Number(pred.pDecision);
+    if(!Number.isFinite(decisionProbability)||decisionProbability<0.5){addLog('Ordem bloqueada: o Conselho Einstein não confirmou probabilidade favorável para o lado majoritário.');return;}
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:state.tickCount,decisionProbability};
+    state.lastTradeTick=state.tickCount;
+    state.lastTradeRequestAt=Date.now();
+    addLog(`Solicitando ${type==='DIGITEVEN'?'PAR':'ÍMPAR'}: maioria ${votesFor}/6 · probabilidade do conselho ${(decisionProbability*100).toFixed(1)}% · stake ${amount.toFixed(2)} ${state.currency}.`);
+    send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()});
+  }
+  function handleProposal(data){
+    const p=data.proposal;if(!p||!state.pendingProposal)return;
+    const pending=state.pendingProposal;state.pendingProposal=null;
+    if(!state.auto||state.paused||state.mode!=='demo'){
+      addLog('Compra cancelada: operação automática não está ativa na conta demo.');return;
+    }
+    if(!state.neuralResult||!state.neuralResult.eligible_for_demo_trade){
+      addLog('Compra cancelada: o ensemble neural não mantém os critérios estatísticos de entrada.');return;
+    }
+    // A chegada de um tick novo, sozinha, não invalida a proposta. Reavaliamos
+    // a previsão mais recente e só seguimos se o lado continuar igual.
+    const ageTicks=state.tickCount-pending.tick;
+    if(ageTicks>3){addLog('Proposta muito atrasada (mais de 3 ticks); sinal descartado.');return;}
+    const current=state.lastPrediction;
+    if(!current){addLog('Sem previsão atualizada; proposta descartada.');return;}
+    const currentType=current.decision==='EVEN'?'DIGITEVEN':current.decision==='ODD'?'DIGITODD':null;
+    const currentVotes=current.decision==='EVEN'?Number(current.votesEven||0):current.decision==='ODD'?Number(current.votesOdd||0):0;
+    if(!currentType||currentType!==pending.type||currentVotes<4){
+      addLog('A maioria mudou ou deixou de existir enquanto a Deriv respondia; compra cancelada.');return;
+    }
+    const ask=Number(p.ask_price),payout=Number(p.payout),breakEven=ask>0&&payout>0?ask/payout:1;
+    if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    // A concordância 4/6 escolhe o lado; nao e tratada como probabilidade.
+    // A compra só continua se a probabilidade combinada estimada pelo Conselho Einstein
+    // superar o break-even calculado pela proposta real da Deriv + margem.
+    const decisionProbability=Number(current.pDecision);
+    const required=breakEven+Number($('minEdge').value);
+    if(!Number.isFinite(decisionProbability)||decisionProbability+1e-12<required){
+      addLog(`Proposta recusada: probabilidade Einstein ${Number.isFinite(decisionProbability)?(decisionProbability*100).toFixed(1)+'%':'indisponível'}; ponto de equilíbrio + margem ${(required*100).toFixed(1)}%.`);
+      return;
+    }
+    if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
+      addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
+    }
+    state.session.lastStake=pending.amount;
+    state.pendingBuyMeta={amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,createdAt:Date.now()};
+    persistMartingaleState();
+    addLog(`Proposta aprovada (${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}); comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    send({buy:p.id,price:ask,req_id:nextId()});
+  }
+  function handleBuy(data){
+    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();addLog('A Deriv não confirmou a compra.','warn');return;}
+    state.session.trades+=1;state.activeContract=String(buy.contract_id);
+    state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    state.pendingBuyMeta=null;persistMartingaleState();renderStats();
+    addLog(`Contrato demo ${buy.contract_id} comprado. Stake confirmada: ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
+    send({proposal_open_contract:1,contract_id:buy.contract_id,subscribe:1,req_id:nextId()});
+  }
+  function handleContract(c){
+    if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
+    if(!isContractSettled(c))return;
+    const contractId=String(c.contract_id);
+    if(state.settledContractIds.has(contractId))return;
+
+    let profit=Number(c.profit);
+    if(!Number.isFinite(profit)){
+      const buyPrice=Number(c.buy_price??state.activeContractMeta?.amount);
+      const sellPrice=Number(c.sell_price);
+      if(Number.isFinite(buyPrice)&&Number.isFinite(sellPrice))profit=sellPrice-buyPrice;
+    }
+    if(!Number.isFinite(profit)){
+      addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; aguardando atualização.`, 'warn');
+      return;
+    }
+
+    state.settledContractIds.add(contractId);
+    if(state.contractSubscriptionId){send({forget:state.contractSubscriptionId,req_id:nextId()});state.contractSubscriptionId=null;}
+    state.session.pl=Number(state.session.pl||0)+profit;
+
+    if(profit>0.0000001){
+      state.session.wins+=1;state.session.lossStreak=0;state.session.martingaleStep=0;
+      addLog(`VITÓRIA: +${profit.toFixed(2)} ${state.currency||''}. Martingale reiniciado para a stake-base.`,'win');
+    }else if(profit< -0.0000001){
+      state.session.losses+=1;state.session.lossStreak+=1;
+      state.session.martingaleStep=Math.min(MAX_MARTINGALE_LEVELS+1,(Number(state.session.martingaleStep)||0)+1);
+      const next=getNextStake();
+      if(Number.isFinite(next))addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Próxima stake calculada: ${next.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x; nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}).`,'loss');
+      else addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Limite de níveis do martingale atingido; novas entradas bloqueadas.`,'loss');
+    }else{
+      // A zero-result is not a loss: preserve the current Martingale level.
+      addLog(`Contrato encerrado sem lucro nem prejuízo (${profit.toFixed(2)}). Nível do martingale mantido em ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    }
+
+    state.activeContract=null;state.activeContractMeta=null;persistMartingaleState();renderStats();
+    const maxLoss=Math.abs(Number($('maxLoss').value));
+    if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){
+      pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
+    }else if(state.session.lossStreak>=MAX_CONSECUTIVE_LOSSES){
+      pauseBot('Três derrotas consecutivas. Martingale pausado por proteção.');
+    }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
+      pauseBot('Limite de níveis do martingale atingido. Reinicie a sessão somente após revisar o risco.');
+    }
+  }
+  function pauseBot(reason){state.paused=true;state.auto=false;state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
+  function disconnectNow(){
+    if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
+    state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
+    state.auto=false;$('autoTrade').checked=false;
+    if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
+    setMode('off');status('Desconectado',false);$('disconnect').disabled=true;$('stopBot').disabled=true;
+    state.pendingProposal=null;state.activeContract=null;
+  }
+  function switchSymbol(){
+    if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;state.learner=getLearner(state.symbol);state.history=[];state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
+    state.localBrierPolicyAvailable=false;state.requireBrierImprovement=true;
+    try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
+    $('brierRequirement').checked=state.requireBrierImprovement;
+    if(state.demoAccountId)loadMartingaleState(state.demoAccountId,state.symbol);
+    else{state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};renderStats();}
+    renderDigits();renderNeuralModules(null);updatePredictionUI(null);
+    if(state.ws&&state.ws.readyState===WebSocket.OPEN){if(state.subscriptionId)send({forget:state.subscriptionId,req_id:nextId()});requestFeed();}
+    else{$('signalLabel').textContent='Aguardando dados do mercado';$('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';$('confidence').textContent='—';$('signalNote').textContent='Conecte-se para carregar o histórico.';}
+    addLog(`Ativo selecionado: ${state.symbol}.`);
+  }
+
+  $('connectMarket').addEventListener('click',connectPublic);
+  $('showDemo').addEventListener('click',()=>$('demoBox').classList.toggle('hidden'));
+  $('cancelDemo').addEventListener('click',()=>$('demoBox').classList.add('hidden'));
+  $('loadAccounts').addEventListener('click',loadDemoAccounts);
+  $('connectDemo').addEventListener('click',connectDemo);
+  $('disconnect').addEventListener('click',disconnectNow);
+  $('stopBot').addEventListener('click',()=>{state.auto=false;state.paused=true;state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';});
+  $('autoTrade').addEventListener('change',(e)=>{
+    if(e.target.checked){
+      if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
+      state.paused=false;state.auto=true;$('riskState').textContent='Operação automática DEMO ativa. Proteções de risco habilitadas.';addLog('Operação automática ativada em conta demo.');
+    }else{state.auto=false;addLog('Operação automática desativada.');}
+  });
+  $('symbol').addEventListener('change',switchSymbol);
+  $('stake').addEventListener('input',renderMartingaleStatus);
+  $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
+  $('minSamples').addEventListener('change',()=>{if(state.lastPrediction)updatePredictionUI(state.lastPrediction);});
+  $('brierRequirement').addEventListener('change',persistBrierPolicy);
+  $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
+  window.addEventListener('beforeunload',()=>{saveStore();state.manualDisconnect=true;clearConnectionTimers();if(state.ws)state.ws.close();});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();}});
+  if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
+  renderStats();renderDigits();renderNeuralModules(null);updatePredictionUI(null);
+  const localForecastsAtStart=loadLocalForecastBackup();
+  state.savedForecasts=localForecastsAtStart.items;state.forecastTotal=localForecastsAtStart.total;
+  renderSavedForecasts(state.savedForecasts,state.forecastTotal,null);
+  restoreSavedNeuralData();
+})();
+</script>
+</body>
+</html>
