@@ -64,6 +64,7 @@ class ProfessorEinstein:
         self.promotion_events: deque[dict[str, Any]] = deque(maxlen=30)
         self.last_diagnosis = "Aguardando resultados suficientes para a primeira auditoria."
         self.last_audit_at: float | None = None
+        self.last_context_key: str | None = None
 
     @staticmethod
     def context_key(symbol: str, digits: list[int], agents: list[dict[str, Any]]) -> str:
@@ -217,6 +218,10 @@ class ProfessorEinstein:
         self._update_regime()
         promotion = self._evaluate_challenger()
 
+        promotion_decision = promotion
+        agent_weights = pending.get("agent_weights", {})
+        if not isinstance(agent_weights, dict):
+            agent_weights = {}
         scored = sorted(agent_rows, key=lambda x: (x["brier"], -x["confidence"]))
         top_agents = [x["agent_id"] for x in scored[:3]]
         weak_agents = [x["agent_id"] for x in scored[-3:]] if scored else []
@@ -240,7 +245,11 @@ class ProfessorEinstein:
             "challenger_brier": challenger_brier,
             "baseline_hit": bool(baseline_hit),
             "challenger_hit": bool(challenger_hit),
+            "baseline_p_even": baseline,
+            "challenger_p_even": challenger,
             "active_model": self.active_model,
+            "agent_weights": agent_weights,
+            "promotion_decision": promotion_decision,
             "top_agents": top_agents,
             "weak_agents": weak_agents,
             "high_confidence_misses": high_confidence_misses[:8],
@@ -248,6 +257,7 @@ class ProfessorEinstein:
             "evaluated_at": time.time(),
         }
         self.memory.appendleft(event)
+        self.last_context_key = context_key
         self.last_diagnosis = diagnosis
         self.last_audit_at = event["evaluated_at"]
         return event
@@ -352,6 +362,14 @@ class ProfessorEinstein:
         totals["stake"] += stake_value
         return {"duplicate": False, "trade": item}
 
+    def recall_context(self, context_key: str | None = None, limit: int = 3) -> list[dict[str, Any]]:
+        """Recupera experiencias anteriores do mesmo contexto aproximado."""
+        key = context_key or self.last_context_key
+        if not key:
+            return []
+        matches = [row for row in self.memory if row.get("context_key") == key]
+        return [dict(row) for row in matches[:max(0, min(10, int(limit)))]]
+
     def agent_report(self, context_key: str | None = None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for agent_id, stats in self.agent_stats.items():
@@ -377,7 +395,7 @@ class ProfessorEinstein:
         return rows
 
     def snapshot(self) -> dict[str, Any]:
-        rows = self.agent_report()
+        rows = self.agent_report(self.last_context_key)
         qualified = [x for x in rows if x["recent_n"] >= MIN_AGENT_SAMPLES and x["brier"] is not None]
         best = sorted(qualified, key=lambda x: float(x["brier"]))[:3]
         weakest = sorted(qualified, key=lambda x: float(x["brier"]), reverse=True)[:3]
@@ -397,6 +415,8 @@ class ProfessorEinstein:
             "best_agents": [x["agent_id"] for x in best],
             "agents_needing_review": [x["agent_id"] for x in weakest],
             "active_model": self.active_model,
+            "current_context_key": self.last_context_key,
+            "matched_experiences": self.recall_context(self.last_context_key),
             "challenger_status": (
                 "PROMOVIDO" if self.active_model == "challenger"
                 else "EM TESTE PARALELO"
@@ -451,6 +471,7 @@ class ProfessorEinstein:
             "promotion_events": list(self.promotion_events),
             "last_diagnosis": self.last_diagnosis,
             "last_audit_at": self.last_audit_at,
+            "last_context_key": self.last_context_key,
         }
 
     def load_dict(self, data: dict[str, Any]) -> None:
@@ -521,3 +542,4 @@ class ProfessorEinstein:
         if isinstance(data.get("last_diagnosis"), str):
             self.last_diagnosis = data["last_diagnosis"][:1000]
         self.last_audit_at = float(data["last_audit_at"]) if _finite(data.get("last_audit_at")) else None
+        self.last_context_key = str(data["last_context_key"])[:300] if isinstance(data.get("last_context_key"), str) else None
