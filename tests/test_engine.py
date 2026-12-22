@@ -104,6 +104,37 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(divergent["alignment"], "DIVERGENT")
         self.assertEqual(divergent["consensus"], "MIXED")
 
+    def test_contextual_bandit_learns_from_full_counterfactual_feedback(self):
+        bandit = main.ContextualBandit()
+        context = [0.2] * main.ContextualBandit.CONTEXT_SIZE
+        for _ in range(300):
+            bandit.update(context, actual_even=True)
+        values = bandit.values(context)
+        self.assertEqual(bandit.n, 300)
+        self.assertGreater(values["EVEN"], values["ODD"])
+        self.assertGreaterEqual(values["EVEN"], -1.0)
+        restored = main.ContextualBandit()
+        restored.load_dict(bandit.to_dict())
+        self.assertEqual(restored.n, bandit.n)
+        self.assertEqual(restored.values(context), values)
+
+    def test_twelve_agents_contribute_to_combined_probability(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        modules = [
+            {"window": w, "ready": True, "p_even": 0.60, "vote": "EVEN" if i < 4 else "ODD",
+             "brier": None, "recent_n": 0}
+            for i, w in enumerate(main.WINDOWS)
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
+            "counter": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
+        }
+        result = session._predict_ensemble(modules, shadow)
+        self.assertAlmostEqual(result["combined_agents_probability_even"], 0.72, places=6)
+        self.assertEqual(result["decision"], "EVEN")
+        self.assertEqual(result["shadow_active"], 12)
+        self.assertEqual(len(result["rl_context"]), main.ContextualBandit.CONTEXT_SIZE)
+
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         rng = random.Random(102)
