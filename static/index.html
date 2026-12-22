@@ -167,6 +167,10 @@
         <div class="notice warning" id="timeMachineReason">Carregue o histórico de ticks para executar o replay temporal.</div>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
+        <div class="topline" style="margin-top:16px"><h2>Professor Einstein · auditoria e meta-aprendizado</h2><span class="tag" id="professorStatus">AQUECIMENTO</span></div>
+        <div class="metrics" id="professorEinsteinPanel"><div class="metric"><b>0</b><small>Previsões auditadas</small></div><div class="metric"><b>—</b><small>Brier do modelo-base</small></div><div class="metric"><b>—</b><small>Brier do desafiante</small></div><div class="metric"><b>MODELO-BASE</b><small>Modelo ativo</small></div><div class="metric"><b>—</b><small>Estado do mercado</small></div><div class="metric"><b>0</b><small>Operações DEMO avaliadas</small></div></div>
+        <div id="professorMemory" class="notice">O Professor Einstein está aguardando resultados para construir sua memória de experiências.</div>
+        <p class="hint">O Professor avalia os 18 agentes após cada resultado, compara o modelo-base e o desafiante em previsões pareadas, monitora mudanças de regime e só promove uma política experimental após evidência fora da amostra. A qualidade da previsão e o lucro/prejuízo DEMO são avaliações separadas.</p>
         <p class="hint">A Máquina do Tempo faz replay prequential: cada previsão usa apenas ticks anteriores, e o resultado futuro só entra no treinamento depois de ser observado. Ela não reutiliza o mesmo período como treino e teste.</p>
       </section>
 
@@ -684,6 +688,7 @@
     const container=$('neuralWindows');
     renderTimeMachine(result?.time_machine);
     renderEinsteinCouncil(result?.council,result?.ensemble);
+    renderProfessorEinstein(result?.professor||state.neuralResult?.professor);
     if(!container)return;
     if(!result||!Array.isArray(result.modules)){
       container.innerHTML=[10,25,50,75,100,1000].map(w=>`<div class="metric"><b>${w} ticks</b><small>Aguardando dados</small></div>`).join('');
@@ -764,6 +769,58 @@
     const rlHtml=`<div class="metric"><b>Aprendizado contextual · ${Number(bandit.samples||0)} feedbacks</b><small>${rlStatus}</small><small>${qLine}</small><small>Política anterior: recompensa recente ${bandit.recent_reward===null||bandit.recent_reward===undefined?'—':Number(bandit.recent_reward).toFixed(3)}</small><small>${bandit.veto_reason?escapeHtml(bandit.veto_reason):'O modelo pode confirmar ou recomendar aguardar; nunca inverte sozinho o quorum original 4/6.'}</small></div>`;
     panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência do Conselho</small></div><div class="metric"><b>12 agentes integrados</b><small>Direção + contestação contribuem com 40% da probabilidade combinada quando os dois grupos estão ativos.</small><small>Amostras curtas não comprovam vantagem preditiva.</small></div>${shadowHtml}${rlHtml}`;
 
+  }
+
+  function renderProfessorEinstein(report){
+    const panel=$('professorEinsteinPanel'), memory=$('professorMemory'), status=$('professorStatus');
+    if(!panel||!memory||!status)return;
+    if(!report||typeof report!=='object'){
+      status.textContent='AQUECIMENTO';
+      memory.textContent='O Professor Einstein está aguardando resultados avaliados.';
+      return;
+    }
+    const pct=function(v){return v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';};
+    const num=function(v){return v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toFixed(5).replace('.',',');};
+    const signed=function(v){return v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)>=0?'+':'')+Number(v).toFixed(5).replace('.',',');};
+    const trades=report.trades||{};
+    const active=report.active_model==='challenger'?'DESAFIANTE PROMOVIDO':'MODELO-BASE';
+    const regime=report.regime_status||'WARMUP';
+    status.textContent=regime==='DRIFT_ALERT'?'ALERTA DE MUDANÇA':regime==='WATCH'?'EM OBSERVAÇÃO':report.active_model==='challenger'?'DESAFIANTE ATIVO':'AUDITORIA ATIVA';
+    const metrics=[
+      ['Previsões auditadas',String(report.evaluated_forecasts||0)],
+      ['Brier do modelo-base',num(report.baseline_brier)],
+      ['Brier do desafiante',num(report.challenger_brier)],
+      ['Política em produção',active],
+      ['Monitor de comportamento',regime],
+      ['Contratos DEMO avaliados',String(trades.count||0)],
+      ['Acerto financeiro DEMO',pct(trades.win_rate)],
+      ['Lucro/prejuízo acumulado',Number(trades.net_profit||0).toFixed(2)],
+      ['ROI sobre stake',pct(trades.return_on_stake)],
+      ['Melhoria Brier · limite inferior 95%',signed(report.improvement_lower_95)]
+    ];
+    panel.innerHTML=metrics.map(function(item){return '<div class="metric"><b>'+escapeHtml(item[1])+'</b><small>'+escapeHtml(item[0])+'</small></div>';}).join('');
+    const groups=[['core','Agentes principais'],['direction','Direção'],['counter','Contra-direção']];
+    const agentHtml=groups.map(function(group){
+      const rows=(report.agent_metrics||[]).filter(function(a){return a.group===group[0];});
+      const details=rows.map(function(a){
+        return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso '+Number(a.teacher_weight||1).toFixed(2);
+      }).join(' | ');
+      return '<div class="metric"><b>'+group[1]+'</b><small>'+escapeHtml(details||'Aguardando feedback.')+'</small></div>';
+    }).join('');
+    panel.insertAdjacentHTML('beforeend',agentHtml);
+    const recent=(report.experience_memory||[]).slice(0,3);
+    const memoryLines=recent.map(function(item){
+      const parity=item.actual_parity==='EVEN'?'PAR':'ÍMPAR';
+      const high=(item.high_confidence_misses||[]).length;
+      return parity+' · sequência '+Number(item.seq||0)+' · '+String(item.diagnosis||'')+' · Brier base '+num(item.baseline_brier)+' · desafiante '+num(item.challenger_brier)+(high?' · alertas de confiança: '+high:'');
+    });
+    const tradeRecent=(trades.recent||[]).slice(0,3).map(function(item){
+      return String(item.outcome)+' · '+Number(item.profit||0).toFixed(2)+' · '+String(item.symbol||'');
+    });
+    memory.textContent='Última análise: '+String(report.last_diagnosis||'Aguardando diagnóstico.')+
+      ' | Memória recente: '+(memoryLines.join(' || ')||'Aguardando resultados avaliados.')+
+      ' | Últimas operações DEMO: '+(tradeRecent.join(' | ')||'Nenhuma operação enviada ao Professor ainda.')+
+      ' | Autoavaliação: '+String(report.meta_audit?.self_review||'Aguardando evidências.');
   }
 
   function renderNeuralStats(result){
@@ -878,11 +935,15 @@
     state.savedForecasts=mergedForecasts.items;
     state.forecastTotal=mergedForecasts.total;
     state.persistenceStatus=snapshot.persistence||null;
-    state.neuralResult=snapshot.last_prediction||snapshot;
+    state.neuralResult={
+      ...(snapshot.last_prediction||snapshot),
+      professor:snapshot.professor||snapshot.last_prediction?.professor
+    };
     const last=snapshot.last_prediction;
     if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
       state.lastPrediction={
         pEven:Number(last.ensemble.p_even),
+        forecastId:last.new_forecast?.forecast_id||null,
         decision:last.ensemble.decision||'WAIT',
         votesEven:Number(last.ensemble.votes_even||0),
         votesOdd:Number(last.ensemble.votes_odd||0),
@@ -893,7 +954,7 @@
       };
     }else state.lastPrediction=null;
     renderNeuralStats(state.neuralResult);
-    renderNeuralModules(last||snapshot);
+    renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor});
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
     if(state.lastPrediction)updatePredictionUI(state.lastPrediction);
     else{
@@ -998,7 +1059,7 @@
       }
       state.neuralResult=result.last_prediction||result;
       state.lastPrediction=null; // A previsão antiga não é reutilizada depois da sincronização do feed.
-      renderNeuralStats(state.neuralResult);renderNeuralModules(result.last_prediction||result);
+      renderNeuralStats(state.neuralResult);renderNeuralModules({... (result.last_prediction||result), professor:result.professor||result.last_prediction?.professor});
       renderTimeMachine(result.time_machine);
       renderEinsteinCouncil(result.council,result.ensemble);
       renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
@@ -1039,6 +1100,7 @@
         }
         state.neuralSeq=seqStart+batch.length-1;
         state.neuralResult=result;
+        const latestCreatedForecast=result.new_forecast||[...(result.batch_events||[])].reverse().find(function(event){return event&&event.kind==='created';})?.forecast;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           pEven:Number(result.ensemble.p_even),
@@ -1047,6 +1109,7 @@
           votesOdd:Number(result.ensemble.votes_odd||0),
           votesNeutral:Number(result.ensemble.votes_neutral||0),
           samples:Number(result.forecast_count||0),
+          forecastId:latestCreatedForecast?.forecast_id||null,
           pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
           eligible:Boolean(result.eligible_for_demo_trade)
         };
@@ -1247,7 +1310,7 @@
     if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
     addLog(`Entrada conforme previsão combinada: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos diagnósticos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · martingale ${step}/${MAX_MARTINGALE_LEVELS}.`);
@@ -1272,7 +1335,7 @@
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
     state.session.lastStake=pending.amount;
-    state.pendingBuyMeta={amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,createdAt:Date.now()};
+    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,createdAt:Date.now()};
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     send({buy:p.id,price:ask,req_id:nextId()});
@@ -1284,6 +1347,25 @@
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     addLog(`Contrato demo ${buy.contract_id} comprado. Stake confirmada: ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
     send({proposal_open_contract:1,contract_id:buy.contract_id,subscribe:1,req_id:nextId()});
+  }
+  function recordDemoTradeOutcome(meta,contractId,profit){
+    if(!meta||!meta.symbol||!Number.isFinite(Number(meta.amount))||Number(meta.amount)<=0)return;
+    const direction=meta.type==='DIGITEVEN'?'EVEN':meta.type==='DIGITODD'?'ODD':null;
+    if(!direction)return;
+    apiPost('/api/neural/trade_result',{
+      client_id:state.neuralClientId,
+      symbol:meta.symbol,
+      contract_id:String(contractId),
+      forecast_id:meta.forecastId||null,
+      direction:direction,
+      stake:Number(meta.amount),
+      profit:Number(profit)
+    }).then(function(result){
+      if(result.professor)renderProfessorEinstein(result.professor);
+      if(result.persistence)state.persistenceStatus=result.persistence;
+    }).catch(function(error){
+      addLog('Professor Einstein não conseguiu salvar o resultado financeiro deste contrato: '+error.message,'warn');
+    });
   }
   function handleContract(c){
     if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
@@ -1302,6 +1384,8 @@
       return;
     }
 
+    const settledMeta=state.activeContractMeta||{};
+    recordDemoTradeOutcome(settledMeta,contractId,profit);
     state.settledContractIds.add(contractId);
     if(state.contractSubscriptionId){send({forget:state.contractSubscriptionId,req_id:nextId()});state.contractSubscriptionId=null;}
     state.session.pl=Number(state.session.pl||0)+profit;
