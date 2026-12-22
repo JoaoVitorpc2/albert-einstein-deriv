@@ -1277,12 +1277,53 @@ class NeuralSession:
             transformed[index] = -transformed[index]
         return transformed
 
+    @staticmethod
+    def _compare_shadow_groups(direction: dict[str, Any], counter: dict[str, Any]) -> dict[str, Any]:
+        """Compara alinhamento entre grupos; empate de margens nao significa discordancia."""
+        direction_edge = int(direction.get("votes_even", 0)) - int(direction.get("votes_odd", 0))
+        counter_edge = int(counter.get("votes_even", 0)) - int(counter.get("votes_odd", 0))
+        direction_side = "EVEN" if direction_edge > 0 else "ODD" if direction_edge < 0 else "NEUTRAL"
+        counter_side = "EVEN" if counter_edge > 0 else "ODD" if counter_edge < 0 else "NEUTRAL"
+        active = int(direction.get("active", 0)) + int(counter.get("active", 0))
+        if direction_side == counter_side and direction_side in ("EVEN", "ODD"):
+            alignment = "CONVERGENT"
+            consensus = direction_side
+            agreement_votes = (
+                int(direction.get("votes_even", 0)) + int(counter.get("votes_even", 0))
+                if consensus == "EVEN"
+                else int(direction.get("votes_odd", 0)) + int(counter.get("votes_odd", 0))
+            )
+        elif direction_side == "NEUTRAL" and counter_side == "NEUTRAL":
+            alignment, consensus, agreement_votes = "NEUTRAL", "WAIT", 0
+        else:
+            alignment, consensus, agreement_votes = "DIVERGENT", "MIXED", 0
+        return {
+            "direction_edge": direction_edge,
+            "counter_edge": counter_edge,
+            "edge_gap": direction_edge - counter_edge,
+            "direction_side": direction_side,
+            "counter_side": counter_side,
+            "alignment": alignment,
+            "consensus": consensus,
+            "agreement_votes": agreement_votes,
+            "compared_votes": active,
+            "agreement_pct": agreement_votes / active if active else None,
+            "diagnostic_only": True,
+        }
+
     def _shadow_predictions(self) -> dict[str, Any]:
         if not self.shadow_models:
+            empty = {"agents": [], "active": 0, "votes_even": 0, "votes_odd": 0, "votes_neutral": 0, "mean_p_even": 0.5}
             return {
-                "direction": {"agents": [], "active": 0, "votes_even": 0, "votes_odd": 0, "votes_neutral": 0, "mean_p_even": 0.5},
-                "counter": {"agents": [], "active": 0, "votes_even": 0, "votes_odd": 0, "votes_neutral": 0, "mean_p_even": 0.5},
-                "comparison": {"direction_edge": 0, "counter_edge": 0, "edge_gap": 0, "same_side": "MIXED", "diagnostic_only": True, "disabled": True},
+                "direction": dict(empty),
+                "counter": dict(empty),
+                "comparison": {
+                    "direction_edge": 0, "counter_edge": 0, "edge_gap": 0,
+                    "direction_side": "NEUTRAL", "counter_side": "NEUTRAL",
+                    "alignment": "NEUTRAL", "consensus": "WAIT",
+                    "agreement_votes": 0, "compared_votes": 0,
+                    "agreement_pct": None, "diagnostic_only": True, "disabled": True,
+                },
             }
         groups: dict[str, Any] = {}
         history = list(self.history)
@@ -1335,19 +1376,7 @@ class NeuralSession:
             }
         direction = groups["direction"]
         counter = groups["counter"]
-        direction_edge = direction["votes_even"] - direction["votes_odd"]
-        counter_edge = counter["votes_even"] - counter["votes_odd"]
-        groups["comparison"] = {
-            "direction_edge": direction_edge,
-            "counter_edge": counter_edge,
-            "edge_gap": direction_edge - counter_edge,
-            "same_side": (
-                "EVEN" if direction_edge > 0 and counter_edge > 0
-                else "ODD" if direction_edge < 0 and counter_edge < 0
-                else "MIXED"
-            ),
-            "diagnostic_only": True,
-        }
+        groups["comparison"] = self._compare_shadow_groups(direction, counter)
         return groups
 
     def _ensemble_weights(self, active: list[dict[str, Any]]) -> list[float]:
