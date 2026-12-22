@@ -2587,6 +2587,8 @@ class NeuralRegistry:
     ) -> bool:
         if self.db is None:
             self.prediction_db_saved = False
+            if session is not None:
+                self.model_state_saved = False
             return False
         try:
             if interrupted_id:
@@ -3143,7 +3145,6 @@ async def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
                 batch_events.append({"kind": "resolved", "forecast": resolved_event})
             if created_event:
                 batch_events.append({"kind": "created", "forecast": created_event})
-            NEURAL.save_if_needed()
             result = tick_result
 
         if result is None:
