@@ -92,6 +92,37 @@ class ProfessorEinsteinTests(unittest.TestCase):
         self.assertEqual(professor.active_model, "challenger")
         self.assertEqual(professor.snapshot()["promotion_history"][-1]["action"], "PROMOTE")
 
+    def test_promoted_challenger_rolls_back_after_recent_degradation(self):
+        professor = ProfessorEinstein()
+        for index in range(250):
+            actual_even = index % 2 == 0
+            candidate = 0.9 if actual_even else 0.1
+            professor.resolve({
+                "forecast_id": f"promote-{index}",
+                "seq": index,
+                "context_key": "R_75|rollback-test",
+                "baseline_p_even": 0.5,
+                "challenger_p_even": candidate,
+                "agent_predictions": [],
+            }, target_even=actual_even, actual_digit=2 if actual_even else 3)
+        self.assertEqual(professor.active_model, "challenger")
+        for offset in range(250):
+            index = 250 + offset
+            actual_even = index % 2 == 0
+            # O desafiante passa a errar e o modelo-base continua correto.
+            candidate = 0.1 if actual_even else 0.9
+            baseline = 0.9 if actual_even else 0.1
+            professor.resolve({
+                "forecast_id": f"rollback-{index}",
+                "seq": index,
+                "context_key": "R_75|rollback-test",
+                "baseline_p_even": baseline,
+                "challenger_p_even": candidate,
+                "agent_predictions": [],
+            }, target_even=actual_even, actual_digit=2 if actual_even else 3)
+        self.assertEqual(professor.active_model, "baseline")
+        self.assertEqual(professor.snapshot()["promotion_history"][-1]["action"], "ROLLBACK")
+
     def test_trade_results_are_idempotent_and_persisted(self):
         professor = ProfessorEinstein()
         first = professor.record_trade(
