@@ -1,0 +1,74 @@
+import random
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import main
+
+
+class EinsteinEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.client_id = "testclient123"
+        self.symbol = "R_10"
+
+    def test_feature_vectors_accept_progressive_long_context(self):
+        history = [i % 10 for i in range(250)]
+        for window in main.WINDOWS:
+            vector = main._feature_vector(history, window)
+            self.assertEqual(len(vector), main.FEATURE_COUNT)
+            self.assertTrue(all(main._is_finite_number(value) for value in vector))
+
+    def test_time_machine_uses_temporal_holdout_and_can_detect_learnable_pattern(self):
+        rng = random.Random(71)
+        digits = [
+            rng.choice([0, 2, 4, 6, 8]) if index % 2 == 0
+            else rng.choice([1, 3, 5, 7, 9])
+            for index in range(600)
+        ]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        seed_info = session.seed(digits)
+        report = seed_info["time_machine"]
+        self.assertEqual(report["method"], "walk_forward_prequential")
+        self.assertEqual(report["replay_ticks"], 600)
+        self.assertGreaterEqual(report["training_ticks"], 350)
+        self.assertGreaterEqual(report["test_forecasts"], 250)
+        self.assertTrue(report["passed"])
+        self.assertEqual(len(session.history), 600)
+        self.assertIsNone(session.ensemble_pending)
+        self.assertIsNone(session.council.pending)
+
+    def test_random_data_is_not_assumed_to_have_an_edge(self):
+        rng = random.Random(123)
+        digits = [rng.randrange(10) for _ in range(600)]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        result = session.seed(digits)
+        report = result["time_machine"]
+        self.assertGreaterEqual(report["test_forecasts"], 250)
+        # Random streams are not guaranteed to fail every sample, but this fixed
+        # deterministic fixture must not be labelled a predictive edge.
+        self.assertFalse(report["passed"])
+
+    def test_state_round_trip_preserves_council_and_time_machine(self):
+        rng = random.Random(9)
+        digits = [rng.randrange(10) for _ in range(600)]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.seed(digits)
+        restored = main.NeuralSession.from_state_dict(session.state_dict())
+        self.assertEqual(restored.council.n, session.council.n)
+        self.assertEqual(restored.time_machine_report["method"], "walk_forward_prequential")
+        self.assertEqual(len(restored.history), len(session.history))
+
+    def test_duplicate_tick_does_not_double_train(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        rng = random.Random(10)
+        for seq in range(1, 270):
+            result = session.process_tick(seq, rng.randrange(10))
+        before = session.ensemble_n
+        duplicate = session.process_tick(269, result["digit"])
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(session.ensemble_n, before)
+
+
+if __name__ == "__main__":
+    unittest.main()
