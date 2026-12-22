@@ -77,11 +77,34 @@ O processamento do modelo roda no servidor Render; o celular abre o painel no Ch
 
 Se o GitHub mostrar conflito ou o Render não publicar, não apague o repositório. Confira os logs do deploy e confirme que `main.py` está na raiz e `index.html` dentro de `static/`.
 
-## Render: armazenamento e disponibilidade
+## Persistência PostgreSQL externa (sem Render Disk)
 
-O `render.yaml` cria um serviço Free para permitir o primeiro teste. O armazenamento local do plano Free é efêmero: pesos, métricas e SQLite podem desaparecer após reinicialização, suspensão ou novo deploy. Serviços Free também entram em sleep após 15 minutos sem tráfego de entrada; fechar o navegador interrompe o fluxo de ticks do painel, e o serviço poderá suspender.
+O serviço Render pode continuar no plano Free. Para manter pesos e histórico entre reinicializações e deploys, configure um PostgreSQL externo e informe a URL de conexão na variável secreta `DATABASE_URL` do serviço Render.
 
-Para preservar pesos e histórico entre deploys, use um serviço pago com um Render Persistent Disk montado em `/var/data` (o código já usa esse caminho). Alternativamente, seria necessário adaptar a persistência para um banco externo. Um Render Disk não está disponível em um web service Free.
+O projeto é compatível com PostgreSQL (via Psycopg 3) e cria automaticamente duas tabelas:
+
+- `neural_states`: um estado por identificador de cliente e ativo, contendo contexto, pesos e momentum das 18 MLPs, Conselho Einstein, bandido contextual, métricas, previsões pendentes e estado da Máquina do Tempo.
+- `forecasts`: previsões, resultados reais e métricas de avaliação.
+
+Cada tick confirma a atualização dos modelos e os eventos de previsão na mesma transação do banco. O estado não fica aguardando um lote de dez ticks. O servidor recupera as sessões automaticamente ao iniciar. Um JSON antigo em `/var/data` ou `/tmp` também é importado uma vez, quando ainda não existe estado no banco.
+
+### Configuração usando Neon Free
+
+1. Crie um projeto PostgreSQL no [Neon](https://console.neon.tech/).
+2. No painel do Neon, copie a connection string do banco (formato PostgreSQL; mantenha os parâmetros SSL fornecidos).
+3. No Render, abra o serviço `albert-einstein-deriv` e acesse **Environment**.
+4. Adicione `DATABASE_URL` e cole a connection string. Não coloque essa URL no GitHub, no código, em prints ou em mensagens.
+5. Salve a variável e faça **Manual Deploy → Deploy latest commit**.
+6. Abra `https://SEU-SERVICO.onrender.com/api/health` e confira `prediction_storage.database_backend`. O valor esperado é `postgresql`, com `database_connected: true`.
+7. No painel, confira o status da seção de histórico. Depois do primeiro tick salvo, ele deverá indicar armazenamento durável confirmado.
+
+O plano Free do Neon tem limites mensais de computação, armazenamento e transferência, e o banco pode suspender o compute após inatividade. Monitore o uso no painel Neon. Sessões de operação muito longas ou frequentes podem exceder os limites gratuitos. O plano Free do Render também pode suspender o serviço web por inatividade; PostgreSQL preserva os dados, mas não mantém o bot recebendo ticks enquanto a interface e o servidor estão desconectados.
+
+### Comportamento de contingência
+
+Se `DATABASE_URL` estiver ausente ou a conexão PostgreSQL falhar, o sistema continua tentando usar SQLite local para não tornar o painel indisponível. Nesse modo, a API de saúde e o painel exibem um aviso de armazenamento temporário e `durable_across_redeploys` fica `false`. Não considere esse modo seguro para preservar pesos após reinicializações.
+
+O Render Blueprint declara `DATABASE_URL` como `sync: false`, mas em um serviço que já existe essa variável deve ser adicionada manualmente no painel Environment. O arquivo YAML nunca contém credenciais.
 
 O bot não é um worker autônomo 24/7: a interface do celular precisa permanecer aberta e conectada para consumir ticks e enviar cada novo resultado ao motor no servidor. O Android pode suspender abas em segundo plano; mantenha o painel em primeiro plano durante uma sessão de teste.
 
