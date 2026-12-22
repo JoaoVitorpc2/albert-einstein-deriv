@@ -233,6 +233,11 @@ class TradeOutcomeRequest(NeuralBase):
     direction: str
     stake: float = Field(gt=0, le=100000)
     profit: float = Field(ge=-100000, le=100000)
+    context_key: str | None = Field(default=None, max_length=300)
+    prediction_probability: float | None = Field(default=None, ge=0, le=1)
+    ask_price: float | None = Field(default=None, gt=0, le=100000)
+    payout: float | None = Field(default=None, gt=0, le=100000)
+    votes_for: int | None = Field(default=None, ge=0, le=6)
 
     @field_validator("contract_id")
     @classmethod
@@ -2482,13 +2487,40 @@ class NeuralRegistry:
                 contract_id TEXT NOT NULL,
                 forecast_id TEXT,
                 direction TEXT NOT NULL,
+                context_key TEXT,
+                prediction_probability DOUBLE PRECISION,
+                ask_price DOUBLE PRECISION,
+                payout DOUBLE PRECISION,
+                votes_for INTEGER,
                 stake DOUBLE PRECISION NOT NULL,
                 profit DOUBLE PRECISION NOT NULL,
+                expected_value DOUBLE PRECISION,
+                trade_brier DOUBLE PRECISION,
                 outcome TEXT NOT NULL,
                 settled_at DOUBLE PRECISION NOT NULL,
                 PRIMARY KEY (client_id, symbol, contract_id)
             )
         """)
+        trade_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(trade_outcomes)").fetchall()
+        } if connection.backend == "sqlite" else None
+        trade_migrations = {
+            "context_key": "TEXT",
+            "prediction_probability": "DOUBLE PRECISION",
+            "ask_price": "DOUBLE PRECISION",
+            "payout": "DOUBLE PRECISION",
+            "votes_for": "INTEGER",
+            "expected_value": "DOUBLE PRECISION",
+            "trade_brier": "DOUBLE PRECISION",
+        }
+        for column, column_type in trade_migrations.items():
+            if connection.backend == "sqlite":
+                if column not in trade_columns:
+                    connection.execute(f"ALTER TABLE trade_outcomes ADD COLUMN {column} {column_type}")
+            else:
+                connection.execute(
+                    f"ALTER TABLE trade_outcomes ADD COLUMN IF NOT EXISTS {column} {column_type}"
+                )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_trade_outcomes_client_symbol_time "
             "ON trade_outcomes(client_id, symbol, settled_at DESC)"
@@ -2885,6 +2917,11 @@ class NeuralRegistry:
     def record_trade_outcome(
         self, client_id: str, symbol: str, contract_id: str,
         forecast_id: str | None, direction: str, stake: float, profit: float,
+        context_key: str | None = None,
+        prediction_probability: float | None = None,
+        ask_price: float | None = None,
+        payout: float | None = None,
+        votes_for: int | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             session = self.get(client_id, symbol)
@@ -2898,6 +2935,11 @@ class NeuralRegistry:
             result = session.auditor.record_trade(
                 trade_id=contract_id, forecast_id=forecast_id,
                 direction=direction, stake=stake, profit=profit, symbol=symbol,
+                context_key=context_key,
+                prediction_probability=prediction_probability,
+                ask_price=ask_price,
+                payout=payout,
+                votes_for=votes_for,
             )
             if result.get("duplicate"):
                 return {"duplicate": True, "professor": session.auditor.snapshot()}
@@ -2909,12 +2951,17 @@ class NeuralRegistry:
                     trade = result["trade"]
                     self.db.execute(
                         """INSERT INTO trade_outcomes
-                           (client_id, symbol, contract_id, forecast_id, direction, stake, profit, outcome, settled_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           (client_id, symbol, contract_id, forecast_id, direction, context_key,
+                            prediction_probability, ask_price, payout, votes_for, stake, profit,
+                            expected_value, trade_brier, outcome, settled_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                            ON CONFLICT(client_id, symbol, contract_id) DO NOTHING""",
                         (
                             client_id, symbol, contract_id, forecast_id, direction,
-                            float(stake), float(profit), str(trade["outcome"]), float(trade["settled_at"]),
+                            trade.get("context_key"), trade.get("prediction_probability"),
+                            trade.get("ask_price"), trade.get("payout"), trade.get("votes_for"),
+                            float(stake), float(profit), trade.get("expected_value"),
+                            trade.get("trade_brier"), str(trade["outcome"]), float(trade["settled_at"]),
                         ),
                     )
                     self._upsert_session_state(session)
@@ -3445,6 +3492,8 @@ async def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
         result = NEURAL.record_trade_outcome(
             payload.client_id, payload.symbol, payload.contract_id,
             payload.forecast_id, payload.direction, payload.stake, payload.profit,
+            payload.context_key, payload.prediction_probability,
+            payload.ask_price, payload.payout, payload.votes_for,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
