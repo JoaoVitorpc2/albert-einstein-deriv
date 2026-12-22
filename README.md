@@ -119,6 +119,16 @@ O Render Blueprint declara `DATABASE_URL` como `sync: false`, mas em um serviço
 
 O bot não é um worker autônomo 24/7: a interface do celular precisa permanecer aberta e conectada para consumir ticks e enviar cada novo resultado ao motor no servidor. O Android pode suspender abas em segundo plano; mantenha o painel em primeiro plano durante uma sessão de teste.
 
+## Recuperação de resultados financeiros DEMO
+
+Quando um contrato é liquidado, o navegador grava primeiro o payload do resultado numa fila local (localStorage) e só então tenta enviá-lo para `/api/neural/trade_result`. Falhas de rede, HTTP 5xx, 408, 425 e 429 mantêm o item pendente e acionam novas tentativas com espera progressiva (de 2 segundos até 5 minutos). A fila é retomada quando a conexão volta, quando a página ganha foco e quando o painel é aberto novamente.
+
+Respostas HTTP não temporárias (por exemplo, validação 4xx) ficam retidas para revisão, sem serem descartadas. O botão **Tentar reenviar resultados pendentes** permite uma nova tentativa manual. A fila é limitada a 500 itens para proteger o armazenamento do navegador; se não for possível salvar um novo resultado localmente, novas entradas automáticas são pausadas.
+
+No servidor, a tabela `trade_outcomes` usa a chave única `(client_id, symbol, contract_id)`. O registro financeiro e o snapshot do Professor Einstein são gravados na mesma transação: se o banco falhar, o endpoint responde HTTP 503 e a fila do navegador conserva o item para reenvio. Reenvios de um contrato já confirmado são reconhecidos como duplicados e não aumentam os totais novamente.
+
+A fila depende do armazenamento local do mesmo navegador e perfil. Ela não executa tarefas enquanto o navegador/PWA está totalmente encerrado; nessa situação, os resultados permanecem guardados e serão reenviados quando o painel for aberto novamente. Limpar os dados do site ou trocar de navegador/dispositivo pode apagar a cópia local ainda não confirmada. A fila é uma proteção contra falhas temporárias, não substitui um PostgreSQL durável.
+
 ## Segurança
 
 - A aplicação aceita apenas contas DEMO na rota de autenticação de negociação.

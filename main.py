@@ -22,6 +22,7 @@ Persistencia:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -2923,61 +2924,126 @@ class NeuralRegistry:
         payout: float | None = None,
         votes_for: int | None = None,
     ) -> dict[str, Any]:
+        """Grava o resultado e o estado do Professor na mesma transação idempotente."""
         with self.lock:
             session = self.get(client_id, symbol)
-            if self.db is not None:
+            if self.db is None:
+                self.model_state_saved = False
+                self.prediction_db_saved = False
+                self.model_state_error = "Banco de dados indisponível; resultado financeiro não confirmado."
+                raise HTTPException(
+                    status_code=503,
+                    detail="Banco de dados indisponível. O resultado DEMO ainda não foi salvo; tente novamente.",
+                )
+
+            original_auditor = session.auditor
+            original_updated_at = session.updated_at
+            try:
                 existing = self.db.execute(
                     "SELECT 1 FROM trade_outcomes WHERE client_id=? AND symbol=? AND contract_id=?",
                     (client_id, symbol, contract_id),
                 ).fetchone()
                 if existing:
-                    return {"duplicate": True, "professor": session.auditor.snapshot()}
-            result = session.auditor.record_trade(
-                trade_id=contract_id, forecast_id=forecast_id,
-                direction=direction, stake=stake, profit=profit, symbol=symbol,
-                context_key=context_key,
-                prediction_probability=prediction_probability,
-                ask_price=ask_price,
-                payout=payout,
-                votes_for=votes_for,
-            )
-            if result.get("duplicate"):
-                return {"duplicate": True, "professor": session.auditor.snapshot()}
-            session.updated_at = time.time()
-            if self.db is None:
-                self._persist_session_state(session)
-            else:
-                try:
-                    trade = result["trade"]
-                    self.db.execute(
-                        """INSERT INTO trade_outcomes
-                           (client_id, symbol, contract_id, forecast_id, direction, context_key,
-                            prediction_probability, ask_price, payout, votes_for, stake, profit,
-                            expected_value, trade_brier, outcome, settled_at)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                           ON CONFLICT(client_id, symbol, contract_id) DO NOTHING""",
-                        (
-                            client_id, symbol, contract_id, forecast_id, direction,
-                            trade.get("context_key"), trade.get("prediction_probability"),
-                            trade.get("ask_price"), trade.get("payout"), trade.get("votes_for"),
-                            float(stake), float(profit), trade.get("expected_value"),
-                            trade.get("trade_brier"), str(trade["outcome"]), float(trade["settled_at"]),
-                        ),
+                    self.db.rollback()
+                    return {
+                        "duplicate": True,
+                        "professor": session.auditor.snapshot(),
+                        "persistence": self.persistence_status(),
+                    }
+
+                # Trabalha numa cópia: uma falha SQL não pode marcar o contrato como
+                # processado apenas na RAM e impedir que a fila do navegador tente de novo.
+                candidate_auditor = copy.deepcopy(original_auditor)
+                result = candidate_auditor.record_trade(
+                    trade_id=contract_id, forecast_id=forecast_id,
+                    direction=direction, stake=stake, profit=profit, symbol=symbol,
+                    context_key=context_key,
+                    prediction_probability=prediction_probability,
+                    ask_price=ask_price,
+                    payout=payout,
+                    votes_for=votes_for,
+                )
+                trade = result.get("trade")
+                if result.get("duplicate"):
+                    # Recupera um registo que possa ter sido mantido em memória por
+                    # uma versão anterior, mas ainda não confirmado na tabela SQL.
+                    trade = next(
+                        (item for item in candidate_auditor.trade_history
+                         if str(item.get("trade_id")) == str(contract_id)),
+                        None,
                     )
-                    self._upsert_session_state(session)
-                    self.db.commit()
-                    self.model_state_saved = True
-                    self.prediction_db_saved = True
-                    self.model_state_error = None
-                    self.prediction_db_error = None
+                    if not isinstance(trade, dict):
+                        return {
+                            "duplicate": True,
+                            "professor": session.auditor.snapshot(),
+                            "persistence": self.persistence_status(),
+                        }
+
+                cursor = self.db.execute(
+                    """INSERT INTO trade_outcomes
+                       (client_id, symbol, contract_id, forecast_id, direction, context_key,
+                        prediction_probability, ask_price, payout, votes_for, stake, profit,
+                        expected_value, trade_brier, outcome, settled_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(client_id, symbol, contract_id) DO NOTHING""",
+                    (
+                        client_id, symbol, contract_id, forecast_id, direction,
+                        trade.get("context_key"), trade.get("prediction_probability"),
+                        trade.get("ask_price"), trade.get("payout"), trade.get("votes_for"),
+                        float(stake), float(profit), trade.get("expected_value"),
+                        trade.get("trade_brier"), str(trade["outcome"]), float(trade["settled_at"]),
+                    ),
+                )
+                if getattr(cursor, "rowcount", 1) == 0:
+                    self.db.rollback()
+                    return {
+                        "duplicate": True,
+                        "professor": session.auditor.snapshot(),
+                        "persistence": self.persistence_status(),
+                    }
+
+                # Persiste o resultado do contrato e o retrato atualizado do Professor
+                # sob o mesmo COMMIT; ou ambos são confirmados, ou nenhum é.
+                session.auditor = candidate_auditor
+                session.updated_at = time.time()
+                self._upsert_session_state(session)
+                self.db.commit()
+                self.model_state_saved = True
+                self.prediction_db_saved = True
+                self.model_state_error = None
+                self.prediction_db_error = None
+            except HTTPException:
+                try:
+                    self.db.rollback()
                 except Exception:
-                    try:
-                        self.db.rollback()
-                    except Exception:
-                        pass
-                    self.model_state_saved = False
-                    self.prediction_db_saved = False
-                    self.model_state_error = "Falha ao gravar o resultado financeiro DEMO."
+                    pass
+                session.auditor = original_auditor
+                session.updated_at = original_updated_at
+                raise
+            except ValueError:
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                session.auditor = original_auditor
+                session.updated_at = original_updated_at
+                raise
+            except Exception as exc:
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                session.auditor = original_auditor
+                session.updated_at = original_updated_at
+                self.model_state_saved = False
+                self.prediction_db_saved = False
+                self.model_state_error = "Falha ao confirmar o resultado financeiro DEMO no banco."
+                self.prediction_db_error = self.model_state_error
+                raise HTTPException(
+                    status_code=503,
+                    detail="Não foi possível confirmar o resultado no banco. Ele continua pendente e pode ser reenviado.",
+                ) from exc
+
             return {
                 **result,
                 "professor": session.auditor.snapshot(),
