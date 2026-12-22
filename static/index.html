@@ -199,10 +199,10 @@
           <div class="field"><label for="symbol">Ativo sintético</label><select id="symbol"><option>R_10</option><option>R_25</option><option>R_50</option><option>R_75</option><option>R_100</option></select></div>
           <div class="field"><label for="stake">Stake base (operação inicial)</label><input id="stake" type="number" min="0.35" step="0.01" value="0.35" inputmode="decimal"></div>
           <div class="field"><label for="martingaleMultiplier">Multiplicador do martingale</label><input id="martingaleMultiplier" type="number" min="1.01" max="10" step="0.01" value="2.20" inputmode="decimal"></div>
-          <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option></select></div>
+          <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option><option value="unlimited">Desativar limite de níveis</option></select></div>
           <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" step="0.01" value="35.00" inputmode="decimal"></div>
         </div>
-        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. O usuário escolhe o multiplicador entre 1,01x e 10,00x e o limite entre 0 e 5 aumentos. Após cada perda, a próxima stake usa o multiplicador escolhido; após uma vitória, volta à stake-base. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão e o saldo disponível continuam protegendo a conta DEMO. As alterações são salvas neste navegador e passam a valer no cálculo da próxima entrada.</p>
+        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. O usuário escolhe o multiplicador entre 1,01x e 10,00x e pode selecionar de 0 a 5 níveis ou desativar o limite de níveis. Sem limite de níveis, a progressão continua após cada derrota, até que outra proteção operacional impeça a ordem. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão, o saldo disponível e a validade da proposta continuam ativos. A progressão não garante recuperação e pode consumir rapidamente o saldo.</p>
       </section>
 
       <section class="card">
@@ -318,26 +318,28 @@
     let saved=null;
     try{saved=JSON.parse(localStorage.getItem(MARTINGALE_CONFIG_KEY)||'null');}catch(_){}
     const multiplier=Number(saved&&saved.multiplier);
-    const levels=Number(saved&&saved.maxLevels);
+    const savedLevels=saved&&saved.maxLevels;
+    const levels=savedLevels==="unlimited"?Infinity:Number(savedLevels);
     MARTINGALE_MULTIPLIER=Number.isFinite(multiplier)&&multiplier>=MIN_MARTINGALE_MULTIPLIER&&multiplier<=MAX_MARTINGALE_MULTIPLIER
       ?Math.round(multiplier*100)/100:DEFAULT_MARTINGALE_MULTIPLIER;
-    MAX_MARTINGALE_LEVELS=Number.isInteger(levels)&&levels>=0&&levels<=MAX_MARTINGALE_LEVELS_ALLOWED
+    MAX_MARTINGALE_LEVELS=(levels===Infinity||(Number.isInteger(levels)&&levels>=0&&levels<=MAX_MARTINGALE_LEVELS_ALLOWED))
       ?levels:DEFAULT_MAX_MARTINGALE_LEVELS;
     $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
-    $('maxMartingaleLevels').value=String(MAX_MARTINGALE_LEVELS);
+    $('maxMartingaleLevels').value=MAX_MARTINGALE_LEVELS===Infinity?'unlimited':String(MAX_MARTINGALE_LEVELS);
   }
   function applyMartingaleConfig(){
     const rawMultiplier=String($('martingaleMultiplier').value||'').trim().replace(',','.');
     const multiplier=Number(rawMultiplier);
-    const levels=Number($('maxMartingaleLevels').value);
+    const selectedLevels=$('maxMartingaleLevels').value;
+    const levels=selectedLevels==='unlimited'?Infinity:Number(selectedLevels);
     if(!Number.isFinite(multiplier)||multiplier<MIN_MARTINGALE_MULTIPLIER||multiplier>MAX_MARTINGALE_MULTIPLIER){
       $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
       addLog('Multiplicador inválido. Escolha um valor entre 1,01x e 10,00x.','warn');
       return false;
     }
-    if(!Number.isInteger(levels)||levels<0||levels>MAX_MARTINGALE_LEVELS_ALLOWED){
-      $('maxMartingaleLevels').value=String(MAX_MARTINGALE_LEVELS);
-      addLog('Quantidade de níveis inválida. Escolha de 0 a 5.','warn');
+    if(!(levels===Infinity||(Number.isInteger(levels)&&levels>=0&&levels<=MAX_MARTINGALE_LEVELS_ALLOWED))){
+      $('maxMartingaleLevels').value=MAX_MARTINGALE_LEVELS===Infinity?'unlimited':String(MAX_MARTINGALE_LEVELS);
+      addLog('Quantidade de níveis inválida. Escolha de 0 a 5 ou sem limite.','warn');
       return false;
     }
     MARTINGALE_MULTIPLIER=Math.round(multiplier*100)/100;
@@ -346,13 +348,14 @@
     try{
       localStorage.setItem(MARTINGALE_CONFIG_KEY,JSON.stringify({
         multiplier:MARTINGALE_MULTIPLIER,
-        maxLevels:MAX_MARTINGALE_LEVELS
+        maxLevels:MAX_MARTINGALE_LEVELS===Infinity?'unlimited':MAX_MARTINGALE_LEVELS
       }));
     }catch(_){
       addLog('Não foi possível salvar as preferências do martingale neste navegador.','warn');
     }
     renderMartingaleStatus();
-    addLog(`Martingale configurado: multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x e limite de ${MAX_MARTINGALE_LEVELS} nível(is).`);
+    const configuredLimit=MAX_MARTINGALE_LEVELS===Infinity?'sem limite':String(MAX_MARTINGALE_LEVELS);
+    addLog(`Martingale configurado: multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x e ${configuredLimit} nível(is).`);
     if((Number(state.session.martingaleStep)||0)>MAX_MARTINGALE_LEVELS){
       addLog('O nível atual já ultrapassa o novo limite escolhido. Nenhuma nova entrada será enviada até a sequência voltar à faixa permitida.','warn');
     }
@@ -384,13 +387,14 @@
     const amount=getNextStake();
     const step=Number(state.session.martingaleStep)||0;
     if($('nextStake'))$('nextStake').textContent=Number.isFinite(amount)?amount.toFixed(2).replace('.',','):'BLOQ.';
-    if($('martingaleLevel'))$('martingaleLevel').textContent=`${step}/${MAX_MARTINGALE_LEVELS}`;
+    const limitLabel=MAX_MARTINGALE_LEVELS===Infinity?'sem limite':String(MAX_MARTINGALE_LEVELS);
+    if($('martingaleLevel'))$('martingaleLevel').textContent=`${step}/${limitLabel}`;
     if($('martingaleStatus')){
-      if(step>MAX_MARTINGALE_LEVELS)$('martingaleStatus').textContent=`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) atingido; novas entradas bloqueadas.`;
+      if(step>MAX_MARTINGALE_LEVELS)$('martingaleStatus').textContent=`Limite configurado de ${limitLabel} nível(is) atingido; novas entradas bloqueadas.`;
       else if(MAX_MARTINGALE_LEVELS===0)$('martingaleStatus').textContent='Martingale desativado: todas as entradas usam a stake-base.';
-      else if(step===0)$('martingaleStatus').textContent=`Nível base: próxima entrada usa a stake inicial. Multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x; até ${MAX_MARTINGALE_LEVELS} nível(is).`;
-      else if(Number.isFinite(amount))$('martingaleStatus').textContent=`Martingale ativo: após ${step} derrota(s), próxima stake ${amount.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x).`;
-      else $('martingaleStatus').textContent='Stake indisponível. Confira os limites e o saldo.';
+      else if(step===0)$('martingaleStatus').textContent=`Nível base: próxima entrada usa a stake inicial. Multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x; ${limitLabel} nível(is).`;
+      else if(Number.isFinite(amount))$('martingaleStatus').textContent=`Martingale ativo: após ${step} derrota(s), próxima stake ${amount.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x; ${limitLabel} níveis).`;
+      else $('martingaleStatus').textContent='Stake indisponível. O saldo pode não comportar a próxima progressão.';
     }
   }
   function makeMartingaleStorageKey(accountId,symbol){
@@ -420,11 +424,11 @@
           const n=Number(saved[key]);if(Number.isFinite(n))state.session[key]=n;
         }
         const step=Number(saved.martingaleStep);
-        if(Number.isInteger(step)&&step>=0&&step<=MAX_MARTINGALE_LEVELS_ALLOWED+1)state.session.martingaleStep=step;
+        if(Number.isSafeInteger(step)&&step>=0)state.session.martingaleStep=step;
         if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
         if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
         if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
-        addLog(`Martingale automático restaurado para ${symbol}: nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+        addLog(`Martingale automático restaurado para ${symbol}: nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}.`);
       }else addLog(`Martingale iniciado na stake-base para ${symbol}.`);
     }catch(e){
       state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
@@ -1293,11 +1297,11 @@
       state.session.losses+=1;state.session.lossStreak+=1;
       state.session.martingaleStep=Math.min(MAX_MARTINGALE_LEVELS+1,(Number(state.session.martingaleStep)||0)+1);
       const next=getNextStake();
-      if(Number.isFinite(next))addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Próxima stake calculada: ${next.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x; nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}).`,'loss');
-      else addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Limite de níveis do martingale atingido; novas entradas bloqueadas.`,'loss');
+      if(Number.isFinite(next))addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Próxima stake calculada: ${next.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x; nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}).`,'loss');
+      else addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. A próxima stake ultrapassou a faixa numérica representável ou não pode ser calculada com segurança; novas entradas bloqueadas.`,'loss');
     }else{
       // A zero-result is not a loss: preserve the current Martingale level.
-      addLog(`Contrato encerrado sem lucro nem prejuízo (${profit.toFixed(2)}). Nível do martingale mantido em ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+      addLog(`Contrato encerrado sem lucro nem prejuízo (${profit.toFixed(2)}). Nível do martingale mantido em ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}.`);
     }
 
     state.activeContract=null;state.activeContractMeta=null;persistMartingaleState();renderStats();
@@ -1343,7 +1347,7 @@
   $('autoTrade').addEventListener('change',(e)=>{
     if(e.target.checked){
       if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
-      state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS} nível(is)`}, limite de perda e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
+      state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS+' nível(is)'}`}, limite de perda da sessão e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
     }else{state.auto=false;releaseScreenWakeLock();addLog('Operação automática desativada.');}
   });
   $('symbol').addEventListener('change',switchSymbol);
