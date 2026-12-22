@@ -968,7 +968,7 @@ def _wilson_lower(successes: int, trials: int, z: float = 1.96) -> float | None:
 
 
 class NeuralSession:
-    def __init__(self, client_id: str, symbol: str) -> None:
+    def __init__(self, client_id: str, symbol: str, *, enable_shadow: bool = True) -> None:
         self.client_id = client_id
         self.symbol = symbol
         self.history: deque[int] = deque(maxlen=1000)
@@ -976,9 +976,9 @@ class NeuralSession:
             window: OnlineMLP(window, f"{client_id}:{symbol}:{window}:v3-specialized")
             for window in WINDOWS
         }
-        # Camada sombra: 12 modelos independentes (6 confirmadores + 6 contestadores).
-        # Ela mede divergencia, mas nunca altera a decisao operacional 4/6.
-        self.shadow_models = {
+        # A Máquina do Tempo desativa a camada sombra para não triplicar o custo
+        # do replay histórico; a sessão ao vivo mantém os 12 agentes diagnósticos.
+        self.shadow_models = ({
             group: {
                 window: OnlineMLP(
                     window,
@@ -987,7 +987,7 @@ class NeuralSession:
                 for window in WINDOWS
             }
             for group in ("direction", "counter")
-        }
+        } if enable_shadow else {})
         self.council = CouncilMeta()
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
@@ -1054,7 +1054,7 @@ class NeuralSession:
         # 100 resultados futuros; ambos sao separados por tempo, nunca aleatoriamente.
         can_validate = total >= TIME_MACHINE_MIN_TRAIN_FEEDBACK + TIME_MACHINE_MIN_TEST + MIN_HISTORY_CONTEXT
         split = min(max(MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK, int(total * 0.55)), total - TIME_MACHINE_MIN_TEST) if can_validate else total
-        shadow = NeuralSession(f"{self.client_id}-time-machine", self.symbol)
+        shadow = NeuralSession(f"{self.client_id}-time-machine", self.symbol, enable_shadow=False)
         oos_rows: list[dict[str, Any]] = []
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0, "brier": 0.0} for w in WINDOWS}
         for index, digit in enumerate(replay_digits):
@@ -1278,6 +1278,12 @@ class NeuralSession:
         return transformed
 
     def _shadow_predictions(self) -> dict[str, Any]:
+        if not self.shadow_models:
+            return {
+                "direction": {"agents": [], "active": 0, "votes_even": 0, "votes_odd": 0, "votes_neutral": 0, "mean_p_even": 0.5},
+                "counter": {"agents": [], "active": 0, "votes_even": 0, "votes_odd": 0, "votes_neutral": 0, "mean_p_even": 0.5},
+                "comparison": {"direction_edge": 0, "counter_edge": 0, "edge_gap": 0, "same_side": "MIXED", "diagnostic_only": True, "disabled": True},
+            }
         groups: dict[str, Any] = {}
         history = list(self.history)
         for group_name, models in self.shadow_models.items():
