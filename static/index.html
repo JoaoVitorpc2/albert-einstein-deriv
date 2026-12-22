@@ -796,6 +796,8 @@
       ['Acerto financeiro DEMO',pct(trades.win_rate)],
       ['Lucro/prejuízo acumulado',Number(trades.net_profit||0).toFixed(2)],
       ['ROI sobre stake',pct(trades.return_on_stake)],
+      ['Valor esperado médio por operação',num(trades.average_expected_value)],
+      ['Brier dos contratos executados',num(trades.executed_contract_brier)],
       ['Melhoria Brier · limite inferior 95%',signed(report.improvement_lower_95)]
     ];
     panel.innerHTML=metrics.map(function(item){return '<div class="metric"><b>'+escapeHtml(item[1])+'</b><small>'+escapeHtml(item[0])+'</small></div>';}).join('');
@@ -815,7 +817,16 @@
       return parity+' · sequência '+Number(item.seq||0)+' · '+String(item.diagnosis||'')+' · Brier base '+num(item.baseline_brier)+' · desafiante '+num(item.challenger_brier)+(high?' · alertas de confiança: '+high:'');
     });
     const tradeRecent=(trades.recent||[]).slice(0,3).map(function(item){
-      return String(item.outcome)+' · '+Number(item.profit||0).toFixed(2)+' · '+String(item.symbol||'');
+      return String(item.outcome)+' · P/L '+Number(item.profit||0).toFixed(2)+' · p '+pct(item.prediction_probability)+' · EV '+num(item.expected_value)+' · '+String(item.symbol||'');
+    });
+    const tradeContexts=(trades.context_performance||[]).slice(0,3).map(function(item){
+      const context=String(item.context||'').slice(0,54);
+      return context+' / '+String(item.direction||'')+' · n='+Number(item.n||0)+' · ROI '+pct(item.roi)+' · P/L '+Number(item.profit||0).toFixed(2);
+    });
+    const confidenceBuckets=Object.keys(trades.confidence_buckets||{}).map(function(key){
+      const item=trades.confidence_buckets[key]||{};
+      const n=Number(item.n||0);
+      return key+' · n='+n+' · acerto '+pct(n?Number(item.wins||0)/n:null)+' · ROI '+pct(Number(item.stake||0)?Number(item.profit||0)/Number(item.stake):null);
     });
     const recalled=(report.matched_experiences||[]).slice(0,3).map(function(item){
       const result=item.actual_parity==='EVEN'?'PAR':'ÍMPAR';
@@ -824,6 +835,8 @@
     memory.textContent='Última análise: '+String(report.last_diagnosis||'Aguardando diagnóstico.')+
       ' | Memória recente: '+(memoryLines.join(' || ')||'Aguardando resultados avaliados.')+
       ' | Experiências semelhantes ao contexto atual: '+(recalled.join(' || ')||'Nenhuma experiência anterior suficientemente semelhante.')+
+      ' | Operações por contexto: '+(tradeContexts.join(' || ')||'Aguardando amostra.')+
+      ' | Faixas de confiança: '+(confidenceBuckets.join(' || ')||'Aguardando amostra.')+
       ' | Últimas operações DEMO: '+(tradeRecent.join(' | ')||'Nenhuma operação enviada ao Professor ainda.')+
       ' | Autoavaliação: '+String(report.meta_audit?.self_review||'Aguardando evidências.');
   }
@@ -949,6 +962,7 @@
       state.lastPrediction={
         pEven:Number(last.ensemble.p_even),
         forecastId:last.new_forecast?.forecast_id||null,
+        contextKey:last.ensemble.professor?.context_key||null,
         decision:last.ensemble.decision||'WAIT',
         votesEven:Number(last.ensemble.votes_even||0),
         votesOdd:Number(last.ensemble.votes_odd||0),
@@ -1115,6 +1129,7 @@
           votesNeutral:Number(result.ensemble.votes_neutral||0),
           samples:Number(result.forecast_count||0),
           forecastId:latestCreatedForecast?.forecast_id||null,
+          contextKey:result.ensemble.professor?.context_key||null,
           pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
           eligible:Boolean(result.eligible_for_demo_trade)
         };
@@ -1315,7 +1330,7 @@
     if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
     addLog(`Entrada conforme previsão combinada: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos diagnósticos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · martingale ${step}/${MAX_MARTINGALE_LEVELS}.`);
@@ -1340,7 +1355,7 @@
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
     state.session.lastStake=pending.amount;
-    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,createdAt:Date.now()};
+    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     send({buy:p.id,price:ask,req_id:nextId()});
@@ -1363,6 +1378,11 @@
       contract_id:String(contractId),
       forecast_id:meta.forecastId||null,
       direction:direction,
+      context_key:meta.contextKey||null,
+      prediction_probability:Number.isFinite(Number(meta.decisionProbability))?Number(meta.decisionProbability):null,
+      ask_price:Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
+      payout:Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
+      votes_for:Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
       stake:Number(meta.amount),
       profit:Number(profit)
     }).then(function(result){
