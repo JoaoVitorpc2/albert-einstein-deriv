@@ -3440,7 +3440,7 @@ async def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
 
 @app.post("/api/neural/trade_result")
 async def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
-    """Registra lucro/prejuizo confirmado de um contrato DEMO, sem PAT ou conta."""
+    """Registra o P/L recebido pelo navegador no evento de liquidação Deriv; não consulta PAT ou conta."""
     try:
         result = NEURAL.record_trade_outcome(
             payload.client_id, payload.symbol, payload.contract_id,
