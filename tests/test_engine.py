@@ -76,13 +76,16 @@ class EinsteinEngineTests(unittest.TestCase):
             shadow["counter"]["votes_even"] + shadow["counter"]["votes_odd"] + shadow["counter"]["votes_neutral"],
             6,
         )
-        # A previsão operacional continua dependendo exclusivamente dos seis agentes originais.
-        self.assertEqual(
-            result["ensemble"]["decision"],
+        # Os seis originais definem o lado candidato pelo quorum 4/6.
+        # Após o aquecimento, o bandido pode apenas vetar esse lado e pedir WAIT.
+        candidate = (
             "EVEN" if result["ensemble"]["votes_even"] >= 4
             else "ODD" if result["ensemble"]["votes_odd"] >= 4
-            else "WAIT",
+            else "WAIT"
         )
+        self.assertIn(result["ensemble"]["decision"], (candidate, "WAIT"))
+        if result["ensemble"]["decision"] == "WAIT" and candidate != "WAIT":
+            self.assertTrue(result["ensemble"]["bandit"]["veto_reason"])
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
 
     def test_shadow_group_comparison_distinguishes_convergence_from_equal_margins(self):
