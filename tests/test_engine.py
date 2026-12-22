@@ -85,6 +85,25 @@ class EinsteinEngineTests(unittest.TestCase):
         )
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
 
+    def test_shadow_group_comparison_distinguishes_convergence_from_equal_margins(self):
+        convergent = main.NeuralSession._compare_shadow_groups(
+            {"active": 6, "votes_even": 6, "votes_odd": 0},
+            {"active": 6, "votes_even": 6, "votes_odd": 0},
+        )
+        self.assertEqual(convergent["alignment"], "CONVERGENT")
+        self.assertEqual(convergent["consensus"], "EVEN")
+        self.assertEqual(convergent["agreement_votes"], 12)
+        self.assertEqual(convergent["compared_votes"], 12)
+        self.assertEqual(convergent["agreement_pct"], 1.0)
+        self.assertEqual(convergent["edge_gap"], 0)
+
+        divergent = main.NeuralSession._compare_shadow_groups(
+            {"active": 6, "votes_even": 5, "votes_odd": 1},
+            {"active": 6, "votes_even": 1, "votes_odd": 5},
+        )
+        self.assertEqual(divergent["alignment"], "DIVERGENT")
+        self.assertEqual(divergent["consensus"], "MIXED")
+
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         rng = random.Random(102)
