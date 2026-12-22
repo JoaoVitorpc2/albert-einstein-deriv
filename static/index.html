@@ -198,10 +198,11 @@
         <div class="formgrid">
           <div class="field"><label for="symbol">Ativo sintético</label><select id="symbol"><option>R_10</option><option>R_25</option><option>R_50</option><option>R_75</option><option>R_100</option></select></div>
           <div class="field"><label for="stake">Stake base (operação inicial)</label><input id="stake" type="number" min="0.35" step="0.01" value="0.35" inputmode="decimal"></div>
-          <div class="field"><label for="martingaleMultiplier">Martingale automático</label><input id="martingaleMultiplier" type="text" value="2,20x · 5 níveis" readonly aria-readonly="true"></div>
+          <div class="field"><label for="martingaleMultiplier">Multiplicador do martingale</label><input id="martingaleMultiplier" type="number" min="1.01" max="10" step="0.01" value="2.20" inputmode="decimal"></div>
+          <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option></select></div>
           <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" step="0.01" value="35.00" inputmode="decimal"></div>
         </div>
-        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. Após cada perda, a próxima stake aumenta automaticamente em 2,20x, por até cinco níveis; após uma vitória, volta à stake-base. O limite de perda da sessão e o saldo disponível continuam protegendo a conta DEMO. Com stake-base de 0,35, a sequência máxima soma aproximadamente 32,78 se todas as seis operações perderem.</p>
+        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. O usuário escolhe o multiplicador entre 1,01x e 10,00x e o limite entre 0 e 5 aumentos. Após cada perda, a próxima stake usa o multiplicador escolhido; após uma vitória, volta à stake-base. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão e o saldo disponível continuam protegendo a conta DEMO. As alterações são salvas neste navegador e passam a valer no cálculo da próxima entrada.</p>
       </section>
 
       <section class="card">
@@ -256,11 +257,15 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
-  // Progressão automática: cada perda aumenta a stake em 2,20x;
-  // uma vitória reinicia a sequência na stake-base. Cinco níveis máximos
-  // evitam que a progressão cresça sem limite.
-  const MARTINGALE_MULTIPLIER = 2.20;
-  const MAX_MARTINGALE_LEVELS = 5;
+  // Configuração editável do martingale. Os limites evitam valores extremos.
+  const DEFAULT_MARTINGALE_MULTIPLIER = 2.20;
+  const MIN_MARTINGALE_MULTIPLIER = 1.01;
+  const MAX_MARTINGALE_MULTIPLIER = 10.00;
+  const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
+  const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
+  const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
+  let MARTINGALE_MULTIPLIER = DEFAULT_MARTINGALE_MULTIPLIER;
+  let MAX_MARTINGALE_LEVELS = DEFAULT_MAX_MARTINGALE_LEVELS;
   // A Deriv limita proposal/buy/proposal_open_contract a 80 chamadas/min.
   // Cada operação usa três chamadas limitadas; 2,5 s mantém margem de segurança.
   const state = {
@@ -309,6 +314,50 @@
     const value=Number($('stake').value);
     return Number.isFinite(value)?value:NaN;
   }
+  function restoreMartingaleConfig(){
+    let saved=null;
+    try{saved=JSON.parse(localStorage.getItem(MARTINGALE_CONFIG_KEY)||'null');}catch(_){}
+    const multiplier=Number(saved&&saved.multiplier);
+    const levels=Number(saved&&saved.maxLevels);
+    MARTINGALE_MULTIPLIER=Number.isFinite(multiplier)&&multiplier>=MIN_MARTINGALE_MULTIPLIER&&multiplier<=MAX_MARTINGALE_MULTIPLIER
+      ?Math.round(multiplier*100)/100:DEFAULT_MARTINGALE_MULTIPLIER;
+    MAX_MARTINGALE_LEVELS=Number.isInteger(levels)&&levels>=0&&levels<=MAX_MARTINGALE_LEVELS_ALLOWED
+      ?levels:DEFAULT_MAX_MARTINGALE_LEVELS;
+    $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
+    $('maxMartingaleLevels').value=String(MAX_MARTINGALE_LEVELS);
+  }
+  function applyMartingaleConfig(){
+    const rawMultiplier=String($('martingaleMultiplier').value||'').trim().replace(',','.');
+    const multiplier=Number(rawMultiplier);
+    const levels=Number($('maxMartingaleLevels').value);
+    if(!Number.isFinite(multiplier)||multiplier<MIN_MARTINGALE_MULTIPLIER||multiplier>MAX_MARTINGALE_MULTIPLIER){
+      $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
+      addLog('Multiplicador inválido. Escolha um valor entre 1,01x e 10,00x.','warn');
+      return false;
+    }
+    if(!Number.isInteger(levels)||levels<0||levels>MAX_MARTINGALE_LEVELS_ALLOWED){
+      $('maxMartingaleLevels').value=String(MAX_MARTINGALE_LEVELS);
+      addLog('Quantidade de níveis inválida. Escolha de 0 a 5.','warn');
+      return false;
+    }
+    MARTINGALE_MULTIPLIER=Math.round(multiplier*100)/100;
+    MAX_MARTINGALE_LEVELS=levels;
+    $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
+    try{
+      localStorage.setItem(MARTINGALE_CONFIG_KEY,JSON.stringify({
+        multiplier:MARTINGALE_MULTIPLIER,
+        maxLevels:MAX_MARTINGALE_LEVELS
+      }));
+    }catch(_){
+      addLog('Não foi possível salvar as preferências do martingale neste navegador.','warn');
+    }
+    renderMartingaleStatus();
+    addLog(`Martingale configurado: multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x e limite de ${MAX_MARTINGALE_LEVELS} nível(is).`);
+    if((Number(state.session.martingaleStep)||0)>MAX_MARTINGALE_LEVELS){
+      addLog('O nível atual já ultrapassa o novo limite escolhido. Nenhuma nova entrada será enviada até a sequência voltar à faixa permitida.','warn');
+    }
+    return true;
+  }
   function getNextStake(){
     const base=getBaseStake();
     const step=Number(state.session.martingaleStep)||0;
@@ -337,9 +386,11 @@
     if($('nextStake'))$('nextStake').textContent=Number.isFinite(amount)?amount.toFixed(2).replace('.',','):'BLOQ.';
     if($('martingaleLevel'))$('martingaleLevel').textContent=`${step}/${MAX_MARTINGALE_LEVELS}`;
     if($('martingaleStatus')){
-      if(step===0)$('martingaleStatus').textContent='Nível base: próxima entrada usa a stake inicial.';
-      else if(Number.isFinite(amount))$('martingaleStatus').textContent=`Martingale automático ativo: após ${step} derrota(s), próxima stake ${amount.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x).`;
-      else $('martingaleStatus').textContent='Limite de cinco níveis atingido; sequência interrompida por proteção.';
+      if(step>MAX_MARTINGALE_LEVELS)$('martingaleStatus').textContent=`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) atingido; novas entradas bloqueadas.`;
+      else if(MAX_MARTINGALE_LEVELS===0)$('martingaleStatus').textContent='Martingale desativado: todas as entradas usam a stake-base.';
+      else if(step===0)$('martingaleStatus').textContent=`Nível base: próxima entrada usa a stake inicial. Multiplicador ${MARTINGALE_MULTIPLIER.toFixed(2)}x; até ${MAX_MARTINGALE_LEVELS} nível(is).`;
+      else if(Number.isFinite(amount))$('martingaleStatus').textContent=`Martingale ativo: após ${step} derrota(s), próxima stake ${amount.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x).`;
+      else $('martingaleStatus').textContent='Stake indisponível. Confira os limites e o saldo.';
     }
   }
   function makeMartingaleStorageKey(accountId,symbol){
@@ -369,7 +420,7 @@
           const n=Number(saved[key]);if(Number.isFinite(n))state.session[key]=n;
         }
         const step=Number(saved.martingaleStep);
-        if(Number.isInteger(step)&&step>=0&&step<=MAX_MARTINGALE_LEVELS+1)state.session.martingaleStep=step;
+        if(Number.isInteger(step)&&step>=0&&step<=MAX_MARTINGALE_LEVELS_ALLOWED+1)state.session.martingaleStep=step;
         if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
         if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
         if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
@@ -1167,7 +1218,7 @@
     const maxLoss=Math.abs(Number($('maxLoss').value));
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){pauseBot('Limite de perda da sessão atingido.');return;}
     const step=Number(state.session.martingaleStep)||0;
-    if(step>MAX_MARTINGALE_LEVELS){pauseBot('Limite de cinco níveis do martingale atingido.');return;}
+    if(step>MAX_MARTINGALE_LEVELS){pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido.`);return;}
     const type=pred.decision==='EVEN'?'DIGITEVEN':'DIGITODD';
     const votesFor=pred.decision==='EVEN'?Number(pred.votesEven||0):Number(pred.votesOdd||0);
     const baseStake=getBaseStake();
@@ -1254,7 +1305,7 @@
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){
       pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
-      pauseBot('Limite de cinco níveis do martingale atingido. Revise o risco antes de reiniciar.');
+      pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
     }else if(state.auto&&state.mode==='demo'&&!state.paused&&state.lastPrediction){
       maybeRequestTrade(state.lastPrediction);
     }
@@ -1292,17 +1343,20 @@
   $('autoTrade').addEventListener('change',(e)=>{
     if(e.target.checked){
       if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
-      state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent='Operação automática DEMO ativa: direção conforme previsão combinada, martingale automático de 2,20x até cinco níveis, limite de perda e trava por saldo.';addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
+      state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS} nível(is)`}, limite de perda e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
     }else{state.auto=false;releaseScreenWakeLock();addLog('Operação automática desativada.');}
   });
   $('symbol').addEventListener('change',switchSymbol);
   $('stake').addEventListener('input',renderMartingaleStatus);
+  $('martingaleMultiplier').addEventListener('change',applyMartingaleConfig);
+  $('maxMartingaleLevels').addEventListener('change',applyMartingaleConfig);
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
   $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
   window.addEventListener('beforeunload',()=>{saveStore();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();}else if(state.auto&&state.mode==='demo'){requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
+  restoreMartingaleConfig();
   renderStats();renderDigits();renderNeuralModules(null);updatePredictionUI(null);
   const localForecastsAtStart=loadLocalForecastBackup();
   state.savedForecasts=localForecastsAtStart.items;state.forecastTotal=localForecastsAtStart.total;
