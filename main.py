@@ -1656,6 +1656,7 @@ class NeuralSession:
         context_key = self.auditor.context_key(
             self.symbol, list(self.history), agent_predictions
         )
+        self.auditor.last_context_key = context_key
 
         core_raw_weights = [
             base_weight * self.auditor.reliability_weight(
@@ -2001,6 +2002,7 @@ class NeuralSession:
                     "context_key": audit_snapshot["context_key"],
                     "baseline_p_even": audit_snapshot["baseline_p_even"],
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
+                    "agent_weights": audit_snapshot["agent_weights"],
                     "rl_context": list(ensemble.get("rl_context", [])),
                     "rl_trainable": bool(ensemble.get("rl_trainable", False)),
                 }
