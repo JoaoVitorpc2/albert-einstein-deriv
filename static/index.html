@@ -238,6 +238,8 @@
           <div class="metric"><b id="martingaleLevel">0/5</b><small>Nível do martingale</small></div>
         </div>
         <p class="hint" id="martingaleStatus">Martingale aguardando a primeira operação.</p>
+        <div class="notice hidden" id="tradeOutboxStatus" aria-live="polite"></div>
+        <div class="buttons"><button class="secondary small hidden" id="retryTradeResults" type="button">Tentar reenviar resultados pendentes</button></div>
         <p class="hint" id="riskState">Proteções: limite de perda da sessão, até cinco níveis automáticos de martingale, trava por saldo insuficiente e uma posição aberta por vez.</p>
       </section>
 
@@ -285,7 +287,8 @@
     neuralClientId:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
     neuralGeneration:0, neuralBlocked:false, savedForecasts:[], forecastTotal:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
-    lastCorrelationRenderSeq:null
+    lastCorrelationRenderSeq:null,
+    tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null
   };
   const STORE_KEY='derivEvenOddAI_v1';
   let store={learners:{}};
@@ -306,9 +309,170 @@
     }
     state.neuralClientId=savedClient;
   }catch(_){state.neuralClientId='client'+String(Date.now())+String(Math.random()).slice(2);}
+  loadTradeResultOutbox();
 
   function saveStore(){
     try { localStorage.setItem(STORE_KEY,JSON.stringify(store)); } catch(_) { addLog('Não foi possível salvar o aprendizado neste navegador.','warn'); }
+  }
+
+  const TRADE_OUTBOX_KEY='derivEvenOddTradeResultOutbox_v1';
+  const TRADE_OUTBOX_MAX_ITEMS=500;
+  const TRADE_OUTBOX_BASE_DELAY_MS=2000;
+  const TRADE_OUTBOX_MAX_DELAY_MS=300000;
+  function tradeOutboxStorageKey(){
+    return TRADE_OUTBOX_KEY+':'+String(state.neuralClientId||'unknown-client');
+  }
+  function saveTradeResultOutbox(){
+    try{
+      localStorage.setItem(tradeOutboxStorageKey(),JSON.stringify({
+        version:1,savedAt:Date.now(),items:state.tradeOutbox
+      }));
+      return true;
+    }catch(error){
+      return false;
+    }
+  }
+  function renderTradeOutboxStatus(){
+    const panel=$('tradeOutboxStatus');
+    const retryButton=$('retryTradeResults');
+    if(!panel||!retryButton)return;
+    const total=state.tradeOutbox.length;
+    const blocked=state.tradeOutbox.filter(item=>item.blocked).length;
+    if(!total){
+      panel.className='notice hidden';
+      panel.textContent='';
+      retryButton.classList.add('hidden');
+      return;
+    }
+    panel.className='notice'+(blocked?' warning':'');
+    panel.textContent=blocked
+      ? total+' resultado(s) aguardando confirmação; '+blocked+' precisa(m) de revisão por erro não temporário. Os registros continuam guardados neste navegador.'
+      : total+' resultado(s) financeiro(s) ainda não confirmado(s) pelo servidor. A fila tentará reenviar automaticamente; os dados permanecem guardados neste navegador.';
+    retryButton.classList.remove('hidden');
+  }
+  function loadTradeResultOutbox(){
+    try{
+      const saved=JSON.parse(localStorage.getItem(tradeOutboxStorageKey())||'null');
+      const items=saved&&Array.isArray(saved.items)?saved.items:[];
+      const unique=new Map();
+      for(const item of items){
+        if(!item||typeof item.key!=='string'||!item.payload||typeof item.payload!=='object')continue;
+        if(!item.payload.contract_id||!item.payload.client_id||!item.payload.symbol)continue;
+        unique.set(item.key,{
+          key:item.key,payload:item.payload,
+          createdAt:Number(item.createdAt)||Date.now(),
+          attempts:Math.max(0,Number(item.attempts)||0),
+          nextAttemptAt:Number(item.nextAttemptAt)||Date.now(),
+          lastError:String(item.lastError||'').slice(0,300),
+          blocked:Boolean(item.blocked)
+        });
+      }
+      state.tradeOutbox=Array.from(unique.values()).slice(0,TRADE_OUTBOX_MAX_ITEMS);
+    }catch(error){
+      state.tradeOutbox=[];
+      addLog('Não foi possível ler a fila local de resultados financeiros. Verifique o armazenamento do navegador.','warn');
+    }
+    renderTradeOutboxStatus();
+    if(state.tradeOutbox.length)scheduleTradeOutboxRetry(1000);
+  }
+  function scheduleTradeOutboxRetry(delayOverride){
+    if(state.tradeOutboxTimer){clearTimeout(state.tradeOutboxTimer);state.tradeOutboxTimer=null;}
+    if(!state.tradeOutbox.length||state.tradeOutboxRunning)return;
+    const eligible=state.tradeOutbox.filter(item=>!item.blocked);
+    if(!eligible.length){renderTradeOutboxStatus();return;}
+    const nextAt=Math.min(...eligible.map(item=>Number(item.nextAttemptAt)||Date.now()));
+    const delay=delayOverride===undefined?Math.max(250,nextAt-Date.now()):Math.max(0,Number(delayOverride)||0);
+    state.tradeOutboxTimer=setTimeout(()=>{
+      state.tradeOutboxTimer=null;
+      flushTradeResultOutbox();
+    },Math.min(delay,2147483647));
+  }
+  function enqueueDemoTradeResult(payload){
+    const key=[payload.client_id,payload.symbol,payload.contract_id].join('|');
+    const existing=state.tradeOutbox.find(item=>item.key===key);
+    if(existing){scheduleTradeOutboxRetry(0);return true;}
+    if(state.tradeOutbox.length>=TRADE_OUTBOX_MAX_ITEMS){
+      addLog('A fila local atingiu o limite de segurança. O bot não enviará novas operações automaticamente até que os resultados pendentes sejam confirmados.','warn');
+      return false;
+    }
+    const entry={
+      key,payload,createdAt:Date.now(),attempts:0,nextAttemptAt:Date.now(),
+      lastError:'',blocked:false
+    };
+    state.tradeOutbox.push(entry);
+    if(!saveTradeResultOutbox()){
+      state.tradeOutbox.pop();
+      addLog('O navegador não conseguiu guardar o resultado antes do envio. Libere espaço de armazenamento e tente novamente.','warn');
+      renderTradeOutboxStatus();
+      return false;
+    }
+    renderTradeOutboxStatus();
+    scheduleTradeOutboxRetry(100);
+    return true;
+  }
+  async function flushTradeResultOutbox(){
+    if(state.tradeOutboxRunning)return;
+    if(state.tradeOutboxTimer){clearTimeout(state.tradeOutboxTimer);state.tradeOutboxTimer=null;}
+    state.tradeOutboxRunning=true;
+    try{
+      while(true){
+        const now=Date.now();
+        const entry=state.tradeOutbox.find(item=>!item.blocked&&(Number(item.nextAttemptAt)||0)<=now);
+        if(!entry)break;
+        try{
+          const result=await apiPost('/api/neural/trade_result',entry.payload);
+          if(!result||result.ok!==true)throw new Error('O servidor não confirmou o resultado financeiro.');
+          if(result.professor)renderProfessorEinstein(result.professor);
+          if(result.persistence)state.persistenceStatus=result.persistence;
+          const index=state.tradeOutbox.findIndex(item=>item.key===entry.key);
+          if(index>=0){
+            const removed=state.tradeOutbox.splice(index,1)[0];
+            if(!saveTradeResultOutbox()){
+              state.tradeOutbox.splice(index,0,removed);
+              addLog('O servidor confirmou um resultado, mas o navegador não conseguiu atualizar a fila local. O reenvio será seguro e não duplicará o contrato.','warn');
+              break;
+            }
+          }
+          addLog('Professor Einstein confirmou o salvamento do resultado do contrato '+entry.payload.contract_id+'.');
+          renderTradeOutboxStatus();
+        }catch(error){
+          entry.attempts=(Number(entry.attempts)||0)+1;
+          entry.lastError=String(error&&error.message||'Falha de comunicação.').slice(0,300);
+          const httpStatus=Number(error&&error.status)||0;
+          const retryable=!httpStatus||httpStatus>=500||[408,425,429].includes(httpStatus);
+          if(!retryable){
+            entry.blocked=true;
+          }else{
+            const delay=Math.min(TRADE_OUTBOX_MAX_DELAY_MS,TRADE_OUTBOX_BASE_DELAY_MS*Math.pow(2,Math.min(10,entry.attempts-1)));
+            entry.nextAttemptAt=Date.now()+delay;
+          }
+          saveTradeResultOutbox();
+          renderTradeOutboxStatus();
+          if(entry.blocked){
+            addLog('Um resultado financeiro ficou retido para revisão (HTTP '+httpStatus+'): '+entry.lastError,'warn');
+          }else if(entry.attempts===1||entry.attempts%5===0){
+            addLog('Resultado do contrato '+entry.payload.contract_id+' continua pendente; nova tentativa automática em breve. '+entry.lastError,'warn');
+          }
+          break;
+        }
+      }
+    }finally{
+      state.tradeOutboxRunning=false;
+      renderTradeOutboxStatus();
+      scheduleTradeOutboxRetry();
+    }
+  }
+  function retryBlockedTradeResults(){
+    const now=Date.now();
+    for(const item of state.tradeOutbox){
+      item.blocked=false;
+      item.nextAttemptAt=now;
+    }
+    if(saveTradeResultOutbox()){
+      renderTradeOutboxStatus();
+      scheduleTradeOutboxRetry(0);
+      addLog('Reenvio manual da fila de resultados financeiros solicitado.');
+    }else addLog('Não foi possível atualizar a fila local para nova tentativa.','warn');
   }
   function roundStake(value){
     if(!Number.isFinite(value))return NaN;
@@ -1272,7 +1436,11 @@
   async function apiPost(path,payload){
     const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     let data={};try{data=await r.json();}catch(_){}
-    if(!r.ok)throw new Error(data.detail||`Falha HTTP ${r.status}`);
+    if(!r.ok){
+      const error=new Error(data.detail||`Falha HTTP ${r.status}`);
+      error.status=r.status;
+      throw error;
+    }
     return data;
   }
   async function loadDemoAccounts(){
@@ -1372,7 +1540,7 @@
     if(!meta||!meta.symbol||!Number.isFinite(Number(meta.amount))||Number(meta.amount)<=0)return;
     const direction=meta.type==='DIGITEVEN'?'EVEN':meta.type==='DIGITODD'?'ODD':null;
     if(!direction)return;
-    apiPost('/api/neural/trade_result',{
+    const payload={
       client_id:state.neuralClientId,
       symbol:meta.symbol,
       contract_id:String(contractId),
@@ -1385,12 +1553,12 @@
       votes_for:meta.votesFor!==null&&meta.votesFor!==undefined&&Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
       stake:Number(meta.amount),
       profit:Number(profit)
-    }).then(function(result){
-      if(result.professor)renderProfessorEinstein(result.professor);
-      if(result.persistence)state.persistenceStatus=result.persistence;
-    }).catch(function(error){
-      addLog('Professor Einstein não conseguiu salvar o resultado financeiro deste contrato: '+error.message,'warn');
-    });
+    };
+    if(!enqueueDemoTradeResult(payload)){
+      pauseBot('Não foi possível proteger localmente o resultado financeiro recém-encerrado. Novas entradas foram bloqueadas até resolver o armazenamento.');
+      return false;
+    }
+    return true;
   }
   function handleContract(c){
     if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
@@ -1468,6 +1636,9 @@
   $('loadAccounts').addEventListener('click',loadDemoAccounts);
   $('connectDemo').addEventListener('click',connectDemo);
   $('disconnect').addEventListener('click',disconnectNow);
+  $('retryTradeResults').addEventListener('click',retryBlockedTradeResults);
+  window.addEventListener('online',()=>scheduleTradeOutboxRetry(0));
+  window.addEventListener('focus',()=>scheduleTradeOutboxRetry(0));
   $('stopBot').addEventListener('click',()=>{state.auto=false;state.paused=true;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';});
   $('autoTrade').addEventListener('change',(e)=>{
     if(e.target.checked){
@@ -1483,7 +1654,7 @@
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
   $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
   window.addEventListener('beforeunload',()=>{saveStore();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();}else if(state.auto&&state.mode==='demo'){requestScreenWakeLock();}});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
   restoreMartingaleConfig();
   renderStats();renderDigits();renderNeuralModules(null);updatePredictionUI(null);
