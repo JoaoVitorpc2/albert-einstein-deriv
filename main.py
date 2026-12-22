@@ -1291,22 +1291,32 @@ class NeuralSession:
                         "accuracy": None, "brier": None, "recent_n": 0,
                     })
                     continue
-                base_features = _feature_vector(history, window)
-                features = self._counter_view(base_features) if group_name == "counter" else base_features
-                raw_probability, _ = model.forward(features)
-                shrink = min(1.0, model.n / float(MIN_EVALUATIONS))
-                p_even = 0.5 + (raw_probability - 0.5) * shrink
-                if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
-                    raise ArithmeticError("Probabilidade de agente sombra invalida.")
-                model.pending = {"features": features, "p_even": p_even}
-                vote = "EVEN" if p_even > 0.5 else "ODD" if p_even < 0.5 else "NEUTRAL"
-                metrics = model.recent_metrics()
-                rows.append({
-                    "window": window, "ready": True, "vote": vote,
-                    "p_even": p_even, "samples": model.n,
-                    "accuracy": metrics["accuracy"], "brier": metrics["brier"],
-                    "recent_n": metrics["recent_n"],
-                })
+                try:
+                    base_features = _feature_vector(history, window)
+                    features = self._counter_view(base_features) if group_name == "counter" else base_features
+                    raw_probability, _ = model.forward(features)
+                    shrink = min(1.0, model.n / float(MIN_EVALUATIONS))
+                    p_even = 0.5 + (raw_probability - 0.5) * shrink
+                    if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
+                        raise ArithmeticError("Probabilidade de agente sombra invalida.")
+                    model.pending = {"features": features, "p_even": p_even}
+                    vote = "EVEN" if p_even > 0.5 else "ODD" if p_even < 0.5 else "NEUTRAL"
+                    metrics = model.recent_metrics()
+                    rows.append({
+                        "window": window, "ready": True, "vote": vote,
+                        "p_even": p_even, "samples": model.n,
+                        "accuracy": metrics["accuracy"], "brier": metrics["brier"],
+                        "recent_n": metrics["recent_n"], "status": "OK",
+                    })
+                except (ArithmeticError, OverflowError, ValueError, TypeError):
+                    # Um erro na camada sombra jamais deve derrubar a previsão principal.
+                    model.pending = None
+                    rows.append({
+                        "window": window, "ready": False, "vote": "NEUTRAL",
+                        "p_even": 0.5, "samples": model.n,
+                        "accuracy": None, "brier": None, "recent_n": 0,
+                        "status": "SHADOW_ERROR",
+                    })
             active = [row for row in rows if row["ready"]]
             votes_even = sum(row["vote"] == "EVEN" for row in active)
             votes_odd = sum(row["vote"] == "ODD" for row in active)
@@ -1513,9 +1523,22 @@ class NeuralSession:
                     raise ArithmeticError("Previsao pendente de agente sombra invalida.")
                 if not all(_is_finite_number(v) for v in features) or not _is_finite_number(p_even):
                     raise ArithmeticError("Saida pendente de agente sombra nao finita.")
-                model.record(p_even, target)
-                model.train(features, target)
-                model.pending = None
+                try:
+                    model.record(p_even, target)
+                    model.train(features, target)
+                except (ArithmeticError, OverflowError, ValueError, TypeError):
+                    # Reinicia apenas o agente sombra defeituoso; os seis agentes
+                    # principais e o Conselho continuam seu ciclo normal.
+                    group_name = next(
+                        (name for name, models in self.shadow_models.items() if models.get(model.window) is model),
+                        "direction",
+                    )
+                    self.shadow_models[group_name][model.window] = OnlineMLP(
+                        model.window,
+                        f"{self.client_id}:{self.symbol}:{model.window}:shadow-{group_name}-v1"
+                    )
+                finally:
+                    model.pending = None
 
         if self.council.pending:
             pending_council = self.council.pending
