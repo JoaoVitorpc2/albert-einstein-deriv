@@ -332,7 +332,7 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertEqual(count, 1)
             registry.db.close()
 
-    def test_failed_trade_save_does_not_poison_memory_and_can_be_retried(self):
+    def test_failed_professor_state_commit_rolls_back_trade_and_can_be_retried(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = main.NeuralRegistry(
                 database_url="",
@@ -341,12 +341,12 @@ class EinsteinEngineTests(unittest.TestCase):
             )
             original_execute = registry.db.execute
 
-            def fail_trade_insert(query, parameters=()):
-                if "INSERT INTO trade_outcomes" in query:
-                    raise RuntimeError("simulated database outage")
+            def fail_professor_state_write(query, parameters=()):
+                if "INSERT INTO neural_states" in query:
+                    raise RuntimeError("simulated state-write outage after trade insert")
                 return original_execute(query, parameters)
 
-            registry.db.execute = fail_trade_insert
+            registry.db.execute = fail_professor_state_write
             with self.assertRaises(main.HTTPException) as raised:
                 registry.record_trade_outcome(
                     self.client_id, self.symbol, "contract-retry-1",
@@ -356,6 +356,11 @@ class EinsteinEngineTests(unittest.TestCase):
             session = registry.sessions[(self.client_id, self.symbol)]
             self.assertEqual(session.auditor.snapshot()["trades"]["count"], 0)
             self.assertNotIn("contract-retry-1", session.auditor.seen_trade_ids)
+            rolled_back_row = original_execute(
+                "SELECT COUNT(*) FROM trade_outcomes WHERE contract_id=?",
+                ("contract-retry-1",),
+            ).fetchone()
+            self.assertEqual(rolled_back_row[0], 0)
 
             registry.db.execute = original_execute
             retried = registry.record_trade_outcome(
