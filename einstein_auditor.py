@@ -55,7 +55,11 @@ class ProfessorEinstein:
         self.trade_totals = {
             "n": 0, "wins": 0, "losses": 0, "breakeven": 0,
             "profit": 0.0, "stake": 0.0,
+            "expected_value_sum": 0.0, "expected_value_n": 0,
+            "brier_sum": 0.0, "brier_n": 0,
         }
+        self.trade_context_stats: dict[str, dict[str, Any]] = {}
+        self.trade_confidence_stats: dict[str, dict[str, Any]] = {}
         self.active_model = "baseline"
         self.regime_status = "WARMUP"
         self.regime_delta: float | None = None
@@ -326,11 +330,32 @@ class ProfessorEinstein:
             "action": action, "reason": reason, "active_model": self.active_model,
         }
 
+    @staticmethod
+    def _update_trade_group(group: dict[str, Any], item: dict[str, Any]) -> None:
+        outcome = item["outcome"]
+        group["n"] = int(group.get("n", 0)) + 1
+        group["wins"] = int(group.get("wins", 0)) + int(outcome == "WIN")
+        group["losses"] = int(group.get("losses", 0)) + int(outcome == "LOSS")
+        group["breakeven"] = int(group.get("breakeven", 0)) + int(outcome == "BREAKEVEN")
+        group["profit"] = float(group.get("profit", 0.0)) + float(item["profit"])
+        group["stake"] = float(group.get("stake", 0.0)) + float(item["stake"])
+        if _finite(item.get("expected_value")):
+            group["expected_value_sum"] = float(group.get("expected_value_sum", 0.0)) + float(item["expected_value"])
+            group["expected_value_n"] = int(group.get("expected_value_n", 0)) + 1
+        if _finite(item.get("trade_brier")):
+            group["brier_sum"] = float(group.get("brier_sum", 0.0)) + float(item["trade_brier"])
+            group["brier_n"] = int(group.get("brier_n", 0)) + 1
+
     def record_trade(
         self, *, trade_id: str, forecast_id: str | None, direction: str,
-        stake: float, profit: float, symbol: str
+        stake: float, profit: float, symbol: str,
+        context_key: str | None = None,
+        prediction_probability: float | None = None,
+        ask_price: float | None = None,
+        payout: float | None = None,
+        votes_for: int | None = None,
     ) -> dict[str, Any]:
-        """Registra P/L recebido do evento de liquidação Deriv enviado pelo painel; idempotente por contrato."""
+        """Registra o P/L reportado pelo evento de liquidação recebido no painel."""
         identifier = str(trade_id).strip()
         if not identifier or identifier in self.seen_trade_ids:
             return {"duplicate": True}
@@ -339,14 +364,57 @@ class ProfessorEinstein:
         stake_value, profit_value = float(stake), float(profit)
         if stake_value <= 0 or stake_value > 100000 or abs(profit_value) > 100000:
             raise ValueError("Stake ou resultado fora dos limites permitidos.")
+
+        probability = None
+        if prediction_probability is not None:
+            if not _finite(prediction_probability) or not 0.0 <= float(prediction_probability) <= 1.0:
+                raise ValueError("Probabilidade de previsao invalida.")
+            probability = float(prediction_probability)
+        ask = None
+        if ask_price is not None:
+            if not _finite(ask_price) or not 0.0 < float(ask_price) <= 100000:
+                raise ValueError("Preco de entrada invalido.")
+            ask = float(ask_price)
+        gross_payout = None
+        if payout is not None:
+            if not _finite(payout) or not 0.0 < float(payout) <= 100000:
+                raise ValueError("Pagamento ofertado invalido.")
+            gross_payout = float(payout)
+        vote_count = None if votes_for is None else int(votes_for)
+        if vote_count is not None and not 0 <= vote_count <= 6:
+            raise ValueError("Quantidade de votos invalida.")
+
         outcome = "WIN" if profit_value > 1e-7 else "LOSS" if profit_value < -1e-7 else "BREAKEVEN"
+        trade_brier = (
+            (probability - (1.0 if outcome == "WIN" else 0.0)) ** 2
+            if probability is not None and outcome in ("WIN", "LOSS") else None
+        )
+        expected_value = (
+            probability * (gross_payout - ask) - (1.0 - probability) * ask
+            if probability is not None and ask is not None and gross_payout is not None else None
+        )
+        confidence_bucket = None
+        if probability is not None:
+            confidence_bucket = (
+                "50–59%" if probability < 0.60 else
+                "60–69%" if probability < 0.70 else
+                "70–79%" if probability < 0.80 else "80%+"
+            )
         item = {
             "trade_id": identifier[:80],
             "forecast_id": str(forecast_id or "")[:80] or None,
             "symbol": str(symbol),
             "direction": direction,
+            "context_key": str(context_key or "")[:300] or None,
+            "prediction_probability": probability,
+            "confidence_bucket": confidence_bucket,
+            "votes_for": vote_count,
             "stake": stake_value,
+            "ask_price": ask,
+            "payout": gross_payout,
+            "expected_value": expected_value,
             "profit": profit_value,
+            "trade_brier": trade_brier,
             "return_on_stake": profit_value / stake_value,
             "outcome": outcome,
             "settled_at": time.time(),
@@ -354,12 +422,15 @@ class ProfessorEinstein:
         self.trade_history.appendleft(item)
         self.seen_trade_ids.append(identifier)
         totals = self.trade_totals
-        totals["n"] += 1
-        totals["wins"] += int(outcome == "WIN")
-        totals["losses"] += int(outcome == "LOSS")
-        totals["breakeven"] += int(outcome == "BREAKEVEN")
-        totals["profit"] += profit_value
-        totals["stake"] += stake_value
+        self._update_trade_group(totals, item)
+        context_id = f"{item['context_key'] or 'unknown'}|{direction}"
+        if context_id not in self.trade_context_stats and len(self.trade_context_stats) >= MAX_CONTEXT_ENTRIES:
+            self.trade_context_stats.pop(next(iter(self.trade_context_stats)), None)
+        context_group = self.trade_context_stats.setdefault(context_id, {})
+        self._update_trade_group(context_group, item)
+        if confidence_bucket:
+            confidence_group = self.trade_confidence_stats.setdefault(confidence_bucket, {})
+            self._update_trade_group(confidence_group, item)
         return {"duplicate": False, "trade": item}
 
     def recall_context(self, context_key: str | None = None, limit: int = 3) -> list[dict[str, Any]]:
@@ -445,6 +516,29 @@ class ProfessorEinstein:
                 "net_profit": float(trade["profit"]),
                 "total_stake": float(trade["stake"]),
                 "return_on_stake": (float(trade["profit"]) / float(trade["stake"])) if float(trade["stake"]) else None,
+                "average_expected_value": (
+                    float(trade["expected_value_sum"]) / int(trade["expected_value_n"])
+                    if int(trade["expected_value_n"]) else None
+                ),
+                "executed_contract_brier": (
+                    float(trade["brier_sum"]) / int(trade["brier_n"])
+                    if int(trade["brier_n"]) else None
+                ),
+                "confidence_buckets": self.trade_confidence_stats,
+                "context_performance": sorted(
+                    [
+                        {
+                            **value,
+                            "context": key.rsplit("|", 1)[0],
+                            "direction": key.rsplit("|", 1)[-1],
+                            "roi": (float(value.get("profit", 0.0)) / float(value.get("stake", 0.0)))
+                            if float(value.get("stake", 0.0)) else None,
+                        }
+                        for key, value in self.trade_context_stats.items()
+                    ],
+                    key=lambda row: (float(row.get("roi") or 0.0), int(row.get("n", 0))),
+                    reverse=True,
+                )[:10],
                 "recent": list(self.trade_history)[:15],
             },
             "meta_audit": {
@@ -463,6 +557,8 @@ class ProfessorEinstein:
             "trade_history": list(self.trade_history),
             "seen_trade_ids": list(self.seen_trade_ids),
             "trade_totals": self.trade_totals,
+            "trade_context_stats": self.trade_context_stats,
+            "trade_confidence_stats": self.trade_confidence_stats,
             "active_model": self.active_model,
             "regime_status": self.regime_status,
             "regime_delta": self.regime_delta,
@@ -530,7 +626,20 @@ class ProfessorEinstein:
             for key in self.trade_totals:
                 value = totals.get(key, 0)
                 if _finite(value):
-                    self.trade_totals[key] = float(value) if key in ("profit", "stake") else max(0, int(value))
+                    self.trade_totals[key] = float(value) if key in ("profit", "stake", "expected_value_sum", "brier_sum") else max(0, int(value))
+        for source, destination in (
+            ("trade_context_stats", self.trade_context_stats),
+            ("trade_confidence_stats", self.trade_confidence_stats),
+        ):
+            saved_groups = data.get(source, {})
+            if isinstance(saved_groups, dict):
+                for key, value in list(saved_groups.items())[-MAX_CONTEXT_ENTRIES:]:
+                    if isinstance(value, dict):
+                        destination[str(key)[:400]] = {
+                            k: (float(v) if k in ("profit", "stake", "expected_value_sum", "brier_sum") else max(0, int(v)))
+                            for k, v in value.items()
+                            if k in ("n", "wins", "losses", "breakeven", "profit", "stake", "expected_value_sum", "expected_value_n", "brier_sum", "brier_n") and _finite(v)
+                        }
         self.active_model = data.get("active_model") if data.get("active_model") in ("baseline", "challenger") else "baseline"
         self.regime_status = data.get("regime_status") if data.get("regime_status") in ("WARMUP", "STABLE", "WATCH", "DRIFT_ALERT") else "WARMUP"
         self.regime_delta = float(data["regime_delta"]) if _finite(data.get("regime_delta")) else None
