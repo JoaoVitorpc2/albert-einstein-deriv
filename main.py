@@ -1624,6 +1624,7 @@ class NeuralSession:
                     "votes_neutral": int(ensemble["votes_neutral"]),
                     "votes_required": int(ensemble["votes_required"]),
                     "modules": module_snapshot,
+                    "shadow_agents": shadow,
                     "status": "PENDING",
                     "actual_digit": None,
                     "actual_parity": None,
@@ -1640,6 +1641,7 @@ class NeuralSession:
                     "council_p_even": float(ensemble.get("council_p_even", 0.5)),
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "modules": module_snapshot,
+                    "shadow_agents": shadow,
                 }
             else:
                 self.ensemble_pending = None
