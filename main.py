@@ -2626,4 +2626,10 @@ async def neural_reset(payload: NeuralResetRequest) -> JSONResponse:
 
 @app.on_event("shutdown")
 def save_neural_state_on_shutdown() -> None:
-  
+    NEURAL.save_if_needed(force=True)
+    if NEURAL.db is not None:
+        try:
+            NEURAL.db.commit()
+            NEURAL.db.close()
+        except Exception:
+            pass
