@@ -1672,6 +1672,7 @@ class NeuralSession:
             "counter_probability_even": counter_mean,
             "combined_agents_probability_even": combined_agents_probability,
             "shadow_active": direction_active + counter_active,
+            "rl_trainable": len(active) == len(WINDOWS) and direction_active == len(WINDOWS) and counter_active == len(WINDOWS),
             "bandit": {
                 **self.contextual_bandit.metrics(rl_context),
                 "q_even": bandit_values["EVEN"],
@@ -1769,7 +1770,8 @@ class NeuralSession:
             self.ensemble_n += 1
             self.ensemble_correct += hit
             rl_context = self.ensemble_pending.get("rl_context")
-            if isinstance(rl_context, list):
+            # Treina apenas com contexto completo e comparavel: 6 originais + 12 adicionais.
+            if isinstance(rl_context, list) and self.ensemble_pending.get("rl_trainable") is True:
                 self.contextual_bandit.update(rl_context, target == 1)
             self.ensemble_rolling.append({
                 "hit": float(hit),
@@ -1870,6 +1872,7 @@ class NeuralSession:
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
                     "rl_context": list(ensemble.get("rl_context", [])),
+                    "rl_trainable": bool(ensemble.get("rl_trainable", False)),
                 }
             else:
                 self.ensemble_pending = None
