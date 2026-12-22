@@ -1,27 +1,30 @@
 # Albert Einstein AI — Deriv Even/Odd
 
-Aplicação web mobile-first para análise de contratos Digit Even / Digit Odd nos ativos sintéticos da Deriv. O motor usa seis redes neurais pequenas especializadas, um meta-agente de consenso que aprende com o erro conjunto, replay histórico walk-forward e monitoramento prequential em tempo real. A execução automática está **bloqueada para conta real** e só pode ser habilitada em uma conta demonstração.
-
-> O nome Albert Einstein é a identidade do projeto, não uma promessa de inteligência infalível. O sistema não prevê resultados aleatórios com certeza e não garante lucro.
+Aplicação web mobile-first para análise de contratos Digit Even / Digit Odd nos ativos sintéticos da Deriv. O motor roda no servidor Render, recebe os ticks da conexão do navegador e mantém execução automática limitada a contas DEMO. O nome Albert Einstein é a identidade do projeto, não uma promessa de inteligência infalível: sequências de Even/Odd podem ser aleatórias e não há garantia de vantagem ou lucro.
 
 ## Arquitetura
 
-### Agentes especializados
+### Dezoito agentes especializados
 
-Seis MLPs online independentes (19 entradas, 8 neurônios ocultos e 1 saída) analisam contextos diferentes:
+O motor possui 18 MLPs online independentes (19 entradas, 8 neurônios ocultos e 1 saída): seis agentes principais e doze agentes-sombra (seis direcionais e seis de contestação), distribuídos pelas janelas de 10, 25, 50, 75, 100 e 1.000 ticks. Cada rede possui máscara de características, escalas e hiperparâmetros próprios. O feedback é prequential: o modelo só recebe o rótulo real depois de a previsão ter sido emitida.
 
-- 10 ticks: microestrutura e transições imediatas.
-- 25 ticks: sequências curtas.
-- 50 ticks: estrutura intermediária e distribuição.
-- 75 ticks: mudanças de regime e dispersão.
-- 100 ticks: estabilidade e distribuição ampla.
-- 1.000 ticks: contexto histórico longo, usando o máximo disponível até 1.000.
+Os seis agentes principais preservam o quorum direcional original: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência; eles não criam uma segunda regra de entrada.
 
-Cada rede possui máscara de características, escalas, taxa de aprendizado, regularização e momentum próprios. O resultado real do próximo tick atualiza os modelos somente depois de a previsão ter sido emitida (treinamento prequential, sem usar o alvo antecipadamente).
+### Conselho Einstein e aprendizado contextual
 
-### Conselho Einstein
+O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real, e pode recomendar abstenção, mas não inverter sozinho a direção aprovada pelo quorum 4/6.
 
-Um meta-agente logístico recebe as seis probabilidades e aprende pesos próprios para reconhecer quais agentes acrescentam informação e quais tendem a errar juntos. O conselho só recebe o rótulo real depois do tick seguinte. Sua influência cresce gradualmente com o número de feedbacks e é limitada a 35% da probabilidade combinada. A votação direcional continua exigindo pelo menos 4 de 6 agentes; a concordância não é tratada como probabilidade de vitória.
+### Professor Einstein — auditoria e meta-aprendizado
+
+O Professor Einstein é uma camada de auditoria independente. Depois que o tick seguinte revela o resultado, ela avalia cada previsão individual dos 18 agentes por acurácia e Brier, registra confiança excessiva, identifica os melhores e os que precisam de revisão e guarda experiências recentes. Os indicadores são separados por agente, ativo e contexto aproximado (equilíbrio par/ímpar, taxa de transição, dispersão/confiança e alinhamento entre direção e contestação).
+
+O Professor mantém duas probabilidades: modelo-base e desafiante. O desafiante aplica pesos moderados derivados do desempenho prequential individual e contextual dos agentes. Ambos são pontuados sobre o mesmo resultado futuro. O modelo-base permanece ativo durante o aquecimento; a promoção exige ao menos 250 previsões pareadas, melhoria média mínima e limite inferior conservador de confiança acima da margem definida. Se um desafiante promovido perder a vantagem com evidência suficiente, o sistema pode voltar automaticamente ao modelo-base. Consultar o painel não fabrica feedback nem aumenta o número de amostras.
+
+O detector de regime compara blocos recentes de Brier com o bloco anterior e sinaliza aquecimento, estabilidade, observação ou possível degradação. O diagnóstico é um alerta estatístico, não prova de que o mercado mudou nem sinal de negociação.
+
+### Auditoria financeira DEMO
+
+Quando um contrato da Deriv é liquidado, o navegador envia ao servidor o identificador do contrato, a direção, a stake e o lucro/prejuízo confirmado. O resultado é gravado em trade_outcomes e na memória do Professor, com proteção contra duplicação pelo identificador do contrato. Taxa de acerto direcional, Brier e lucro/prejuízo são métricas diferentes: uma previsão correta não é automaticamente uma operação lucrativa. O endpoint não recebe PAT nem senha.
 
 ### Máquina do Tempo
 
@@ -42,6 +45,13 @@ O teste só é considerado aprovado se houver pelo menos 250 previsões de teste
 - O envio de proposta tem intervalo local mínimo de 2,8 segundos. Mesmo com esse limite, o contrato aberto, a rede do celular e a resposta da Deriv podem impedir uma ordem por tick.
 - Ping WebSocket a cada 30 segundos, reconexão com espera exponencial, um WebSocket compartilhado e `req_id` nas chamadas.
 - O projeto filtra contas demo no backend e recusa URLs WebSocket que não sejam o endpoint demo atual.
+
+### Endpoints do Professor Einstein
+
+- `POST /api/neural/audit`: devolve os indicadores, os 18 relatórios de agentes, a memória de experiências, o estado do desafiante, a detecção de regime e os resultados financeiros DEMO.
+- `POST /api/neural/trade_result`: registra uma liquidação DEMO confirmada. Campos: `client_id`, `symbol`, `contract_id`, `forecast_id` opcional, `direction` (`EVEN` ou `ODD`), `stake` e `profit`.
+
+A promoção do desafiante altera apenas a combinação probabilística; o quorum direcional original 4/6 continua determinando PAR/ÍMPAR/AGUARDAR. O aprendizado usa somente resultados já observados. A memória contextual é uma aproximação agrupada de cenários, não uma afirmação de que padrões repetidos determinem o próximo tick.
 
 ## Estrutura
 
@@ -83,8 +93,9 @@ O serviço Render pode continuar no plano Free. Para manter pesos e histórico e
 
 O projeto é compatível com PostgreSQL (via Psycopg 3) e cria automaticamente duas tabelas:
 
-- `neural_states`: um estado por identificador de cliente e ativo, contendo contexto, pesos e momentum das 18 MLPs, Conselho Einstein, bandido contextual, métricas, previsões pendentes e estado da Máquina do Tempo.
-- `forecasts`: previsões, resultados reais e métricas de avaliação.
+- `neural_states`: um estado por identificador de cliente e ativo, contendo contexto, pesos e momentum das 18 MLPs, Conselho Einstein, bandido contextual, Professor Einstein, memória contextual, comparações do desafiante, métricas e previsões pendentes.
+- `forecasts`: previsões, resultados reais, métricas de avaliação e snapshot de auditoria individual em `audit_json`.
+- `trade_outcomes`: liquidações DEMO confirmadas, com identificador idempotente de contrato, direção, stake, lucro/prejuízo e horário.
 
 Cada tick confirma a atualização dos modelos e os eventos de previsão na mesma transação do banco. O estado não fica aguardando um lote de dez ticks. O servidor recupera as sessões automaticamente ao iniciar. Um JSON antigo em `/var/data` ou `/tmp` também é importado uma vez, quando ainda não existe estado no banco.
 
