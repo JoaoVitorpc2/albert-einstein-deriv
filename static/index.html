@@ -817,8 +817,13 @@
     const tradeRecent=(trades.recent||[]).slice(0,3).map(function(item){
       return String(item.outcome)+' · '+Number(item.profit||0).toFixed(2)+' · '+String(item.symbol||'');
     });
+    const recalled=(report.matched_experiences||[]).slice(0,3).map(function(item){
+      const result=item.actual_parity==='EVEN'?'PAR':'ÍMPAR';
+      return result+' · Brier base '+num(item.baseline_brier)+' · desafiante '+num(item.challenger_brier)+' · '+String(item.diagnosis||'');
+    });
     memory.textContent='Última análise: '+String(report.last_diagnosis||'Aguardando diagnóstico.')+
       ' | Memória recente: '+(memoryLines.join(' || ')||'Aguardando resultados avaliados.')+
+      ' | Experiências semelhantes ao contexto atual: '+(recalled.join(' || ')||'Nenhuma experiência anterior suficientemente semelhante.')+
       ' | Últimas operações DEMO: '+(tradeRecent.join(' | ')||'Nenhuma operação enviada ao Professor ainda.')+
       ' | Autoavaliação: '+String(report.meta_audit?.self_review||'Aguardando evidências.');
   }
