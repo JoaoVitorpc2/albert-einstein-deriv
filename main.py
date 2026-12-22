@@ -1512,30 +1512,26 @@ class NeuralSession:
 
         # Feedback prequential independente: cada agente sombra recebe o mesmo
         # resultado real somente depois de sua previsao ter sido registrada.
-        for group in self.shadow_models.values():
-            for model in group.values():
+        for group_name, group in self.shadow_models.items():
+            for window, model in list(group.items()):
                 pending = model.pending
                 if not pending:
                     continue
-                features = pending.get("features")
-                p_even = float(pending.get("p_even"))
-                if not isinstance(features, list) or len(features) != FEATURE_COUNT:
-                    raise ArithmeticError("Previsao pendente de agente sombra invalida.")
-                if not all(_is_finite_number(v) for v in features) or not _is_finite_number(p_even):
-                    raise ArithmeticError("Saida pendente de agente sombra nao finita.")
                 try:
+                    features = pending.get("features")
+                    p_even = float(pending.get("p_even"))
+                    if not isinstance(features, list) or len(features) != FEATURE_COUNT:
+                        raise ArithmeticError("Previsao pendente de agente sombra invalida.")
+                    if not all(_is_finite_number(v) for v in features) or not _is_finite_number(p_even):
+                        raise ArithmeticError("Saida pendente de agente sombra nao finita.")
                     model.record(p_even, target)
                     model.train(features, target)
-                except (ArithmeticError, OverflowError, ValueError, TypeError):
+                except (ArithmeticError, OverflowError, ValueError, TypeError, AttributeError):
                     # Reinicia apenas o agente sombra defeituoso; os seis agentes
                     # principais e o Conselho continuam seu ciclo normal.
-                    group_name = next(
-                        (name for name, models in self.shadow_models.items() if models.get(model.window) is model),
-                        "direction",
-                    )
-                    self.shadow_models[group_name][model.window] = OnlineMLP(
-                        model.window,
-                        f"{self.client_id}:{self.symbol}:{model.window}:shadow-{group_name}-v1"
+                    group[window] = OnlineMLP(
+                        window,
+                        f"{self.client_id}:{self.symbol}:{window}:shadow-{group_name}-v1"
                     )
                 finally:
                     model.pending = None
