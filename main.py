@@ -1,3 +1,4 @@
+
 """Albert Einstein AI - Deriv Even/Odd: seis MLPs, Conselho Einstein e Máquina do Tempo.
 
 Compatibilidade:
@@ -55,9 +56,11 @@ WINDOWS: tuple[int, ...] = (10, 25, 50, 75, 100, 1000)
 SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 FEATURE_COUNT = 19
 HIDDEN_UNITS = 8
-MIN_EVALUATIONS = 250
+MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
+MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
-DECISION_POLICY_VERSION = 3
+DECISION_POLICY_VERSION = 5
+TRADE_POLICY_VERSION = 5
 ROLLING_SIZE = 250
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
@@ -215,7 +218,7 @@ class NeuralResetRequest(NeuralBase):
 
 
 class NeuralSettingsRequest(NeuralBase):
-    require_brier_improvement: bool = True
+    require_brier_improvement: bool = False
 
 
 class NeuralForecastRequest(NeuralBase):
@@ -986,7 +989,7 @@ class NeuralSession:
         self.tick_gaps = 0
         self.math_errors = 0
         self.last_response: dict[str, Any] | None = None
-        self.require_brier_improvement = True
+        self.require_brier_improvement = False
         self.brier_policy_initialized = False
         self.resync_count = 0
         self.legacy_model_metrics: dict[str, Any] = {}
@@ -1349,6 +1352,10 @@ class NeuralSession:
         votes_even = sum(1 for item in active if item.get("vote") == "EVEN")
         votes_odd = sum(1 for item in active if item.get("vote") == "ODD")
         votes_neutral = sum(1 for item in active if item.get("vote") not in ("EVEN", "ODD"))
+        # A previsao final preserva a regra original dos seis agentes:
+        # pelo menos 4/6 votos definem PAR ou IMPAR. Essa decisao pertence
+        # somente a camada de previsao. A camada de execucao consome o campo
+        # `decision` e nao reconta nem reaplica o requisito de votos.
         if votes_even >= MAJORITY_VOTES_REQUIRED:
             decision = "EVEN"
             selected_votes = votes_even
@@ -1543,7 +1550,7 @@ class NeuralSession:
             rolling = list(self.ensemble_rolling)
             recent_accuracy = _mean([x["hit"] for x in rolling]) if rolling else None
             recent_brier = _mean([x["brier"] for x in rolling]) if rolling else None
-            all_models_ready = all(self.models[w].n >= MIN_EVALUATIONS for w in WINDOWS)
+            all_models_ready = all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS)
             confidence = float(ensemble["confidence"])
             math_ok = self._math_guard(modules, ensemble)
             # Filtro conservador: amostra minima, as seis janelas ativas,
@@ -1553,16 +1560,13 @@ class NeuralSession:
                 or (recent_brier is not None and recent_brier < 0.25)
             )
             time_machine_ok = bool(self.time_machine_report and self.time_machine_report.get("passed") is True)
+            # Modo alta frequencia DEMO: a auditoria historica permanece visivel,
+            # mas nao bloqueia indefinidamente um bot de teste quando os dados
+            # sinteticos nao demonstram vantagem estatistica fora da amostra.
             eligible = bool(
-                time_machine_ok
-                and math_ok
-                and self.tick_gaps == 0
+                math_ok
                 and ensemble["full_ensemble"]
-                and all_models_ready
-                and self.ensemble_n >= MIN_EVALUATIONS
                 and ensemble["decision"] in ("EVEN", "ODD")
-                and max(ensemble["votes_even"], ensemble["votes_odd"]) >= MAJORITY_VOTES_REQUIRED
-                and brier_pass
             )
             base_trade_reason = _trade_block_reason(
                 math_ok=math_ok,
@@ -1577,11 +1581,6 @@ class NeuralSession:
                 votes_required=int(ensemble["votes_required"]),
                 require_brier_improvement=self.require_brier_improvement,
             )
-            if not time_machine_ok:
-                base_trade_reason = (
-                    self.time_machine_report.get("reason") if self.time_machine_report
-                    else "Aguardando a Máquina do Tempo validar o historico fora da amostra."
-                )
             response = {
                 "ok": True,
                 "symbol": self.symbol,
@@ -1620,7 +1619,13 @@ class NeuralSession:
                     self.ensemble_n >= MIN_EVALUATIONS and ensemble["full_ensemble"] and math_ok
                 ),
                 "eligible_for_demo_trade": eligible,
-                "trade_block_reason": base_trade_reason if not eligible else "Maquina do tempo aprovada; proposta ainda precisa superar o ponto de equilibrio + margem.",
+                "trade_policy_version": TRADE_POLICY_VERSION,
+                "statistical_warning": (
+                    "A direção DEMO vem da previsão dos agentes: pelo menos 4/6 votos para PAR ou ÍMPAR. Probabilidades combinadas e Máquina do Tempo são diagnósticos; isso não indica vantagem nem garante lucro."
+                    if not time_machine_ok else
+                    "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros. A previsão direcional continua seguindo a regra dos agentes 4/6."
+                ),
+                "trade_block_reason": base_trade_reason if not eligible else "Previsão dos agentes autorizada: a execução seguirá o sinal final publicado, sem uma segunda votação.",
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
                 "duplicate": False,
@@ -1656,10 +1661,6 @@ class NeuralSession:
                 return False
             if ensemble.get("decision") not in ("EVEN", "ODD", "WAIT"):
                 return False
-            if ensemble["decision"] == "EVEN" and ensemble["votes_even"] < MAJORITY_VOTES_REQUIRED:
-                return False
-            if ensemble["decision"] == "ODD" and ensemble["votes_odd"] < MAJORITY_VOTES_REQUIRED:
-                return False
             # Cada rede valida integralmente seus pesos depois de toda atualizacao
             # de treino e ao restaurar um estado persistido. Aqui auditamos as
             # saidas do tick e o meta-agente sem repetir seis varreduras 8x19.
@@ -1688,6 +1689,7 @@ class NeuralSession:
             "math_errors": self.math_errors,
             "require_brier_improvement": self.require_brier_improvement,
             "brier_policy_initialized": self.brier_policy_initialized,
+            "trade_policy_version": TRADE_POLICY_VERSION,
             "resync_count": self.resync_count,
             "architecture_version": ARCHITECTURE_VERSION,
             "legacy_model_metrics": self.legacy_model_metrics,
@@ -1814,8 +1816,15 @@ class NeuralSession:
         session.ensemble_pending = None if not compatible else data.get("ensemble_pending")
         session.tick_gaps = max(0, int(data.get("tick_gaps", 0)))
         session.math_errors = max(0, int(data.get("math_errors", 0)))
-        session.require_brier_improvement = bool(data.get("require_brier_improvement", True))
-        session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
+        stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
+        if stored_trade_policy < TRADE_POLICY_VERSION:
+            # Migra a politica antiga: Brier passa a ser um filtro opcional,
+            # nao um bloqueio padrao para o modo de alta frequencia em DEMO.
+            session.require_brier_improvement = False
+            session.brier_policy_initialized = False
+        else:
+            session.require_brier_improvement = bool(data.get("require_brier_improvement", False))
+            session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
         session.resync_count = max(0, int(data.get("resync_count", 0)))
         session.last_response = None if not compatible else data.get("last_response")
         session.updated_at = float(data.get("updated_at", time.time()))
@@ -1835,18 +1844,13 @@ def _trade_block_reason(
         return "Existem ticks ausentes; sincronize novamente o historico."
     if not full_ensemble:
         return "As seis janelas ainda nao estao prontas; o agente de longo prazo precisa de ate 250 ticks iniciais de contexto."
-    if not all_models_ready or ensemble_n < MIN_EVALUATIONS:
-        return f"Aguardando pelo menos {MIN_EVALUATIONS} previsoes futuras avaliadas."
     if decision not in ("EVEN", "ODD"):
         return (
-            f"Sem maioria: PAR {votes_even}/6 · IMPAR {votes_odd}/6. "
-            f"Sao necessarios pelo menos {votes_required}/6 votos para comprar."
+            f"Previsão aguardando consenso: PAR {votes_even}/6 · ÍMPAR {votes_odd}/6. "
+            f"São necessários pelo menos {votes_required}/6 votos para publicar uma direção."
         )
-    if require_brier_improvement and (recent_brier is None or recent_brier >= 0.25):
-        return "Filtro Brier ativo: erro recente nao esta abaixo de 0,25000. Desative essa opcao para dispensar somente este filtro."
     side = "PAR" if decision == "EVEN" else "IMPAR"
-    votes = votes_even if decision == "EVEN" else votes_odd
-    return f"Maioria aprovada: {side} com {votes}/6 votos; verificar payout e risco no painel."
+    return f"Previsão combinada disponível: {side}; aguardando condições técnicas para enviar a proposta."
 
 
 # =============================================================================
@@ -2228,12 +2232,31 @@ class NeuralRegistry:
                         else None
                     ),
                 }
+            if isinstance(last_ensemble, dict):
+                # Reconstrói o sinal salvo pelos votos atuais dos agentes para
+                # que o painel restaurado mostre a mesma regra da previsão.
+                restored_votes_even = int(last_ensemble.get("votes_even", 0))
+                restored_votes_odd = int(last_ensemble.get("votes_odd", 0))
+                restored_decision = (
+                    "EVEN" if restored_votes_even >= MAJORITY_VOTES_REQUIRED
+                    else "ODD" if restored_votes_odd >= MAJORITY_VOTES_REQUIRED
+                    else "WAIT"
+                )
+                last_ensemble = {
+                    **last_ensemble,
+                    "decision": restored_decision,
+                    "decision_probability": (
+                        float(last_ensemble.get("p_even", 0.5)) if restored_decision == "EVEN"
+                        else float(last_ensemble.get("p_odd", 0.5)) if restored_decision == "ODD"
+                        else None
+                    ),
+                }
             if previous is not None:
                 previous = {
                     **previous,
                     "ensemble": last_ensemble,
                     "eligible_for_demo_trade": False,
-                    "trade_block_reason": "Estado restaurado: aguardando o próximo tick para validar a votação por maioria.",
+                    "trade_block_reason": "Estado restaurado: aguardando a próxima previsão combinada válida.",
                 }
 
             return {
@@ -2250,6 +2273,13 @@ class NeuralRegistry:
                 "brier_delta": (recent_brier - 0.25) if recent_brier is not None else None,
                 "require_brier_improvement": session.require_brier_improvement,
                 "brier_policy_initialized": session.brier_policy_initialized,
+                "trade_policy_version": TRADE_POLICY_VERSION,
+                "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
+                "statistical_warning": (
+                    "A Máquina do Tempo não demonstrou vantagem estatística. O modo alta frequência está liberado somente para teste em DEMO; isso não indica vantagem nem garante lucro."
+                    if not (session.time_machine_report and session.time_machine_report.get("passed") is True) else
+                    "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros."
+                ),
                 "tick_gaps": session.tick_gaps,
                 "math_errors": session.math_errors,
                 "resync_count": session.resync_count,
@@ -2341,6 +2371,9 @@ async def health() -> JSONResponse:
             "feature_count": FEATURE_COUNT,
             "correlation_minimum_samples": MIN_CORRELATION_SAMPLES,
             "minimum_evaluations": MIN_EVALUATIONS,
+            "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
+            "trade_mode": "high-frequency-demo-only",
+            "trade_policy_version": TRADE_POLICY_VERSION,
             "correlation_refresh_every": CORRELATION_REFRESH_EVERY,
             "state_save_interval_ticks": 10,
             "max_tick_batch": MAX_TICK_BATCH,
@@ -2472,8 +2505,7 @@ async def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
         if not result.get("duplicate") and not (
             persistence.get("prediction_history_saved") and persistence.get("model_state_saved")
         ):
-            result["eligible_for_demo_trade"] = False
-            result["trade_block_reason"] = "Salvamento das previsoes/estado neural falhou; operacao bloqueada ate restabelecer a persistencia."
+            result["persistence_warning"] = "Persistencia incompleta; o sinal em memoria continua valido, mas o historico pode nao sobreviver a uma reinicializacao."
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
@@ -2533,8 +2565,7 @@ async def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
         if not result.get("duplicate") and not (
             persistence.get("prediction_history_saved") and persistence.get("model_state_saved")
         ):
-            result["eligible_for_demo_trade"] = False
-            result["trade_block_reason"] = "Salvamento das previsões/estado neural falhou; operação bloqueada até restabelecer a persistência."
+            result["persistence_warning"] = "Persistência incompleta; o sinal em memória continua válido, mas o histórico pode não sobreviver a uma reinicialização."
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
@@ -2558,9 +2589,9 @@ async def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
                 "ok": True,
                 "require_brier_improvement": session.require_brier_improvement,
                 "message": (
-                    "Filtro Brier ativo: o modelo precisa ficar abaixo de 0,25000."
+                    "Alerta Brier ativo: erro recente exibido como diagnóstico; não bloqueia a previsão combinada."
                     if session.require_brier_improvement else
-                    "Filtro Brier dispensado: os demais filtros estatisticos e matematicos continuam obrigatorios."
+                    "Alerta Brier dispensado; a entrada continua seguindo somente a previsão combinada."
                 ),
                 "persistence": NEURAL.persistence_status(),
             },
@@ -2596,10 +2627,4 @@ async def neural_reset(payload: NeuralResetRequest) -> JSONResponse:
 
 @app.on_event("shutdown")
 def save_neural_state_on_shutdown() -> None:
-    NEURAL.save_if_needed(force=True)
-    if NEURAL.db is not None:
-        try:
-            NEURAL.db.commit()
-            NEURAL.db.close()
-        except Exception:
-            pass
+  
