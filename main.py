@@ -1,4 +1,5 @@
-"""Albert Einstein AI - Deriv Even/Odd: seis MLPs, Conselho Einstein e Máquina do Tempo.
+"""Albert Einstein AI - Deriv Even/Odd: seis MLPs principais, doze agentes sombra,
+Conselho Einstein e Máquina do Tempo.
 
 Compatibilidade:
 - Mantem os endpoints /api/accounts e /api/otp usados pelo painel atual.
@@ -363,7 +364,7 @@ async def _fetch_accounts(token: str, app_id: str) -> list[dict[str, Any]]:
 
 
 # =============================================================================
-# Rede neural multijanelas - 6 MLPs independentes + ensemble adaptativo
+# Rede neural multijanelas - 6 MLPs principais + 12 agentes sombra + ensemble adaptativo
 # =============================================================================
 
 
