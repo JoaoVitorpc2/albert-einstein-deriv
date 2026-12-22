@@ -91,7 +91,7 @@ Cada tick confirma a atualização dos modelos e os eventos de previsão na mesm
 ### Configuração usando Neon Free
 
 1. Crie um projeto PostgreSQL no [Neon](https://console.neon.tech/).
-2. No painel do Neon, copie a connection string do banco (formato PostgreSQL; mantenha os parâmetros SSL fornecidos).
+2. No painel do Neon, abra **Connect**, ative **Connection pooling** e copie a connection string agrupada (o hostname contém `-pooler`). Mantenha os parâmetros SSL fornecidos. Essa é a opção recomendada para aplicações web e ajuda a reduzir problemas com limites e ciclos de conexão.
 3. No Render, abra o serviço `albert-einstein-deriv` e acesse **Environment**.
 4. Adicione `DATABASE_URL` e cole a connection string. Não coloque essa URL no GitHub, no código, em prints ou em mensagens.
 5. Salve a variável e faça **Manual Deploy → Deploy latest commit**.
