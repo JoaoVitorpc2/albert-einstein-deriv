@@ -1,5 +1,7 @@
+import json
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -163,6 +165,104 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertTrue(duplicate["duplicate"])
         self.assertEqual(session.ensemble_n, before)
 
+
+    def test_registry_restores_neural_weights_after_database_reopen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "neural.sqlite3"
+            first = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            session = main.NeuralSession(self.client_id, self.symbol)
+            rng = random.Random(2026)
+            for seq in range(1, 270):
+                session.process_tick(seq, rng.randrange(10))
+            first.sessions[(self.client_id, self.symbol)] = session
+            self.assertTrue(first._persist_session_state(session))
+            expected_main = session.models[10].to_dict()
+            expected_direction = session.shadow_models["direction"][10].to_dict()
+            expected_counter = session.shadow_models["counter"][10].to_dict()
+            expected_bandit = session.contextual_bandit.to_dict()
+            first.db.close()
+
+            second = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            self.assertIn((self.client_id, self.symbol), second.sessions)
+            restored = second.sessions[(self.client_id, self.symbol)]
+            self.assertEqual(restored.models[10].to_dict(), expected_main)
+            self.assertEqual(
+                restored.shadow_models["direction"][10].to_dict(),
+                expected_direction,
+            )
+            self.assertEqual(
+                restored.shadow_models["counter"][10].to_dict(),
+                expected_counter,
+            )
+            self.assertEqual(restored.contextual_bandit.to_dict(), expected_bandit)
+            self.assertEqual(list(restored.history), list(session.history))
+            self.assertTrue(second.model_state_saved)
+            second.db.close()
+
+    def test_prediction_and_model_state_are_committed_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "events.sqlite3"
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            session = main.NeuralSession(self.client_id, self.symbol)
+            forecast = {
+                "forecast_id": "forecast-persistence-test",
+                "seq": 251,
+                "created_at": 123456.0,
+                "p_even": 0.6,
+                "p_odd": 0.4,
+                "prediction": "EVEN",
+                "modules": [],
+            }
+            saved = registry._write_prediction_events(
+                self.client_id, self.symbol, None, forecast, session=session
+            )
+            self.assertTrue(saved)
+            forecasts, total = registry.recent_forecasts(
+                self.client_id, self.symbol, 10
+            )
+            self.assertEqual(total, 1)
+            self.assertEqual(forecasts[0]["forecast_id"], forecast["forecast_id"])
+            state_row = registry.db.execute(
+                "SELECT state_json FROM neural_states WHERE client_id=? AND symbol=?",
+                (self.client_id, self.symbol),
+            ).fetchone()
+            self.assertIsNotNone(state_row)
+            restored_payload = json.loads(state_row[0])
+            self.assertEqual(restored_payload["client_id"], self.client_id)
+            self.assertTrue(registry.model_state_saved)
+            self.assertTrue(registry.prediction_db_saved)
+            registry.db.close()
+
+    def test_database_state_upsert_does_not_duplicate_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "upsert.sqlite3"
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            session = main.NeuralSession(self.client_id, self.symbol)
+            self.assertTrue(registry._persist_session_state(session))
+            session.updated_at += 1
+            self.assertTrue(registry._persist_session_state(session))
+            count = registry.db.execute(
+                "SELECT COUNT(*) FROM neural_states WHERE client_id=? AND symbol=?",
+                (self.client_id, self.symbol),
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+            registry.db.close()
 
 if __name__ == "__main__":
     unittest.main()
