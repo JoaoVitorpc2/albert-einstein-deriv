@@ -805,7 +805,7 @@
     const agentHtml=groups.map(function(group){
       const rows=(report.agent_metrics||[]).filter(function(a){return a.group===group[0];});
       const details=rows.map(function(a){
-        return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso '+Number(a.teacher_weight||1).toFixed(2);
+        return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso '+Number(a.teacher_weight||1).toFixed(2);
       }).join(' | ');
       return '<div class="metric"><b>'+group[1]+'</b><small>'+escapeHtml(details||'Aguardando feedback.')+'</small></div>';
     }).join('');
@@ -1379,10 +1379,10 @@
       forecast_id:meta.forecastId||null,
       direction:direction,
       context_key:meta.contextKey||null,
-      prediction_probability:Number.isFinite(Number(meta.decisionProbability))?Number(meta.decisionProbability):null,
-      ask_price:Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
-      payout:Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
-      votes_for:Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
+      prediction_probability:meta.decisionProbability!==null&&meta.decisionProbability!==undefined&&Number.isFinite(Number(meta.decisionProbability))?Number(meta.decisionProbability):null,
+      ask_price:meta.askPrice!==null&&meta.askPrice!==undefined&&Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
+      payout:meta.payout!==null&&meta.payout!==undefined&&Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
+      votes_for:meta.votesFor!==null&&meta.votesFor!==undefined&&Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
       stake:Number(meta.amount),
       profit:Number(profit)
     }).then(function(result){
