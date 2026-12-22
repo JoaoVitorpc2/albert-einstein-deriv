@@ -309,7 +309,6 @@
     }
     state.neuralClientId=savedClient;
   }catch(_){state.neuralClientId='client'+String(Date.now())+String(Math.random()).slice(2);}
-  loadTradeResultOutbox();
 
   function saveStore(){
     try { localStorage.setItem(STORE_KEY,JSON.stringify(store)); } catch(_) { addLog('Não foi possível salvar o aprendizado neste navegador.','warn'); }
@@ -474,6 +473,7 @@
       addLog('Reenvio manual da fila de resultados financeiros solicitado.');
     }else addLog('Não foi possível atualizar a fila local para nova tentativa.','warn');
   }
+  loadTradeResultOutbox();
   function roundStake(value){
     if(!Number.isFinite(value))return NaN;
     return Math.round((value+Number.EPSILON)*100)/100;
