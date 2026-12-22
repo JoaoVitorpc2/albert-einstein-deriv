@@ -20,6 +20,25 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate browser JavaScript
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          html = Path("static/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script\\b[^>]*>(.*?)</script\\s*>", html, flags=re.I | re.S)
+          scripts = [script for script in scripts if script.strip()]
+          if not scripts:
+              raise SystemExit("Nenhum script inline foi encontrado.")
+          for index, script in enumerate(scripts):
+              Path(f"/tmp/albert-einstein-{index}.js").write_text(script, encoding="utf-8")
+          print(f"{len(scripts)} script(s) extraído(s) para verificação.")
+          PY
+          for file in /tmp/albert-einstein-*.js; do node --check "$file"; done
       - name: Compile backend
         run: python -m py_compile main.py einstein_auditor.py
       - name: Run engine and auditor tests
