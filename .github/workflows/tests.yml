@@ -21,6 +21,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Compile backend
-        run: python -m py_compile main.py
-      - name: Run engine tests
+        run: python -m py_compile main.py einstein_auditor.py
+      - name: Run engine and auditor tests
         run: python -m unittest discover -s tests -v
