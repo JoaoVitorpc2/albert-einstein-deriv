@@ -330,7 +330,7 @@ class ProfessorEinstein:
         self, *, trade_id: str, forecast_id: str | None, direction: str,
         stake: float, profit: float, symbol: str
     ) -> dict[str, Any]:
-        """Registra P/L confirmado pela Deriv; chamada idempotente por contrato."""
+        """Registra P/L recebido do evento de liquidação Deriv enviado pelo painel; idempotente por contrato."""
         identifier = str(trade_id).strip()
         if not identifier or identifier in self.seen_trade_ids:
             return {"duplicate": True}
