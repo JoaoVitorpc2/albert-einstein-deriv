@@ -245,6 +245,60 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertTrue(registry.prediction_db_saved)
             registry.db.close()
 
+    def test_registry_persists_trade_audit_and_expected_value(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "trade-audit.sqlite3"
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            result = registry.record_trade_outcome(
+                self.client_id,
+                self.symbol,
+                "contract-audit-1",
+                "forecast-audit-1",
+                "EVEN",
+                1.0,
+                -1.0,
+                context_key="R_10|balanced|convergent",
+                prediction_probability=0.7,
+                ask_price=1.0,
+                payout=1.8,
+                votes_for=5,
+            )
+            self.assertFalse(result["duplicate"])
+            self.assertAlmostEqual(result["trade"]["expected_value"], 0.26)
+            self.assertAlmostEqual(result["trade"]["trade_brier"], 0.49)
+            saved_row = registry.db.execute(
+                "SELECT context_key, prediction_probability, ask_price, payout, votes_for, expected_value, trade_brier "
+                "FROM trade_outcomes WHERE contract_id=?",
+                ("contract-audit-1",),
+            ).fetchone()
+            self.assertEqual(saved_row[0], "R_10|balanced|convergent")
+            self.assertAlmostEqual(saved_row[5], 0.26)
+            self.assertAlmostEqual(saved_row[6], 0.49)
+            duplicate = registry.record_trade_outcome(
+                self.client_id, self.symbol, "contract-audit-1",
+                "forecast-audit-1", "EVEN", 1.0, -1.0,
+                context_key="R_10|balanced|convergent",
+                prediction_probability=0.7, ask_price=1.0, payout=1.8, votes_for=5,
+            )
+            self.assertTrue(duplicate["duplicate"])
+            registry.db.close()
+
+            reopened = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=database_path,
+                legacy_state_paths=[],
+            )
+            restored = reopened.sessions[(self.client_id, self.symbol)].auditor.snapshot()["trades"]
+            self.assertEqual(restored["count"], 1)
+            self.assertAlmostEqual(restored["average_expected_value"], 0.26)
+            self.assertAlmostEqual(restored["executed_contract_brier"], 0.49)
+            self.assertEqual(restored["context_performance"][0]["direction"], "EVEN")
+            reopened.db.close()
+
     def test_local_sqlite_fallback_is_never_reported_as_durable(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = main.NeuralRegistry(
