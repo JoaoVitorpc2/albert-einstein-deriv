@@ -845,16 +845,17 @@
     }
     const status=$('forecastStorageStatus');
     const st=state.persistenceStatus||{};
-    if(st.prediction_history_saved&&st.model_state_saved){
-      if(st.durable_across_redeploys){
-        status.textContent='Salvamento automático confirmado: previsões, resultados, pesos e métricas estão em armazenamento persistente.';
-        status.className='notice';
-      }else{
-        status.textContent='Salvamento automático ativo no servidor, mas ainda temporário. Para preservar após reinicializações e deploys, configure um Render Disk em /var/data.';
-        status.className='notice warning';
-      }
+    if(st.prediction_history_saved&&st.model_state_saved&&st.durable_across_redeploys){
+      status.textContent='Persistência confirmada: previsões, resultados, pesos e métricas estão salvos no PostgreSQL externo.';
+      status.className='notice';
+    }else if(st.database_configured&&st.database_backend!=='postgresql'){
+      status.textContent='Falha ao conectar ao PostgreSQL. O painel está usando SQLite temporário; confira DATABASE_URL no Render e os logs do serviço.';
+      status.className='notice warning';
+    }else if(st.prediction_history_saved&&st.model_state_saved){
+      status.textContent='Salvamento local ativo, mas temporário. Configure DATABASE_URL com um PostgreSQL externo para preservar os dados após reinicializações e deploys.';
+      status.className='notice warning';
     }else{
-      status.textContent='Atenção: o servidor ainda não confirmou o salvamento de previsões ou do estado neural. Confira o armazenamento no Render.';
+      status.textContent='Atenção: o banco ainda não confirmou o salvamento de previsões ou do estado neural. Confira a conexão DATABASE_URL no Render.';
       status.className='notice warning';
     }
   }
