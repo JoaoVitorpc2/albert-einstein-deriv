@@ -30,7 +30,7 @@ jobs:
           from pathlib import Path
           import re
           html = Path("static/index.html").read_text(encoding="utf-8")
-          scripts = re.findall(r"<script\\b[^>]*>(.*?)</script\\s*>", html, flags=re.I | re.S)
+          scripts = re.findall(r"<script[^>]*>(.*?)</script[^>]*>", html, flags=re.I | re.S)
           scripts = [script for script in scripts if script.strip()]
           if not scripts:
               raise SystemExit("Nenhum script inline foi encontrado.")
