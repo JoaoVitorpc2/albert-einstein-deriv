@@ -332,5 +332,44 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertEqual(count, 1)
             registry.db.close()
 
+    def test_failed_trade_save_does_not_poison_memory_and_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "trade-outbox.sqlite3",
+                legacy_state_paths=[],
+            )
+            original_execute = registry.db.execute
+
+            def fail_trade_insert(query, parameters=()):
+                if "INSERT INTO trade_outcomes" in query:
+                    raise RuntimeError("simulated database outage")
+                return original_execute(query, parameters)
+
+            registry.db.execute = fail_trade_insert
+            with self.assertRaises(main.HTTPException) as raised:
+                registry.record_trade_outcome(
+                    self.client_id, self.symbol, "contract-retry-1",
+                    None, "EVEN", 1.0, 0.8,
+                )
+            self.assertEqual(raised.exception.status_code, 503)
+            session = registry.sessions[(self.client_id, self.symbol)]
+            self.assertEqual(session.auditor.snapshot()["trades"]["count"], 0)
+            self.assertNotIn("contract-retry-1", session.auditor.seen_trade_ids)
+
+            registry.db.execute = original_execute
+            retried = registry.record_trade_outcome(
+                self.client_id, self.symbol, "contract-retry-1",
+                None, "EVEN", 1.0, 0.8,
+            )
+            self.assertFalse(retried["duplicate"])
+            self.assertEqual(retried["professor"]["trades"]["count"], 1)
+            row = registry.db.execute(
+                "SELECT COUNT(*) FROM trade_outcomes WHERE contract_id=?",
+                ("contract-retry-1",),
+            ).fetchone()
+            self.assertEqual(row[0], 1)
+            registry.db.close()
+
 if __name__ == "__main__":
     unittest.main()
