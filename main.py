@@ -2220,149 +2220,361 @@ def _trade_block_reason(
 # =============================================================================
 
 
+class _DatabaseAdapter:
+    """Pequeno adaptador para manter SQL parametrizado compatível com SQLite e PostgreSQL."""
+
+    def __init__(self, connection: Any, backend: str) -> None:
+        self.connection = connection
+        self.backend = backend
+
+    def execute(self, query: str, parameters: tuple[Any, ...] | list[Any] = ()) -> Any:
+        if self.backend == "postgresql":
+            query = query.replace("?", "%s")
+        return self.connection.execute(query, parameters)
+
+    def commit(self) -> None:
+        self.connection.commit()
+
+    def rollback(self) -> None:
+        self.connection.rollback()
+
+    def close(self) -> None:
+        self.connection.close()
+
+
 class NeuralRegistry:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        database_url: str | None = None,
+        sqlite_path: Path | None = None,
+        legacy_state_paths: list[Path] | None = None,
+    ) -> None:
         self.sessions: dict[tuple[str, str], NeuralSession] = {}
         self.lock = threading.RLock()
         self.ticks_since_save = 0
-        self.state_path = STATE_FILE
+        self.database_url = (
+            os.getenv("DATABASE_URL", "").strip()
+            if database_url is None else database_url.strip()
+        )
+        self.sqlite_path_override = sqlite_path
+        self.legacy_state_paths = (
+            list(legacy_state_paths)
+            if legacy_state_paths is not None
+            else [STATE_FILE, FALLBACK_STATE_FILE]
+        )
+        self.db_path = "unavailable"
+        self.state_path = "neural_states"
+        self.db_backend = "unavailable"
+        self.database_error: str | None = None
+        self.state_load_errors = 0
         self.model_state_saved = False
         self.model_state_error: str | None = None
-        self.db_path = PREDICTION_DB_FILE
         self.prediction_db_saved = False
         self.prediction_db_error: str | None = None
         self.db = self._open_prediction_db()
         self._load()
 
-    def _open_prediction_db(self) -> sqlite3.Connection | None:
-        candidates = [PREDICTION_DB_FILE, FALLBACK_PREDICTION_DB_FILE]
+    def _initialise_schema(self, connection: _DatabaseAdapter) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS forecasts (
+                forecast_id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                seq BIGINT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL,
+                p_even DOUBLE PRECISION NOT NULL,
+                p_odd DOUBLE PRECISION NOT NULL,
+                prediction TEXT NOT NULL,
+                modules_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                actual_digit INTEGER,
+                actual_parity TEXT,
+                hit INTEGER,
+                brier DOUBLE PRECISION,
+                resolved_at DOUBLE PRECISION,
+                architecture_version INTEGER NOT NULL DEFAULT 2
+            )
+        """)
+        if connection.backend == "sqlite":
+            columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(forecasts)").fetchall()
+            }
+            if "architecture_version" not in columns:
+                connection.execute(
+                    "ALTER TABLE forecasts ADD COLUMN architecture_version INTEGER NOT NULL DEFAULT 2"
+                )
+        else:
+            connection.execute(
+                "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS architecture_version INTEGER NOT NULL DEFAULT 2"
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
+            "ON forecasts(client_id, symbol, created_at DESC)"
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS neural_states (
+                client_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                architecture_version INTEGER NOT NULL,
+                updated_at DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (client_id, symbol)
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_neural_states_updated_at "
+            "ON neural_states(updated_at DESC)"
+        )
+        connection.commit()
+
+    def _open_prediction_db(self) -> _DatabaseAdapter | None:
+        if self.database_url:
+            connection = None
+            try:
+                import psycopg
+
+                dsn = self.database_url
+                if dsn.startswith("postgres://"):
+                    dsn = "postgresql://" + dsn[len("postgres://"):]
+                connection = psycopg.connect(dsn, connect_timeout=15)
+                adapter = _DatabaseAdapter(connection, "postgresql")
+                self._initialise_schema(adapter)
+                self.db_backend = "postgresql"
+                self.db_path = "PostgreSQL (forecasts + neural_states)"
+                self.prediction_db_saved = True
+                self.database_error = None
+                return adapter
+            except Exception:
+                self.database_error = (
+                    "Não foi possível conectar ao PostgreSQL configurado em DATABASE_URL. "
+                    "O serviço iniciou em armazenamento local temporário; confira a variável no Render."
+                )
+                try:
+                    if connection is not None:
+                        connection.close()
+                except Exception:
+                    pass
+
+        candidates = (
+            [self.sqlite_path_override]
+            if self.sqlite_path_override is not None
+            else [PREDICTION_DB_FILE, FALLBACK_PREDICTION_DB_FILE]
+        )
         for candidate in candidates:
+            connection = None
             try:
                 candidate.parent.mkdir(parents=True, exist_ok=True)
-                connection = sqlite3.connect(str(candidate), timeout=15.0, check_same_thread=False)
-                connection.execute("PRAGMA journal_mode=WAL")
-                connection.execute("PRAGMA synchronous=NORMAL")
-                connection.execute("""
-                    CREATE TABLE IF NOT EXISTS forecasts (
-                        forecast_id TEXT PRIMARY KEY,
-                        client_id TEXT NOT NULL,
-                        symbol TEXT NOT NULL,
-                        seq INTEGER NOT NULL,
-                        created_at REAL NOT NULL,
-                        p_even REAL NOT NULL,
-                        p_odd REAL NOT NULL,
-                        prediction TEXT NOT NULL,
-                        modules_json TEXT NOT NULL,
-                        status TEXT NOT NULL DEFAULT 'PENDING',
-                        actual_digit INTEGER,
-                        actual_parity TEXT,
-                        hit INTEGER,
-                        brier REAL,
-                        resolved_at REAL,
-                        architecture_version INTEGER NOT NULL DEFAULT 2
-                    )
-                """)
-                columns = {row[1] for row in connection.execute("PRAGMA table_info(forecasts)").fetchall()}
-                if "architecture_version" not in columns:
-                    connection.execute(
-                        "ALTER TABLE forecasts ADD COLUMN architecture_version INTEGER NOT NULL DEFAULT 2"
-                    )
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
-                    "ON forecasts(client_id, symbol, created_at DESC)"
+                raw_connection = sqlite3.connect(
+                    str(candidate), timeout=15.0, check_same_thread=False
                 )
-                connection.commit()
-                self.db_path = candidate
-                self.prediction_db_saved = True  # banco criado e pronto para registrar previsoes
-                self.prediction_db_error = None
+                raw_connection.execute("PRAGMA journal_mode=WAL")
+                raw_connection.execute("PRAGMA synchronous=FULL")
+                connection = _DatabaseAdapter(raw_connection, "sqlite")
+                self._initialise_schema(connection)
+                self.db_backend = "sqlite"
+                self.db_path = str(candidate)
+                self.prediction_db_saved = True
                 return connection
-            except Exception as exc:
-                self.prediction_db_error = str(exc)[:240]
+            except Exception:
+                self.prediction_db_error = (
+                    "Não foi possível abrir o banco SQLite local de contingência."
+                )
                 try:
-                    connection.close()  # type: ignore[possibly-undefined]
+                    if connection is not None:
+                        connection.close()
                 except Exception:
                     pass
         return None
 
     def persistence_status(self) -> dict[str, Any]:
-        # O caminho /var/data so e considerado duravel quando o Render Disk esta
-        # realmente montado; criar uma pasta comum nesse caminho nao e suficiente.
         disk_mounted = os.path.ismount("/var/data")
-        durable_path = str(self.state_path).startswith("/var/data") and str(self.db_path).startswith("/var/data")
-        durable = bool(disk_mounted and durable_path and self.model_state_saved and self.prediction_db_saved)
+        sqlite_on_persistent_disk = (
+            self.db_backend == "sqlite"
+            and disk_mounted
+            and str(self.db_path).startswith("/var/data")
+        )
+        durable_backend = self.db_backend == "postgresql" or sqlite_on_persistent_disk
+        durable = bool(
+            durable_backend
+            and self.model_state_saved
+            and self.prediction_db_saved
+        )
+        if self.db_backend == "postgresql":
+            message = (
+                "PostgreSQL externo conectado. Pesos, métricas e previsões são gravados no banco."
+                if durable else
+                "PostgreSQL conectado; aguardando a primeira confirmação de gravação do estado neural."
+            )
+        elif sqlite_on_persistent_disk:
+            message = (
+                "SQLite e estado neural estão no Render Disk montado em /var/data."
+                if durable else
+                "Render Disk detectado; aguardando confirmação de gravação."
+            )
+        else:
+            message = (
+                "ATENÇÃO: usando SQLite local temporário. Os dados podem ser perdidos em reinicializações ou deploys. Configure DATABASE_URL com um PostgreSQL externo."
+            )
         return {
             "model_state_saved": self.model_state_saved,
             "prediction_history_saved": self.prediction_db_saved,
             "durable_across_redeploys": durable,
-            "needs_render_disk": not durable,
+            "needs_postgres": self.db_backend != "postgresql",
             "disk_mounted": disk_mounted,
-            "state_path": str(self.state_path),
-            "database_path": str(self.db_path),
-            "message": (
-                "Previsoes e estado neural salvos no Render Disk montado em /var/data."
-                if durable else
-                "Salvamento automatico ativo nesta instancia, mas sem confirmacao de Render Disk montado em /var/data; os dados podem ser perdidos em reinicializacoes/deploys."
+            "database_backend": self.db_backend,
+            "database_connected": self.db is not None,
+            "database_configured": bool(self.database_url),
+            "database_error": self.database_error,
+            "state_path": (
+                "neural_states (PostgreSQL)"
+                if self.db_backend == "postgresql" else str(STATE_FILE)
             ),
+            "database_path": self.db_path,
+            "state_load_errors": self.state_load_errors,
+            "message": message,
         }
 
-    def _load(self) -> None:
-        candidates = [STATE_FILE, FALLBACK_STATE_FILE]
+    def _load_legacy_file_state(self) -> bool:
         raw: Any = None
-        loaded_path: Path | None = None
-        for candidate in candidates:
+        for candidate in self.legacy_state_paths:
             try:
                 if candidate.is_file():
                     raw = json.loads(candidate.read_text(encoding="utf-8"))
-                    loaded_path = candidate
                     break
             except Exception:
                 continue
         if not isinstance(raw, dict):
-            return
+            return False
         saved = raw.get("sessions", [])
-        if isinstance(saved, list):
-            for item in saved:
-                try:
-                    session = NeuralSession.from_state_dict(item)
-                    self.sessions[(session.client_id, session.symbol)] = session
-                    if session.architecture_migrated:
-                        pending = item.get("ensemble_pending") if isinstance(item, dict) else None
-                        pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
-                        if pending_id:
-                            self._write_prediction_events(
-                                session.client_id, session.symbol, None, None, str(pending_id)
-                            )
-                        session.last_seq = 0
-                        session.ensemble_pending = None
-                except Exception:
-                    continue
-        if loaded_path:
-            self.state_path = loaded_path
-            self.model_state_saved = True
-        if any(session.architecture_migrated for session in self.sessions.values()):
+        if not isinstance(saved, list):
+            return False
+        loaded_any = False
+        for item in saved:
+            if not isinstance(item, dict):
+                continue
+            try:
+                session = NeuralSession.from_state_dict(item)
+                if session.architecture_migrated:
+                    pending = item.get("ensemble_pending")
+                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    session.last_seq = 0
+                    session.ensemble_pending = None
+                    if pending_id:
+                        self._write_prediction_events(
+                            session.client_id, session.symbol, None, None,
+                            str(pending_id), session=session,
+                        )
+                self.sessions[(session.client_id, session.symbol)] = session
+                loaded_any = True
+            except Exception:
+                self.state_load_errors += 1
+        if loaded_any:
             self._save()
+        return loaded_any
+
+    def _load(self) -> None:
+        if self.db is None:
+            return
+        try:
+            rows = self.db.execute(
+                "SELECT state_json FROM neural_states ORDER BY updated_at ASC"
+            ).fetchall()
+        except Exception:
+            self.state_load_errors += 1
+            rows = []
+        for row in rows:
+            try:
+                payload = row[0]
+                item = json.loads(payload) if isinstance(payload, str) else payload
+                if not isinstance(item, dict):
+                    raise ValueError("Estado neural não é um objeto JSON.")
+                session = NeuralSession.from_state_dict(item)
+                self.sessions[(session.client_id, session.symbol)] = session
+                if session.architecture_migrated:
+                    pending = session.ensemble_pending
+                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    session.last_seq = 0
+                    session.ensemble_pending = None
+                    self._write_prediction_events(
+                        session.client_id, session.symbol, None, None,
+                        str(pending_id) if pending_id else None, session=session,
+                    )
+            except Exception:
+                self.state_load_errors += 1
+        if self.sessions:
+            self.model_state_saved = self.state_load_errors == 0
+        elif not rows:
+            # Migra uma única vez o JSON criado pela versão anterior do projeto.
+            self._load_legacy_file_state()
         if len(self.sessions) > MAX_CLIENTS * len(SYMBOLS):
-            self.sessions = dict(list(self.sessions.items())[-MAX_CLIENTS * len(SYMBOLS):])
+            self.sessions = dict(
+                list(self.sessions.items())[-MAX_CLIENTS * len(SYMBOLS):]
+            )
+
+    def _upsert_session_state(self, session: NeuralSession) -> None:
+        payload = json.dumps(
+            session.state_dict(),
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        self.db.execute(
+            """INSERT INTO neural_states
+               (client_id, symbol, state_json, architecture_version, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(client_id, symbol) DO UPDATE SET
+                 state_json=excluded.state_json,
+                 architecture_version=excluded.architecture_version,
+                 updated_at=excluded.updated_at""",
+            (
+                session.client_id,
+                session.symbol,
+                payload,
+                ARCHITECTURE_VERSION,
+                float(session.updated_at),
+            ),
+        )
+
+    def _persist_session_state(self, session: NeuralSession) -> bool:
+        if self.db is None:
+            self.model_state_saved = False
+            self.model_state_error = "Banco de dados indisponível."
+            return False
+        try:
+            self._upsert_session_state(session)
+            self.db.commit()
+            self.model_state_saved = True
+            self.model_state_error = None
+            return True
+        except Exception:
+            try:
+                self.db.rollback()
+            except Exception:
+                pass
+            self.model_state_saved = False
+            self.model_state_error = "Falha ao gravar o estado neural no banco de dados."
+            return False
 
     def _save(self) -> bool:
-        payload = {"version": 4, "sessions": [s.state_dict() for s in self.sessions.values()]}
-        candidates = [STATE_FILE, FALLBACK_STATE_FILE]
-        last_error: Exception | None = None
-        for candidate in candidates:
+        if self.db is None:
+            self.model_state_saved = False
+            return False
+        try:
+            for session in self.sessions.values():
+                self._upsert_session_state(session)
+            self.db.commit()
+            self.model_state_saved = True
+            self.model_state_error = None
+            return True
+        except Exception:
             try:
-                candidate.parent.mkdir(parents=True, exist_ok=True)
-                temp = candidate.with_suffix(candidate.suffix + ".tmp")
-                temp.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False), encoding="utf-8")
-                temp.replace(candidate)
-                self.state_path = candidate
-                self.model_state_saved = True
-                self.model_state_error = None
-                return True
-            except Exception as exc:
-                last_error = exc
-        self.model_state_saved = False
-        self.model_state_error = str(last_error)[:240] if last_error else "Falha desconhecida ao salvar estado neural."
-        return False
+                self.db.rollback()
+            except Exception:
+                pass
+            self.model_state_saved = False
+            self.model_state_error = "Falha ao salvar todas as sessões neurais no banco."
+            return False
 
     def _write_prediction_events(
         self,
@@ -2371,6 +2583,7 @@ class NeuralRegistry:
         resolved: dict[str, Any] | None,
         created: dict[str, Any] | None,
         interrupted_id: str | None = None,
+        session: NeuralSession | None = None,
     ) -> bool:
         if self.db is None:
             self.prediction_db_saved = False
@@ -2397,9 +2610,10 @@ class NeuralRegistry:
                 )
             if created:
                 self.db.execute(
-                    """INSERT OR IGNORE INTO forecasts
+                    """INSERT INTO forecasts
                        (forecast_id, client_id, symbol, seq, created_at, p_even, p_odd, prediction, modules_json, status, architecture_version)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                       ON CONFLICT(forecast_id) DO NOTHING""",
                     (
                         str(created["forecast_id"]), client_id, symbol,
                         int(created["seq"]), float(created["created_at"]),
@@ -2409,17 +2623,25 @@ class NeuralRegistry:
                         ARCHITECTURE_VERSION,
                     ),
                 )
+            if session is not None:
+                self._upsert_session_state(session)
             self.db.commit()
             self.prediction_db_saved = True
             self.prediction_db_error = None
+            if session is not None:
+                self.model_state_saved = True
+                self.model_state_error = None
             return True
-        except Exception as exc:
+        except Exception:
             try:
                 self.db.rollback()
             except Exception:
                 pass
             self.prediction_db_saved = False
-            self.prediction_db_error = str(exc)[:240]
+            self.prediction_db_error = "Falha ao gravar eventos de previsão no banco de dados."
+            if session is not None:
+                self.model_state_saved = False
+                self.model_state_error = "O estado neural não foi confirmado no banco."
             return False
 
     def recent_forecasts(self, client_id: str, symbol: str, limit: int = 25) -> tuple[list[dict[str, Any]], int]:
@@ -2498,8 +2720,15 @@ class NeuralRegistry:
             session.updated_at = time.time()
             return session
 
-    def save_if_needed(self, force: bool = False) -> None:
+    def save_if_needed(
+        self,
+        force: bool = False,
+        session: NeuralSession | None = None,
+    ) -> None:
         with self.lock:
+            if session is not None:
+                self._persist_session_state(session)
+                return
             self.ticks_since_save += 1
             if force or self.ticks_since_save >= 10:
                 self._save()
@@ -2737,7 +2966,8 @@ async def health() -> JSONResponse:
             "trade_mode": "high-frequency-demo-only",
             "trade_policy_version": TRADE_POLICY_VERSION,
             "correlation_refresh_every": CORRELATION_REFRESH_EVERY,
-            "state_save_interval_ticks": 10,
+            "state_save_interval_ticks": 1,
+            "database_backend": NEURAL.db_backend,
             "max_tick_batch": MAX_TICK_BATCH,
             "prediction_storage": NEURAL.persistence_status(),
         },
@@ -2816,9 +3046,10 @@ async def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
         if seed_info.get("interrupted_forecast_id"):
             NEURAL._write_prediction_events(
                 payload.client_id, payload.symbol, None, None,
-                str(seed_info["interrupted_forecast_id"]),
+                str(seed_info["interrupted_forecast_id"]), session=session,
             )
-        NEURAL.save_if_needed(force=True)
+        else:
+            NEURAL._persist_session_state(session)
         result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
         result.update({
             "resumed": bool(seed_info.get("resumed")),
@@ -2855,11 +3086,10 @@ async def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
                 payload.symbol,
                 result.get("resolved_forecast"),
                 result.get("new_forecast"),
+                session=session,
             )
-        # O histórico de previsões/resultados continua sendo confirmado no SQLite
-        # em cada tick. O JSON completo dos pesos é gravado em lotes de 10 ticks,
-        # evitando serializar todas as sessões no caminho crítico de cada operação.
-        NEURAL.save_if_needed()
+        # Evento do tick e estado completo dos modelos são confirmados na mesma
+        # transação; não há mais uma janela de nove ticks sem salvar os pesos.
         persistence = NEURAL.persistence_status()
         # process_tick já inclui o relatório de correlação em cache; não o consulta de novo.
         result["persistence"] = persistence
@@ -2907,6 +3137,7 @@ async def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
                 payload.symbol,
                 resolved_event,
                 created_event,
+                session=session,
             )
             if resolved_event:
                 batch_events.append({"kind": "resolved", "forecast": resolved_event})
@@ -2945,7 +3176,7 @@ async def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
         session.require_brier_improvement = bool(payload.require_brier_improvement)
         session.brier_policy_initialized = True
         session.updated_at = time.time()
-        NEURAL.save_if_needed(force=True)
+        NEURAL._persist_session_state(session)
         return JSONResponse(
             content={
                 "ok": True,
