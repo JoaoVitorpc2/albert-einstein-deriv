@@ -2944,6 +2944,7 @@ class NeuralRegistry:
                     (client_id, symbol, contract_id),
                 ).fetchone()
                 if existing:
+                    self.db.rollback()
                     return {
                         "duplicate": True,
                         "professor": session.auditor.snapshot(),
@@ -3012,6 +3013,20 @@ class NeuralRegistry:
                 self.model_state_error = None
                 self.prediction_db_error = None
             except HTTPException:
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                session.auditor = original_auditor
+                session.updated_at = original_updated_at
+                raise
+            except ValueError:
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                session.auditor = original_auditor
+                session.updated_at = original_updated_at
                 raise
             except Exception as exc:
                 try:
