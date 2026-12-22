@@ -43,6 +43,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
+from einstein_auditor import ProfessorEinstein
+
 
 # =============================================================================
 # Configuracao geral
@@ -109,7 +111,7 @@ if not STATIC_DIR.is_dir():
 
 app = FastAPI(
     title="Albert Einstein AI - Deriv Even/Odd",
-    version="4.0.0",
+    version="5.0.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -223,6 +225,28 @@ class NeuralSettingsRequest(NeuralBase):
 
 class NeuralForecastRequest(NeuralBase):
     limit: int = Field(default=25, ge=1, le=MAX_FORECAST_PAGE)
+
+
+class TradeOutcomeRequest(NeuralBase):
+    contract_id: str = Field(min_length=1, max_length=80)
+    forecast_id: str | None = Field(default=None, max_length=80)
+    direction: str
+    stake: float = Field(gt=0, le=100000)
+    profit: float = Field(ge=-100000, le=100000)
+
+    @field_validator("contract_id")
+    @classmethod
+    def validate_contract_id(cls, value: str) -> str:
+        if not value.strip() or any(ch.isspace() for ch in value):
+            raise ValueError("Identificador de contrato invalido.")
+        return value.strip()
+
+    @field_validator("direction")
+    @classmethod
+    def validate_direction(cls, value: str) -> str:
+        if value not in ("EVEN", "ODD"):
+            raise ValueError("Direcao de contrato invalida.")
+        return value
 
 
 # =============================================================================
@@ -1080,6 +1104,7 @@ class NeuralSession:
         } if enable_shadow else {})
         self.council = CouncilMeta()
         self.contextual_bandit = ContextualBandit()
+        self.auditor = ProfessorEinstein()
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
         self.ensemble_n = 0
@@ -1605,9 +1630,77 @@ class NeuralSession:
             components.append((counter_mean, 0.20))
         component_weight = math.fsum(weight for _, weight in components)
         combined_agents_probability = math.fsum(value * weight for value, weight in components) / component_weight
-        p_even = (1.0 - council_weight) * combined_agents_probability + council_weight * council_probability
-        if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
-            raise ArithmeticError("Probabilidade combinada dos 18 agentes e Conselho invalida.")
+
+        # Professor Einstein cria um candidato em paralelo. Ele avalia os 18
+        # agentes com historico prequential por ativo, janela e contexto, mas
+        # nao altera a regra direcional original de quorum 4/6.
+        agent_predictions: list[dict[str, Any]] = []
+        for item in active:
+            agent_predictions.append({
+                "agent_id": f"core:{int(item['window'])}",
+                "group": "core",
+                "window": int(item["window"]),
+                "p_even": float(item["p_even"]),
+                "vote": str(item.get("vote", "NEUTRAL")),
+            })
+        for group_name in ("direction", "counter"):
+            for item in shadow.get(group_name, {}).get("agents", []):
+                if item.get("ready") and _is_finite_number(item.get("p_even")):
+                    agent_predictions.append({
+                        "agent_id": f"{group_name}:{int(item['window'])}",
+                        "group": group_name,
+                        "window": int(item["window"]),
+                        "p_even": float(item["p_even"]),
+                        "vote": str(item.get("vote", "NEUTRAL")),
+                    })
+        context_key = self.auditor.context_key(
+            self.symbol, list(self.history), agent_predictions
+        )
+
+        core_raw_weights = [
+            base_weight * self.auditor.reliability_weight(
+                f"core:{int(item['window'])}", context_key
+            )
+            for item, base_weight in zip(active, weights)
+        ]
+        core_total = math.fsum(core_raw_weights)
+        if not math.isfinite(core_total) or core_total <= 0:
+            raise ArithmeticError("Peso experimental dos agentes principais invalido.")
+        core_teacher_weights = [value / core_total for value in core_raw_weights]
+        challenger_core_probability = math.fsum(
+            float(item["p_even"]) * weight
+            for item, weight in zip(active, core_teacher_weights)
+        )
+        challenger_direction, direction_teacher_weights = self.auditor.weighted_probability(
+            agent_predictions, "direction", context_key
+        )
+        challenger_counter, counter_teacher_weights = self.auditor.weighted_probability(
+            agent_predictions, "counter", context_key
+        )
+        challenger_components = [(challenger_core_probability, 0.60)]
+        if direction_active:
+            challenger_components.append((challenger_direction, 0.20))
+        if counter_active:
+            challenger_components.append((challenger_counter, 0.20))
+        challenger_component_total = math.fsum(weight for _, weight in challenger_components)
+        challenger_agents_probability = math.fsum(
+            value * weight for value, weight in challenger_components
+        ) / challenger_component_total
+        baseline_p_even = (
+            (1.0 - council_weight) * combined_agents_probability
+            + council_weight * council_probability
+        )
+        challenger_p_even = (
+            (1.0 - council_weight) * challenger_agents_probability
+            + council_weight * council_probability
+        )
+        if any(
+            not math.isfinite(value) or not 0.0 <= value <= 1.0
+            for value in (baseline_p_even, challenger_p_even)
+        ):
+            raise ArithmeticError("Probabilidade do Professor Einstein invalida.")
+        active_model = self.auditor.active_model
+        p_even = challenger_p_even if active_model == "challenger" else baseline_p_even
         p_odd = 1.0 - p_even
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
@@ -1671,6 +1764,26 @@ class NeuralSession:
             "direction_probability_even": direction_mean,
             "counter_probability_even": counter_mean,
             "combined_agents_probability_even": combined_agents_probability,
+            "professor": {
+                "context_key": context_key,
+                "baseline_p_even": baseline_p_even,
+                "challenger_p_even": challenger_p_even,
+                "active_model": active_model,
+                "agent_predictions": agent_predictions,
+                "agent_weights": {
+                    **{
+                        f"core:{int(item['window'])}": core_teacher_weights[index]
+                        for index, item in enumerate(active)
+                    },
+                    **{
+                        f"direction:{int(item['window'])}": direction_teacher_weights.get(
+                            f"direction:{int(item['window'])}", 0.0
+                        )
+                        for item in shadow.get("direction", {}).get("agents", [])
+                    },
+                    **counter_teacher_weights,
+                },
+            },
             "shadow_active": direction_active + counter_active,
             "rl_trainable": len(active) == len(WINDOWS) and direction_active == len(WINDOWS) and counter_active == len(WINDOWS),
             "bandit": {
@@ -1757,6 +1870,9 @@ class NeuralSession:
         if self.ensemble_pending:
             p_even = float(self.ensemble_pending["p_even"])
             predicted_side = str(self.ensemble_pending.get("prediction", ""))
+            professor_audit = self.auditor.resolve(
+                self.ensemble_pending, target == 1, int(digit)
+            )
             actual_side = "EVEN" if target == 1 else "ODD"
             # Compatibilidade para a unica previsao que eventualmente ficou
             # pendente antes da atualizacao, quando ainda nao havia voto salvo.
@@ -1793,6 +1909,7 @@ class NeuralSession:
                 "brier": float(brier),
                 "resolved_at": time.time(),
                 "status": "EVALUATED",
+                "professor_audit": professor_audit,
             }
             self.ensemble_pending = None
         return resolved_forecast
@@ -1837,6 +1954,14 @@ class NeuralSession:
                     }
                     for item in modules if item["ready"]
                 ]
+                teacher_detail = ensemble.get("professor", {})
+                audit_snapshot = {
+                    "context_key": teacher_detail.get("context_key", "unknown"),
+                    "agent_predictions": teacher_detail.get("agent_predictions", []),
+                    "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
+                    "challenger_p_even": teacher_detail.get("challenger_p_even", ensemble["p_even"]),
+                    "agent_weights": teacher_detail.get("agent_weights", {}),
+                }
                 new_forecast = {
                     "forecast_id": forecast_id,
                     "seq": int(seq),
@@ -1854,6 +1979,7 @@ class NeuralSession:
                     "votes_required": int(ensemble["votes_required"]),
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
+                    "audit": audit_snapshot,
                     "status": "PENDING",
                     "actual_digit": None,
                     "actual_parity": None,
@@ -1871,6 +1997,10 @@ class NeuralSession:
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
+                    "agent_predictions": audit_snapshot["agent_predictions"],
+                    "context_key": audit_snapshot["context_key"],
+                    "baseline_p_even": audit_snapshot["baseline_p_even"],
+                    "challenger_p_even": audit_snapshot["challenger_p_even"],
                     "rl_context": list(ensemble.get("rl_context", [])),
                     "rl_trainable": bool(ensemble.get("rl_trainable", False)),
                 }
@@ -1931,6 +2061,7 @@ class NeuralSession:
                 "modules": modules,
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
+                "professor": self.auditor.snapshot(),
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
                 "architecture_version": ARCHITECTURE_VERSION,
@@ -2018,6 +2149,7 @@ class NeuralSession:
             },
             "council": self.council.to_dict(),
             "contextual_bandit": self.contextual_bandit.to_dict(),
+            "professor_einstein": self.auditor.to_dict(),
             "time_machine_report": self.time_machine_report,
             "last_seq": self.last_seq,
             "ensemble_n": self.ensemble_n,
@@ -2147,6 +2279,12 @@ class NeuralSession:
                 session.contextual_bandit.load_dict(saved_bandit)
             except (ArithmeticError, KeyError, TypeError, ValueError):
                 session.contextual_bandit = ContextualBandit()
+        saved_professor = data.get("professor_einstein")
+        if isinstance(saved_professor, dict):
+            try:
+                session.auditor.load_dict(saved_professor)
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                session.auditor = ProfessorEinstein()
         tm_report = data.get("time_machine_report")
         session.time_machine_report = tm_report if isinstance(tm_report, dict) else None
         session.last_seq = max(0, int(data.get("last_seq", 0)))
@@ -2293,7 +2431,8 @@ class NeuralRegistry:
                 hit INTEGER,
                 brier DOUBLE PRECISION,
                 resolved_at DOUBLE PRECISION,
-                architecture_version INTEGER NOT NULL DEFAULT 2
+                architecture_version INTEGER NOT NULL DEFAULT 2,
+                audit_json TEXT NOT NULL DEFAULT '{}'
             )
         """)
         if connection.backend == "sqlite":
@@ -2305,9 +2444,16 @@ class NeuralRegistry:
                 connection.execute(
                     "ALTER TABLE forecasts ADD COLUMN architecture_version INTEGER NOT NULL DEFAULT 2"
                 )
+            if "audit_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE forecasts ADD COLUMN audit_json TEXT NOT NULL DEFAULT '{}'"
+                )
         else:
             connection.execute(
                 "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS architecture_version INTEGER NOT NULL DEFAULT 2"
+            )
+            connection.execute(
+                "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS audit_json TEXT NOT NULL DEFAULT '{}'"
             )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
@@ -2326,6 +2472,24 @@ class NeuralRegistry:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_neural_states_updated_at "
             "ON neural_states(updated_at DESC)"
+        )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS trade_outcomes (
+                client_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                contract_id TEXT NOT NULL,
+                forecast_id TEXT,
+                direction TEXT NOT NULL,
+                stake DOUBLE PRECISION NOT NULL,
+                profit DOUBLE PRECISION NOT NULL,
+                outcome TEXT NOT NULL,
+                settled_at DOUBLE PRECISION NOT NULL,
+                PRIMARY KEY (client_id, symbol, contract_id)
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trade_outcomes_client_symbol_time "
+            "ON trade_outcomes(client_id, symbol, settled_at DESC)"
         )
         connection.commit()
 
@@ -2613,8 +2777,8 @@ class NeuralRegistry:
             if created:
                 self.db.execute(
                     """INSERT INTO forecasts
-                       (forecast_id, client_id, symbol, seq, created_at, p_even, p_odd, prediction, modules_json, status, architecture_version)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                       (forecast_id, client_id, symbol, seq, created_at, p_even, p_odd, prediction, modules_json, audit_json, status, architecture_version)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
                        ON CONFLICT(forecast_id) DO NOTHING""",
                     (
                         str(created["forecast_id"]), client_id, symbol,
@@ -2622,6 +2786,7 @@ class NeuralRegistry:
                         float(created["p_even"]), float(created["p_odd"]),
                         str(created["prediction"]),
                         json.dumps(created.get("modules", []), separators=(",", ":"), allow_nan=False),
+                        json.dumps(created.get("audit", {}), separators=(",", ":"), allow_nan=False),
                         ARCHITECTURE_VERSION,
                     ),
                 )
@@ -2657,7 +2822,7 @@ class NeuralRegistry:
             ).fetchone()[0]
             rows = self.db.execute(
                 """SELECT forecast_id, seq, created_at, p_even, p_odd, prediction, modules_json,
-                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version
+                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version, audit_json
                    FROM forecasts WHERE client_id=? AND symbol=?
                    ORDER BY created_at DESC LIMIT ?""",
                 (client_id, symbol, limit),
@@ -2668,6 +2833,10 @@ class NeuralRegistry:
                     modules = json.loads(row[6]) if row[6] else []
                 except Exception:
                     modules = []
+                try:
+                    audit = json.loads(row[14]) if row[14] else {}
+                except Exception:
+                    audit = {}
                 forecasts.append({
                     "forecast_id": row[0], "seq": row[1], "created_at": row[2],
                     "p_even": row[3], "p_odd": row[4], "prediction": row[5],
@@ -2675,6 +2844,7 @@ class NeuralRegistry:
                     "actual_parity": row[9], "hit": (None if row[10] is None else bool(row[10])),
                     "brier": row[11], "resolved_at": row[12],
                     "architecture_version": row[13],
+                    "audit": audit,
                 })
             return forecasts, int(total)
         except Exception as exc:
@@ -2709,6 +2879,61 @@ class NeuralRegistry:
         except Exception as exc:
             self.prediction_db_error = str(exc)[:240]
             return _matrix_report([])
+
+    def record_trade_outcome(
+        self, client_id: str, symbol: str, contract_id: str,
+        forecast_id: str | None, direction: str, stake: float, profit: float,
+    ) -> dict[str, Any]:
+        with self.lock:
+            session = self.get(client_id, symbol)
+            if self.db is not None:
+                existing = self.db.execute(
+                    "SELECT 1 FROM trade_outcomes WHERE client_id=? AND symbol=? AND contract_id=?",
+                    (client_id, symbol, contract_id),
+                ).fetchone()
+                if existing:
+                    return {"duplicate": True, "professor": session.auditor.snapshot()}
+            result = session.auditor.record_trade(
+                trade_id=contract_id, forecast_id=forecast_id,
+                direction=direction, stake=stake, profit=profit, symbol=symbol,
+            )
+            if result.get("duplicate"):
+                return {"duplicate": True, "professor": session.auditor.snapshot()}
+            session.updated_at = time.time()
+            if self.db is None:
+                self._persist_session_state(session)
+            else:
+                try:
+                    trade = result["trade"]
+                    self.db.execute(
+                        """INSERT INTO trade_outcomes
+                           (client_id, symbol, contract_id, forecast_id, direction, stake, profit, outcome, settled_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(client_id, symbol, contract_id) DO NOTHING""",
+                        (
+                            client_id, symbol, contract_id, forecast_id, direction,
+                            float(stake), float(profit), str(trade["outcome"]), float(trade["settled_at"]),
+                        ),
+                    )
+                    self._upsert_session_state(session)
+                    self.db.commit()
+                    self.model_state_saved = True
+                    self.prediction_db_saved = True
+                    self.model_state_error = None
+                    self.prediction_db_error = None
+                except Exception:
+                    try:
+                        self.db.rollback()
+                    except Exception:
+                        pass
+                    self.model_state_saved = False
+                    self.prediction_db_saved = False
+                    self.model_state_error = "Falha ao gravar o resultado financeiro DEMO."
+            return {
+                **result,
+                "professor": session.auditor.snapshot(),
+                "persistence": self.persistence_status(),
+            }
 
     def get(self, client_id: str, symbol: str) -> NeuralSession:
         key = (client_id, symbol)
@@ -2879,6 +3104,7 @@ class NeuralRegistry:
                 "modules": modules,
                 "ensemble": last_ensemble,
                 "council": session.council.metrics(),
+                "professor": session.auditor.snapshot(),
                 "time_machine": session.time_machine_report,
                 "correlation": correlation,
                 "architecture_version": ARCHITECTURE_VERSION,
@@ -2955,7 +3181,8 @@ async def health() -> JSONResponse:
             "status": "ok",
             "app": "Albert Einstein AI - Deriv Even/Odd",
             "mode": "demo-only",
-            "neural_engine": "six-specialized-mlps-plus-adaptive-council-and-walk-forward-time-machine-v4",
+            "neural_engine": "18-agents-plus-professor-einstein-audit-challenger-and-walk-forward-time-machine-v5",
+            "professor_einstein_version": ProfessorEinstein.VERSION,
             "trade_direction": "minimum-four-of-six-majority-with-council-probability-validation",
             "majority_votes_required": MAJORITY_VOTES_REQUIRED,
             "decision_policy_version": DECISION_POLICY_VERSION,
@@ -3205,6 +3432,30 @@ async def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
                 "total": total,
                 "persistence": NEURAL.persistence_status(),
             },
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+@app.post("/api/neural/trade_result")
+async def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
+    """Registra lucro/prejuizo confirmado de um contrato DEMO, sem PAT ou conta."""
+    try:
+        result = NEURAL.record_trade_outcome(
+            payload.client_id, payload.symbol, payload.contract_id,
+            payload.forecast_id, payload.direction, payload.stake, payload.profit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(content={"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/neural/audit")
+async def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
+    """Consulta a auditoria do Professor Einstein e a memoria de experiencias."""
+    with NEURAL.lock:
+        session = NEURAL.get(payload.client_id, payload.symbol)
+        return JSONResponse(
+            content={"ok": True, "symbol": payload.symbol, "professor": session.auditor.snapshot()},
             headers={"Cache-Control": "no-store"},
         )
 
