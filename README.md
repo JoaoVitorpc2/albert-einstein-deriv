@@ -24,7 +24,7 @@ O detector de regime compara blocos recentes de Brier com o bloco anterior e sin
 
 ### Auditoria financeira DEMO
 
-Quando um contrato da Deriv é liquidado, o navegador envia ao servidor o identificador do contrato, a direção, a stake e o lucro/prejuízo recebido no evento de liquidação. O resultado é gravado em trade_outcomes e na memória do Professor, com proteção contra duplicação pelo identificador do contrato. Essa camada armazena o valor reportado pelo navegador, mas não reconsulta a conta nem valida o contrato diretamente com a Deriv no backend; portanto, os indicadores financeiros dependem do evento recebido pelo cliente. Taxa de acerto direcional, Brier e lucro/prejuízo são métricas diferentes: uma previsão correta não é automaticamente uma operação lucrativa. O endpoint não recebe PAT nem senha.
+Quando um contrato da Deriv é liquidado, o navegador envia ao servidor o identificador do contrato, a direção, a stake, a probabilidade prevista para o lado escolhido, os votos, o preço de entrada, o pagamento ofertado e o lucro/prejuízo recebido no evento de liquidação. O Professor calcula valor esperado aproximado com a probabilidade prevista e o pagamento ofertado, Brier dos contratos executados, resultado por contexto e direção e desempenho por faixa de confiança. O resultado é gravado em trade_outcomes e na memória do Professor, com proteção contra duplicação pelo identificador do contrato. Essa camada armazena o valor reportado pelo navegador, mas não reconsulta a conta nem valida o contrato diretamente com a Deriv no backend; portanto, os indicadores financeiros dependem do evento recebido pelo cliente. Taxa de acerto direcional, Brier e lucro/prejuízo são métricas diferentes: uma previsão correta não é automaticamente uma operação lucrativa. O endpoint não recebe PAT nem senha.
 
 ### Máquina do Tempo
 
@@ -49,7 +49,7 @@ O teste só é considerado aprovado se houver pelo menos 250 previsões de teste
 ### Endpoints do Professor Einstein
 
 - `POST /api/neural/audit`: devolve os indicadores, os 18 relatórios de agentes, a memória de experiências, o estado do desafiante, a detecção de regime e os resultados financeiros DEMO.
-- `POST /api/neural/trade_result`: registra uma liquidação DEMO confirmada. Campos: `client_id`, `symbol`, `contract_id`, `forecast_id` opcional, `direction` (`EVEN` ou `ODD`), `stake` e `profit`.
+- `POST /api/neural/trade_result`: registra uma liquidação DEMO recebida pelo navegador. Campos: `client_id`, `symbol`, `contract_id`, `forecast_id` opcional, `direction` (`EVEN` ou `ODD`), `stake`, `profit`, `context_key`, `prediction_probability`, `ask_price`, `payout` e `votes_for`.
 
 A promoção do desafiante altera apenas a combinação probabilística; o quorum direcional original 4/6 continua determinando PAR/ÍMPAR/AGUARDAR. O aprendizado usa somente resultados já observados. A memória contextual é uma aproximação agrupada de cenários, não uma afirmação de que padrões repetidos determinem o próximo tick.
 
