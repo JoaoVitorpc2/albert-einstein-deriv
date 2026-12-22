@@ -967,6 +967,92 @@ def _wilson_lower(successes: int, trials: int, z: float = 1.96) -> float | None:
     return max(0.0, (center - margin) / denominator)
 
 
+class ContextualBandit:
+    """Bandido contextual linear com feedback contrafactual completo.
+
+    Como o proximo digito revela o retorno de PAR e IMPAR simultaneamente,
+    atualizamos as tres acoes sem explorar entradas aleatorias no mercado.
+    WAIT recebe recompensa zero; PAR/IMPAR recebem +1 ou -1.
+    """
+    ACTIONS = ("EVEN", "ODD", "WAIT")
+    CONTEXT_SIZE = 24
+    MIN_SAMPLES = 250
+    LEARNING_RATE = 0.015
+    L2 = 0.0005
+
+    def __init__(self) -> None:
+        self.weights = {action: [0.0] * (self.CONTEXT_SIZE + 1) for action in self.ACTIONS}
+        self.n = 0
+        self.recent_rewards: deque[float] = deque(maxlen=ROLLING_SIZE)
+
+    @staticmethod
+    def _vector(context: list[float]) -> list[float]:
+        if len(context) != ContextualBandit.CONTEXT_SIZE or not all(_is_finite_number(x) for x in context):
+            raise ArithmeticError("Contexto invalido para o bandido contextual.")
+        return [max(-1.0, min(1.0, float(x))) for x in context] + [1.0]
+
+    def values(self, context: list[float]) -> dict[str, float]:
+        vector = self._vector(context)
+        return {
+            action: max(-1.0, min(1.0, math.fsum(w * x for w, x in zip(self.weights[action], vector))))
+            for action in self.ACTIONS
+        }
+
+    def update(self, context: list[float], actual_even: bool) -> None:
+        vector = self._vector(context)
+        rewards = {
+            "EVEN": 1.0 if actual_even else -1.0,
+            "ODD": -1.0 if actual_even else 1.0,
+            "WAIT": 0.0,
+        }
+        for action, reward in rewards.items():
+            weights = self.weights[action]
+            prediction = math.fsum(w * x for w, x in zip(weights, vector))
+            error = reward - prediction
+            for index, value in enumerate(vector):
+                gradient = error * value - self.L2 * weights[index]
+                weights[index] += self.LEARNING_RATE * max(-2.0, min(2.0, gradient))
+                if not math.isfinite(weights[index]):
+                    raise ArithmeticError("Peso nao finito no bandido contextual.")
+        self.n += 1
+        self.recent_rewards.append(rewards["EVEN"] if actual_even else rewards["ODD"])
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"weights": self.weights, "n": self.n, "recent_rewards": list(self.recent_rewards)}
+
+    def load_dict(self, data: dict[str, Any]) -> None:
+        saved = data.get("weights")
+        if not isinstance(saved, dict):
+            return
+        loaded: dict[str, list[float]] = {}
+        for action in self.ACTIONS:
+            row = saved.get(action)
+            if not isinstance(row, list) or len(row) != self.CONTEXT_SIZE + 1 or not all(_is_finite_number(x) for x in row):
+                raise ArithmeticError("Estado do bandido contextual invalido.")
+            loaded[action] = [float(x) for x in row]
+        self.weights = loaded
+        self.n = max(0, int(data.get("n", 0)))
+        rewards = data.get("recent_rewards", [])
+        self.recent_rewards = deque(
+            [float(x) for x in rewards if _is_finite_number(x)][-ROLLING_SIZE:],
+            maxlen=ROLLING_SIZE,
+        )
+
+    def metrics(self, context: list[float] | None = None) -> dict[str, Any]:
+        values = self.values(context) if context is not None else {"EVEN": 0.0, "ODD": 0.0, "WAIT": 0.0}
+        return {
+            "algorithm": "linear_full_feedback_contextual_bandit",
+            "samples": self.n,
+            "minimum_samples": self.MIN_SAMPLES,
+            "trained": self.n >= self.MIN_SAMPLES,
+            "q_even": values["EVEN"],
+            "q_odd": values["ODD"],
+            "q_wait": values["WAIT"],
+            "recent_reward": _mean(list(self.recent_rewards)) if self.recent_rewards else None,
+            "diagnostic_only_until_warmup": self.n < self.MIN_SAMPLES,
+        }
+
+
 class NeuralSession:
     def __init__(self, client_id: str, symbol: str, *, enable_shadow: bool = True) -> None:
         self.client_id = client_id
@@ -989,6 +1075,7 @@ class NeuralSession:
             for group in ("direction", "counter")
         } if enable_shadow else {})
         self.council = CouncilMeta()
+        self.contextual_bandit = ContextualBandit()
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
         self.ensemble_n = 0
@@ -1434,7 +1521,38 @@ class NeuralSession:
         total = math.fsum(weights)
         return [value / total for value in weights]
 
-    def _predict_ensemble(self, modules: list[dict[str, Any]]) -> dict[str, Any]:
+    def _build_bandit_context(
+        self, modules: list[dict[str, Any]], shadow: dict[str, Any],
+        base_probability: float, direction_mean: float, counter_mean: float,
+        direction_edge: float, counter_edge: float,
+    ) -> list[float]:
+        module_probs = {
+            int(item["window"]): float(item["p_even"])
+            for item in modules if item.get("ready")
+        }
+        context = [2.0 * module_probs.get(w, 0.5) - 1.0 for w in WINDOWS]
+        for group_name in ("direction", "counter"):
+            group = shadow.get(group_name, {})
+            by_window = {
+                int(item["window"]): float(item["p_even"])
+                for item in group.get("agents", [])
+                if item.get("ready") and _is_finite_number(item.get("p_even"))
+            }
+            context.extend(2.0 * by_window.get(w, 0.5) - 1.0 for w in WINDOWS)
+        context.extend([
+            2.0 * base_probability - 1.0,
+            2.0 * direction_mean - 1.0,
+            2.0 * counter_mean - 1.0,
+            max(-1.0, min(1.0, direction_edge / 6.0)),
+            max(-1.0, min(1.0, counter_edge / 6.0)),
+            max(-1.0, min(1.0, (direction_mean - counter_mean) * 2.0)),
+        ])
+        if len(context) != ContextualBandit.CONTEXT_SIZE:
+            raise ArithmeticError("Dimensao inesperada do contexto de reforco.")
+        return context
+
+    def _predict_ensemble(self, modules: list[dict[str, Any]], shadow: dict[str, Any] | None = None) -> dict[str, Any]:
+        shadow = shadow or {}
         active = [item for item in modules if item["ready"]]
         if not active:
             self.council.pending = None
@@ -1446,6 +1564,7 @@ class NeuralSession:
                 "votes_required": MAJORITY_VOTES_REQUIRED,
                 "vote_agreement": 0.0, "decision_probability": None,
                 "council_p_even": 0.5, "council_weight": 0.0,
+                "bandit": self.contextual_bandit.metrics(),
             }
 
         report = self.correlation_report()
@@ -1467,9 +1586,24 @@ class NeuralSession:
             self.council.pending = {"features": council_features, "p_even": council_probability}
         else:
             self.council.pending = None
-        p_even = (1.0 - council_weight) * base_probability + council_weight * council_probability
+        direction_group = shadow.get("direction", {})
+        counter_group = shadow.get("counter", {})
+        direction_mean = float(direction_group.get("mean_p_even", 0.5))
+        counter_mean = float(counter_group.get("mean_p_even", 0.5))
+        direction_active = int(direction_group.get("active", 0))
+        counter_active = int(counter_group.get("active", 0))
+        # Os seis originais mantem 60% do ensemble; cada grupo novo recebe 20%.
+        # Se um grupo nao estiver disponivel, os pesos sao renormalizados.
+        components = [(base_probability, 0.60)]
+        if direction_active:
+            components.append((direction_mean, 0.20))
+        if counter_active:
+            components.append((counter_mean, 0.20))
+        component_weight = math.fsum(weight for _, weight in components)
+        combined_agents_probability = math.fsum(value * weight for value, weight in components) / component_weight
+        p_even = (1.0 - council_weight) * combined_agents_probability + council_weight * council_probability
         if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
-            raise ArithmeticError("Probabilidade combinada do Conselho Einstein invalida.")
+            raise ArithmeticError("Probabilidade combinada dos 18 agentes e Conselho invalida.")
         p_odd = 1.0 - p_even
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
@@ -1482,17 +1616,33 @@ class NeuralSession:
         # somente a camada de previsao. A camada de execucao consome o campo
         # `decision` e nao reconta nem reaplica o requisito de votos.
         if votes_even >= MAJORITY_VOTES_REQUIRED:
-            decision = "EVEN"
+            candidate = "EVEN"
             selected_votes = votes_even
-            decision_probability = p_even
         elif votes_odd >= MAJORITY_VOTES_REQUIRED:
-            decision = "ODD"
+            candidate = "ODD"
             selected_votes = votes_odd
-            decision_probability = p_odd
         else:
-            decision = "WAIT"
+            candidate = "WAIT"
             selected_votes = max(votes_even, votes_odd)
-            decision_probability = None
+
+        direction_edge = int(direction_group.get("votes_even", 0)) - int(direction_group.get("votes_odd", 0))
+        counter_edge = int(counter_group.get("votes_even", 0)) - int(counter_group.get("votes_odd", 0))
+        rl_context = self._build_bandit_context(
+            modules, shadow, base_probability, direction_mean, counter_mean,
+            direction_edge, counter_edge,
+        )
+        bandit_values = self.contextual_bandit.values(rl_context)
+        bandit_trained = self.contextual_bandit.n >= ContextualBandit.MIN_SAMPLES
+        decision = candidate
+        rl_veto_reason = None
+        if candidate in ("EVEN", "ODD") and bandit_trained:
+            candidate_value = bandit_values[candidate]
+            opposite = "ODD" if candidate == "EVEN" else "EVEN"
+            # O modelo pode recomendar abstencao, nunca inverter o quorum original.
+            if candidate_value <= max(0.0, bandit_values[opposite]):
+                decision = "WAIT"
+                rl_veto_reason = "O bandido contextual nao encontrou retorno esperado positivo para o lado aprovado pelo quorum 4/6."
+        decision_probability = p_even if decision == "EVEN" else p_odd if decision == "ODD" else None
 
         return {
             "p_even": p_even,
@@ -1513,6 +1663,21 @@ class NeuralSession:
             "full_ensemble": len(active) == len(WINDOWS),
             "weights": {str(item["window"]): weight for item, weight in zip(active, weights)},
             "correlation_adjustment": bool(report.get("sample_count", 0) >= MIN_CORRELATION_SAMPLES),
+            "base_probability_even": base_probability,
+            "direction_probability_even": direction_mean,
+            "counter_probability_even": counter_mean,
+            "combined_agents_probability_even": combined_agents_probability,
+            "shadow_active": direction_active + counter_active,
+            "bandit": {
+                **self.contextual_bandit.metrics(rl_context),
+                "q_even": bandit_values["EVEN"],
+                "q_odd": bandit_values["ODD"],
+                "q_wait": bandit_values["WAIT"],
+                "candidate": candidate,
+                "decision": decision,
+                "veto_reason": rl_veto_reason,
+            },
+            "rl_context": rl_context,
         }
 
     def correlation_report(self) -> dict[str, Any]:
@@ -1599,6 +1764,9 @@ class NeuralSession:
                 raise ArithmeticError("Feedback do ensemble invalido.")
             self.ensemble_n += 1
             self.ensemble_correct += hit
+            rl_context = self.ensemble_pending.get("rl_context")
+            if isinstance(rl_context, list):
+                self.contextual_bandit.update(rl_context, target == 1)
             self.ensemble_rolling.append({
                 "hit": float(hit),
                 "brier": float(brier),
@@ -1645,7 +1813,7 @@ class NeuralSession:
             self.history.append(digit)
             modules = self._module_predictions()
             shadow = self._shadow_predictions()
-            ensemble = self._predict_ensemble(modules)
+            ensemble = self._predict_ensemble(modules, shadow)
             ensemble["shadow"] = shadow
             now = time.time()
             new_forecast: dict[str, Any] | None = None
@@ -1697,6 +1865,7 @@ class NeuralSession:
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
+                    "rl_context": list(ensemble.get("rl_context", [])),
                 }
             else:
                 self.ensemble_pending = None
@@ -1841,6 +2010,7 @@ class NeuralSession:
                 for group, models in self.shadow_models.items()
             },
             "council": self.council.to_dict(),
+            "contextual_bandit": self.contextual_bandit.to_dict(),
             "time_machine_report": self.time_machine_report,
             "last_seq": self.last_seq,
             "ensemble_n": self.ensemble_n,
@@ -1964,6 +2134,12 @@ class NeuralSession:
 
         if compatible and isinstance(data.get("council"), dict):
             session.council.load_dict(data["council"])
+        saved_bandit = data.get("contextual_bandit")
+        if compatible and isinstance(saved_bandit, dict):
+            try:
+                session.contextual_bandit.load_dict(saved_bandit)
+            except (ArithmeticError, KeyError, TypeError, ValueError):
+                session.contextual_bandit = ContextualBandit()
         tm_report = data.get("time_machine_report")
         session.time_machine_report = tm_report if isinstance(tm_report, dict) else None
         session.last_seq = max(0, int(data.get("last_seq", 0)))
