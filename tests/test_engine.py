@@ -87,6 +87,8 @@ class EinsteinEngineTests(unittest.TestCase):
         if result["ensemble"]["decision"] == "WAIT" and candidate != "WAIT":
             self.assertTrue(result["ensemble"]["bandit"]["veto_reason"])
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
+        # O bandido so aprende com os 18 agentes ativos simultaneamente.
+        self.assertLess(result["ensemble"]["bandit"]["samples"], 50)
 
     def test_shadow_group_comparison_distinguishes_convergence_from_equal_margins(self):
         convergent = main.NeuralSession._compare_shadow_groups(
