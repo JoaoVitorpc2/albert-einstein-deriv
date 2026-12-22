@@ -750,11 +750,15 @@
     const influence=ensemble&&Number.isFinite(Number(ensemble.council_weight))?Number(ensemble.council_weight):0;
     const shadow=ensemble?.shadow||{};
     const dir=shadow.direction||{}, counter=shadow.counter||{}, cmp=shadow.comparison||{};
-    const gap=Number(cmp.edge_gap||0);
-    const gapLabel=gap>0?'Vantagem diagnóstica da direção':gap<0?'Vantagem diagnóstica da contestação':'Forças equilibradas';
-    const agentLine=group=>(Array.isArray(group?.agents)?group.agents:[]).map(a=>`${a.window}t: ${a.vote==='EVEN'?'PAR':a.vote==='ODD'?'ÍMPAR':'NEUTRO'} · acerto ${pct(a.accuracy)} · n=${Number(a.recent_n||0)}`).join(' | ');
-    const shadowHtml=`<div class="metric"><b>${Number(dir.votes_even||0)} PAR · ${Number(dir.votes_odd||0)} ÍMPAR</b><small>6 agentes de direção (sombra)</small><small>${agentLine(dir)}</small></div><div class="metric"><b>${Number(counter.votes_even||0)} PAR · ${Number(counter.votes_odd||0)} ÍMPAR</b><small>6 agentes de contestação (sombra)</small><small>${agentLine(counter)}</small></div><div class="metric"><b>${gap>0?'+':''}${gap}</b><small>${gapLabel}</small></div>`;
-    panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência na probabilidade final</small></div><div class="metric"><b>Camada sombra · 12 agentes</b><small>Não participa da decisão nem bloqueia entradas</small></div>${shadowHtml}`;
+    const alignment=cmp.alignment||'NEUTRAL';
+    const consensus=cmp.consensus||'WAIT';
+    const agreementVotes=Number(cmp.agreement_votes||0);
+    const comparedVotes=Number(cmp.compared_votes||0);
+    const alignmentLabel=alignment==='CONVERGENT'?`Grupos convergentes: ${consensus==='EVEN'?'PAR':'ÍMPAR'}`:alignment==='DIVERGENT'?'Grupos divergentes':alignment==='NEUTRAL'?'Sem direção predominante':'Comparação indisponível';
+    const agreementLabel=comparedVotes?`${agreementVotes}/${comparedVotes} votos na mesma direção`:'Aguardando agentes ativos';
+    const agentLine=group=>(Array.isArray(group?.agents)?group.agents:[]).map(a=>`${a.window}t: ${a.vote==='EVEN'?'PAR':a.vote==='ODD'?'ÍMPAR':'NEUTRO'} · acerto ${pct(a.accuracy)} · n=${Number(a.recent_n||0)}${Number(a.recent_n||0)<50?' (amostra curta)':''}`).join(' | ');
+    const shadowHtml=`<div class="metric"><b>${Number(dir.votes_even||0)} PAR · ${Number(dir.votes_odd||0)} ÍMPAR</b><small>6 agentes de direção (sombra)</small><small>${agentLine(dir)}</small></div><div class="metric"><b>${Number(counter.votes_even||0)} PAR · ${Number(counter.votes_odd||0)} ÍMPAR</b><small>6 agentes de contestação (sombra)</small><small>${agentLine(counter)}</small></div><div class="metric"><b>${alignmentLabel}</b><small>${agreementLabel}</small><small>O número 0 na diferença de margens não significa discordância: indica margens iguais.</small></div>`;
+    panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência na probabilidade final</small></div><div class="metric"><b>Camada sombra · 12 agentes</b><small>Não participa da decisão nem bloqueia entradas</small><small>Resultados preliminares: menos de 50 avaliações por agente ainda são insuficientes para medir desempenho com confiança.</small></div>${shadowHtml}`;
 
   }
 
