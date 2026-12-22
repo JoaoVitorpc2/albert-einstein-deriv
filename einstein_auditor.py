@@ -18,6 +18,7 @@ MAX_AGENT_RECENT = 250
 MAX_PAIRED = 500
 MAX_MEMORY = 100
 MAX_TRADES = 250
+MAX_CONTEXT_ENTRIES = 3000
 MIN_AGENT_SAMPLES = 30
 PROMOTION_MIN_SAMPLES = 250
 
@@ -174,6 +175,10 @@ class ProfessorEinstein:
             stats["recent"] = recent[-MAX_AGENT_RECENT:]
 
             context_id = f"{context_key}|{agent_id}"
+            if context_id not in self.context_stats and len(self.context_stats) >= MAX_CONTEXT_ENTRIES:
+                oldest_key = next(iter(self.context_stats), None)
+                if oldest_key is not None:
+                    self.context_stats.pop(oldest_key, None)
             context = self.context_stats.setdefault(context_id, {"n": 0, "correct": 0, "brier_sum": 0.0})
             context["n"] = int(context.get("n", 0)) + 1
             context["correct"] = int(context.get("correct", 0)) + hit
@@ -273,7 +278,9 @@ class ProfessorEinstein:
             self.regime_changed_at = time.time()
 
     def _evaluate_challenger(self) -> dict[str, Any]:
-        rows = list(self.paired)
+        # A promoção/rollback deve refletir a evidência recente, não ficar
+        # presa a um período antigo que já não representa o comportamento atual.
+        rows = list(self.paired)[-PROMOTION_MIN_SAMPLES:]
         improvements = [
             float(row["baseline_brier"]) - float(row["challenger_brier"])
             for row in rows
@@ -471,7 +478,7 @@ class ProfessorEinstein:
                 self.agent_stats[agent_id] = {"n": n, "correct": correct, "brier_sum": brier_sum, "recent": valid_recent}
         contexts = data.get("context_stats", {})
         if isinstance(contexts, dict):
-            for key, value in list(contexts.items())[:3000]:
+            for key, value in list(contexts.items())[-MAX_CONTEXT_ENTRIES:]:
                 if not isinstance(value, dict):
                     continue
                 n = max(0, int(value.get("n", 0) or 0))
