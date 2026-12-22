@@ -245,6 +245,20 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertTrue(registry.prediction_db_saved)
             registry.db.close()
 
+    def test_local_sqlite_fallback_is_never_reported_as_durable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "temporary.sqlite3",
+                legacy_state_paths=[],
+            )
+            status = registry.persistence_status()
+            self.assertEqual(status["database_backend"], "sqlite")
+            self.assertTrue(status["database_connected"])
+            self.assertTrue(status["needs_postgres"])
+            self.assertFalse(status["durable_across_redeploys"])
+            registry.db.close()
+
     def test_database_state_upsert_does_not_duplicate_sessions(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "upsert.sqlite3"
