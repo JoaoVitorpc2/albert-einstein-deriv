@@ -1,0 +1,119 @@
+import unittest
+
+from einstein_auditor import ProfessorEinstein, WINDOWS
+
+
+def _agents_for(p_even: float) -> list[dict]:
+    rows = []
+    for group in ("core", "direction", "counter"):
+        for window in WINDOWS:
+            rows.append({
+                "agent_id": f"{group}:{window}",
+                "group": group,
+                "window": window,
+                "p_even": p_even,
+                "vote": "EVEN" if p_even >= 0.5 else "ODD",
+            })
+    return rows
+
+
+class ProfessorEinsteinTests(unittest.TestCase):
+    def test_starts_with_18_agents_and_baseline_active(self):
+        professor = ProfessorEinstein()
+        report = professor.snapshot()
+        self.assertEqual(report["agent_count"], 18)
+        self.assertEqual(report["active_model"], "baseline")
+        self.assertEqual(report["challenger_samples"], 0)
+
+    def test_scores_all_agents_only_after_outcome(self):
+        professor = ProfessorEinstein()
+        pending = {
+            "forecast_id": "f-1",
+            "seq": 1,
+            "context_key": "R_10|context-a",
+            "baseline_p_even": 0.7,
+            "challenger_p_even": 0.7,
+            "agent_predictions": _agents_for(0.7),
+        }
+        professor.resolve(pending, target_even=True, actual_digit=2)
+        report = professor.snapshot()
+        self.assertEqual(report["evaluated_forecasts"], 1)
+        self.assertEqual(len([x for x in report["agent_metrics"] if x["samples"] == 1]), 18)
+        self.assertEqual(report["experience_memory"][0]["actual_parity"], "EVEN")
+
+    def test_contextual_reliability_prefers_agent_with_better_brier(self):
+        professor = ProfessorEinstein()
+        context_key = "R_25|balanced"
+        for index in range(50):
+            actual_even = index % 2 == 0
+            good = 0.9 if actual_even else 0.1
+            bad = 1.0 - good
+            professor.resolve({
+                "forecast_id": f"ctx-{index}",
+                "seq": index,
+                "context_key": context_key,
+                "baseline_p_even": 0.5,
+                "challenger_p_even": 0.5,
+                "agent_predictions": [
+                    {"agent_id": "core:10", "group": "core", "window": 10, "p_even": good},
+                    {"agent_id": "core:25", "group": "core", "window": 25, "p_even": bad},
+                ],
+            }, target_even=actual_even, actual_digit=2 if actual_even else 3)
+        self.assertGreater(
+            professor.reliability_weight("core:10", context_key),
+            professor.reliability_weight("core:25", context_key),
+        )
+
+    def test_challenger_requires_250_paired_outcomes_and_can_be_promoted(self):
+        professor = ProfessorEinstein()
+        for index in range(249):
+            actual_even = index % 2 == 0
+            candidate = 0.9 if actual_even else 0.1
+            professor.resolve({
+                "forecast_id": f"hold-{index}",
+                "seq": index,
+                "context_key": "R_50|promotion-test",
+                "baseline_p_even": 0.5,
+                "challenger_p_even": candidate,
+                "agent_predictions": [],
+            }, target_even=actual_even, actual_digit=2 if actual_even else 3)
+        self.assertEqual(professor.active_model, "baseline")
+        index = 249
+        actual_even = index % 2 == 0
+        candidate = 0.9 if actual_even else 0.1
+        professor.resolve({
+            "forecast_id": "hold-249",
+            "seq": index,
+            "context_key": "R_50|promotion-test",
+            "baseline_p_even": 0.5,
+            "challenger_p_even": candidate,
+            "agent_predictions": [],
+        }, target_even=actual_even, actual_digit=2 if actual_even else 3)
+        self.assertEqual(professor.active_model, "challenger")
+        self.assertEqual(professor.snapshot()["promotion_history"][-1]["action"], "PROMOTE")
+
+    def test_trade_results_are_idempotent_and_persisted(self):
+        professor = ProfessorEinstein()
+        first = professor.record_trade(
+            trade_id="contract-123", forecast_id="forecast-9",
+            direction="EVEN", stake=1.0, profit=-1.0, symbol="R_10",
+        )
+        duplicate = professor.record_trade(
+            trade_id="contract-123", forecast_id="forecast-9",
+            direction="EVEN", stake=1.0, profit=-1.0, symbol="R_10",
+        )
+        self.assertFalse(first["duplicate"])
+        self.assertTrue(duplicate["duplicate"])
+        report = professor.snapshot()["trades"]
+        self.assertEqual(report["count"], 1)
+        self.assertEqual(report["losses"], 1)
+        self.assertAlmostEqual(report["net_profit"], -1.0)
+
+        restored = ProfessorEinstein()
+        restored.load_dict(professor.to_dict())
+        self.assertEqual(restored.snapshot()["trades"]["count"], 1)
+        self.assertEqual(restored.snapshot()["agent_count"], 18)
+
+
+if __name__ == "__main__":
+    unittest.main()
