@@ -1005,6 +1005,10 @@ class ContextualBandit:
             "ODD": -1.0 if actual_even else 1.0,
             "WAIT": 0.0,
         }
+        # Mede a recompensa da politica antes da atualizacao (feedback prequential).
+        before = self.values(context)
+        chosen = max(self.ACTIONS, key=lambda action: before[action])
+        policy_reward = rewards[chosen]
         for action, reward in rewards.items():
             weights = self.weights[action]
             prediction = math.fsum(w * x for w, x in zip(weights, vector))
@@ -1015,7 +1019,7 @@ class ContextualBandit:
                 if not math.isfinite(weights[index]):
                     raise ArithmeticError("Peso nao finito no bandido contextual.")
         self.n += 1
-        self.recent_rewards.append(rewards["EVEN"] if actual_even else rewards["ODD"])
+        self.recent_rewards.append(policy_reward)
 
     def to_dict(self) -> dict[str, Any]:
         return {"weights": self.weights, "n": self.n, "recent_rewards": list(self.recent_rewards)}
