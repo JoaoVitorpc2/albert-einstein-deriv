@@ -1,4 +1,3 @@
-
 """Albert Einstein AI - Deriv Even/Odd: seis MLPs, Conselho Einstein e Máquina do Tempo.
 
 Compatibilidade:
