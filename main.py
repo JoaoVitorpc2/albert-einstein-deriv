@@ -975,6 +975,18 @@ class NeuralSession:
             window: OnlineMLP(window, f"{client_id}:{symbol}:{window}:v3-specialized")
             for window in WINDOWS
         }
+        # Camada sombra: 12 modelos independentes (6 confirmadores + 6 contestadores).
+        # Ela mede divergencia, mas nunca altera a decisao operacional 4/6.
+        self.shadow_models = {
+            group: {
+                window: OnlineMLP(
+                    window,
+                    f"{client_id}:{symbol}:{window}:shadow-{group}-v1"
+                )
+                for window in WINDOWS
+            }
+            for group in ("direction", "counter")
+        }
         self.council = CouncilMeta()
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
@@ -1015,6 +1027,9 @@ class NeuralSession:
         self.history.extend(clean_digits)
         for model in self.models.values():
             model.pending = None
+        for group in self.shadow_models.values():
+            for model in group.values():
+                model.pending = None
         self.council.pending = None
         self.ensemble_pending = None
         self.last_seq = 0
@@ -1253,6 +1268,71 @@ class NeuralSession:
             })
         return outputs
 
+    @staticmethod
+    def _counter_view(features: list[float]) -> list[float]:
+        """Visao alternativa: inverte sinais direcionais sem alterar o rotulo real."""
+        transformed = list(features)
+        for index in (1, 2, 3, 7, 8, 9, 10, 13, 18):
+            transformed[index] = -transformed[index]
+        return transformed
+
+    def _shadow_predictions(self) -> dict[str, Any]:
+        groups: dict[str, Any] = {}
+        history = list(self.history)
+        for group_name, models in self.shadow_models.items():
+            rows = []
+            for window in WINDOWS:
+                model = models[window]
+                if len(history) < min(window, MIN_HISTORY_CONTEXT):
+                    model.pending = None
+                    rows.append({
+                        "window": window, "ready": False, "vote": "NEUTRAL",
+                        "p_even": 0.5, "samples": model.n,
+                        "accuracy": None, "brier": None, "recent_n": 0,
+                    })
+                    continue
+                base_features = _feature_vector(history, window)
+                features = self._counter_view(base_features) if group_name == "counter" else base_features
+                raw_probability, _ = model.forward(features)
+                shrink = min(1.0, model.n / float(MIN_EVALUATIONS))
+                p_even = 0.5 + (raw_probability - 0.5) * shrink
+                if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
+                    raise ArithmeticError("Probabilidade de agente sombra invalida.")
+                model.pending = {"features": features, "p_even": p_even}
+                vote = "EVEN" if p_even > 0.5 else "ODD" if p_even < 0.5 else "NEUTRAL"
+                metrics = model.recent_metrics()
+                rows.append({
+                    "window": window, "ready": True, "vote": vote,
+                    "p_even": p_even, "samples": model.n,
+                    "accuracy": metrics["accuracy"], "brier": metrics["brier"],
+                    "recent_n": metrics["recent_n"],
+                })
+            active = [row for row in rows if row["ready"]]
+            votes_even = sum(row["vote"] == "EVEN" for row in active)
+            votes_odd = sum(row["vote"] == "ODD" for row in active)
+            groups[group_name] = {
+                "agents": rows, "active": len(active),
+                "votes_even": votes_even, "votes_odd": votes_odd,
+                "votes_neutral": len(active) - votes_even - votes_odd,
+                "mean_p_even": _mean([float(row["p_even"]) for row in active]) if active else 0.5,
+            }
+        direction = groups["direction"]
+        counter = groups["counter"]
+        direction_edge = direction["votes_even"] - direction["votes_odd"]
+        counter_edge = counter["votes_even"] - counter["votes_odd"]
+        groups["comparison"] = {
+            "direction_edge": direction_edge,
+            "counter_edge": counter_edge,
+            "edge_gap": direction_edge - counter_edge,
+            "same_side": (
+                "EVEN" if direction_edge > 0 and counter_edge > 0
+                else "ODD" if direction_edge < 0 and counter_edge < 0
+                else "MIXED"
+            ),
+            "diagnostic_only": True,
+        }
+        return groups
+
     def _ensemble_weights(self, active: list[dict[str, Any]]) -> list[float]:
         if not active:
             return []
@@ -1420,6 +1500,23 @@ class NeuralSession:
             model.train(features, target)
             model.pending = None
 
+        # Feedback prequential independente: cada agente sombra recebe o mesmo
+        # resultado real somente depois de sua previsao ter sido registrada.
+        for group in self.shadow_models.values():
+            for model in group.values():
+                pending = model.pending
+                if not pending:
+                    continue
+                features = pending.get("features")
+                p_even = float(pending.get("p_even"))
+                if not isinstance(features, list) or len(features) != FEATURE_COUNT:
+                    raise ArithmeticError("Previsao pendente de agente sombra invalida.")
+                if not all(_is_finite_number(v) for v in features) or not _is_finite_number(p_even):
+                    raise ArithmeticError("Saida pendente de agente sombra nao finita.")
+                model.record(p_even, target)
+                model.train(features, target)
+                model.pending = None
+
         if self.council.pending:
             pending_council = self.council.pending
             features = pending_council.get("features")
@@ -1492,7 +1589,9 @@ class NeuralSession:
             self._refresh_live_validation()
             self.history.append(digit)
             modules = self._module_predictions()
+            shadow = self._shadow_predictions()
             ensemble = self._predict_ensemble(modules)
+            ensemble["shadow"] = shadow
             now = time.time()
             new_forecast: dict[str, Any] | None = None
             if ensemble["active_windows"]:
@@ -1637,6 +1736,9 @@ class NeuralSession:
             self.ensemble_pending = None
             for model in self.models.values():
                 model.pending = None
+            for group in self.shadow_models.values():
+                for model in group.values():
+                    model.pending = None
             raise
 
     def _math_guard(self, modules: list[dict[str, Any]], ensemble: dict[str, Any]) -> bool:
@@ -1677,6 +1779,10 @@ class NeuralSession:
             "symbol": self.symbol,
             "history": list(self.history),
             "models": {str(w): self.models[w].to_dict() for w in WINDOWS},
+            "shadow_models": {
+                group: {str(w): models[w].to_dict() for w in WINDOWS}
+                for group, models in self.shadow_models.items()
+            },
             "council": self.council.to_dict(),
             "time_machine_report": self.time_machine_report,
             "last_seq": self.last_seq,
@@ -1725,6 +1831,23 @@ class NeuralSession:
         if compatible:
             for window in WINDOWS:
                 session.models[window].load_dict(saved_models[str(window)])
+            saved_shadow = data.get("shadow_models", {})
+            if isinstance(saved_shadow, dict):
+                for group_name, group_models in session.shadow_models.items():
+                    saved_group = saved_shadow.get(group_name, {})
+                    if isinstance(saved_group, dict):
+                        for window in WINDOWS:
+                            saved_agent = saved_group.get(str(window))
+                            if isinstance(saved_agent, dict):
+                                try:
+                                    group_models[window].load_dict(saved_agent)
+                                except (ArithmeticError, KeyError, TypeError, ValueError):
+                                    # Estado sombra incompatível: reinicia só o agente,
+                                    # preservando as seis redes principais.
+                                    group_models[window] = OnlineMLP(
+                                        window,
+                                        f"{session.client_id}:{session.symbol}:{window}:shadow-{group_name}-v1"
+                                    )
             session.legacy_model_metrics = data.get("legacy_model_metrics", {}) if isinstance(data.get("legacy_model_metrics", {}), dict) else {}
             session.legacy_ensemble_metrics = data.get("legacy_ensemble_metrics", {}) if isinstance(data.get("legacy_ensemble_metrics", {}), dict) else {}
             session.architecture_migrated = False
