@@ -59,6 +59,45 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(restored.time_machine_report["method"], "walk_forward_prequential")
         self.assertEqual(len(restored.history), len(session.history))
 
+    def test_shadow_agents_are_diagnostic_and_do_not_change_main_vote_rule(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        rng = random.Random(101)
+        result = None
+        for seq in range(1, 270):
+            result = session.process_tick(seq, rng.randrange(10))
+        shadow = result["ensemble"]["shadow"]
+        self.assertEqual(shadow["direction"]["active"], 6)
+        self.assertEqual(shadow["counter"]["active"], 6)
+        self.assertEqual(
+            shadow["direction"]["votes_even"] + shadow["direction"]["votes_odd"] + shadow["direction"]["votes_neutral"],
+            6,
+        )
+        self.assertEqual(
+            shadow["counter"]["votes_even"] + shadow["counter"]["votes_odd"] + shadow["counter"]["votes_neutral"],
+            6,
+        )
+        # A previsão operacional continua dependendo exclusivamente dos seis agentes originais.
+        self.assertEqual(
+            result["ensemble"]["decision"],
+            "EVEN" if result["ensemble"]["votes_even"] >= 4
+            else "ODD" if result["ensemble"]["votes_odd"] >= 4
+            else "WAIT",
+        )
+        self.assertTrue(shadow["comparison"]["diagnostic_only"])
+
+    def test_shadow_models_survive_state_round_trip(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        rng = random.Random(102)
+        for seq in range(1, 270):
+            session.process_tick(seq, rng.randrange(10))
+        restored = main.NeuralSession.from_state_dict(session.state_dict())
+        for group in ("direction", "counter"):
+            self.assertEqual(
+                restored.shadow_models[group][10].n,
+                session.shadow_models[group][10].n,
+            )
+            self.assertEqual(len(restored.shadow_models[group]), 6)
+
     def test_duplicate_tick_does_not_double_train(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         rng = random.Random(10)
