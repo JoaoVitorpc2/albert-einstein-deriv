@@ -25,6 +25,7 @@ services:
     runtime: python
     region: oregon
     plan: 0.5c-512mb
+    maxShutdownDelaySeconds: 60
     buildCommand: pip install -r requirements.txt
     startCommand: python server_runner.py
     envVarGroups:
