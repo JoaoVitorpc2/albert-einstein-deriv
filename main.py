@@ -49,6 +49,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
 from digit_analyst import DigitStatisticalAnalyst
+from einstein_intelligence import build_intelligence_report, expected_value_gate
 
 
 # =============================================================================
@@ -1255,7 +1256,9 @@ class NeuralSession:
         self.digit_analyst.synchronize_history(clean_digits)
         # Nenhum resultado do replay/treino pode ser reutilizado como amostra
         # de validacao ao vivo. O monitor so recomeca com previsoes apos este seed.
-        self.ensemble_rolling.clear()
+        # Em uma sessao nova, o replay deixa uma janela cronologica OOS pronta
+        # para calibracao. Em uma sessao retomada, preservamos apenas o historico
+        # prequential que ja pertencia ao modelo ativo.
         self.updated_at = time.time()
         return {
             "resumed": had_previous_state,
@@ -1280,7 +1283,7 @@ class NeuralSession:
         ) if can_validate else total
         shadow = NeuralSession(
             f"{self.client_id}-time-machine", self.symbol,
-            enable_shadow=False, enable_live_time_machine_monitor=False,
+            enable_shadow=True, enable_live_time_machine_monitor=False,
         )
         oos_rows: list[dict[str, Any]] = []
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0} for w in WINDOWS}
@@ -1299,7 +1302,13 @@ class NeuralSession:
                 shadow._correlation_last_refresh_n = -1
                 for model in shadow.models.values():
                     model.rolling.clear()
+                for group_models in shadow.shadow_models.values():
+                    for model in group_models.values():
+                        model.rolling.clear()
                 shadow.council.rolling.clear()
+                # A janela OOS começa sem métricas de avaliação herdadas do treino.
+                # Os pesos neurais e o bandido continuam treinados apenas no passado.
+                shadow.auditor = ProfessorEinstein()
             result = shadow.process_tick(index + 1, int(digit))
             resolved = result.get("resolved_forecast")
             if index >= split and isinstance(resolved, dict):
@@ -1310,10 +1319,17 @@ class NeuralSession:
                 modules = resolved.get("modules", [])
                 row = {
                     "actual": actual,
+                    "actual_parity": actual,
                     "p_even": p_even,
+                    "brier": (p_even - target) ** 2,
                     "direction_hit": int((p_even >= 0.5) == (target == 1)),
                     "decision": prediction,
+                    "decision_probability": resolved.get("decision_probability"),
                     "decision_hit": int(prediction == actual) if prediction in ("EVEN", "ODD") else None,
+                    "agent_predictions": list(resolved.get("agent_predictions", [])),
+                    "council_p_even": resolved.get("council_p_even", 0.5),
+                    "council_weight": resolved.get("council_weight", 0.0),
+                    "baseline_p_even": resolved.get("baseline_p_even", p_even),
                 }
                 oos_rows.append(row)
                 for item in modules if isinstance(modules, list) else []:
@@ -1335,6 +1351,7 @@ class NeuralSession:
             shadow.digit_analyst.reset_validation_window()
         digit_analyst_oos = shadow.digit_analyst.performance_snapshot()
         test_n = len(oos_rows)
+        intelligence_oos = build_intelligence_report(oos_rows)
         directional_accuracy = _mean([float(r["direction_hit"]) for r in oos_rows]) if oos_rows else None
         decisive = [r for r in oos_rows if r["decision"] in ("EVEN", "ODD")]
         decisive_n = len(decisive)
@@ -1377,6 +1394,7 @@ class NeuralSession:
             "decisive_accuracy": decisive_accuracy,
             "agents": per_agent,
             "digit_analyst": digit_analyst_oos,
+            "intelligence": intelligence_oos,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "adopted_as_initial_training": bool(adopt and total >= MIN_HISTORY_CONTEXT),
             "reason": reason,
@@ -1387,7 +1405,10 @@ class NeuralSession:
             # no alvo de latencia da inicializacao.
             self.history = deque(full_history, maxlen=MAX_TICKS_PER_SEED)
             self.models = shadow.models
+            self.shadow_models = shadow.shadow_models
             self.council = shadow.council
+            self.contextual_bandit = shadow.contextual_bandit
+            self.auditor = shadow.auditor
             self.digit_analyst = shadow.digit_analyst
             self.ensemble_n = shadow.ensemble_n
             self.ensemble_correct = shadow.ensemble_correct
