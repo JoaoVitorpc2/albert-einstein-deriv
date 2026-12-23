@@ -74,6 +74,24 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(report["test_forecasts"], 250)
         self.assertTrue(report["validates_active_model"])
 
+
+    def test_trade_policy_upgrade_preserves_an_explicit_brier_preference(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        state = session.state_dict()
+        state["trade_policy_version"] = main.TRADE_POLICY_VERSION - 1
+        state["brier_policy_initialized"] = True
+        state["require_brier_improvement"] = True
+
+        restored = main.NeuralSession.from_state_dict(state)
+        self.assertTrue(restored.brier_policy_initialized)
+        self.assertTrue(restored.require_brier_improvement)
+
+        state["brier_policy_initialized"] = False
+        state["require_brier_improvement"] = True
+        restored_default = main.NeuralSession.from_state_dict(state)
+        self.assertFalse(restored_default.brier_policy_initialized)
+        self.assertFalse(restored_default.require_brier_improvement)
+
     def test_trade_block_reason_enforces_network_warmup_and_time_machine(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
