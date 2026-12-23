@@ -129,11 +129,14 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("H = entropia normalizada", self.html)
 
 
-    def test_time_machine_ui_distinguishes_active_model_validation(self):
+    def test_time_machine_ui_is_diagnostic_and_has_no_statistical_trade_gate(self):
         renderer = self.block("function renderTimeMachine(report){", "function renderEinsteinCouncil(council, ensemble){")
         self.assertIn("validates_active_model", renderer)
-        self.assertIn("REPLAY HISTÓRICO · NÃO LIBERA ENTRADAS", renderer)
-        self.assertIn("250 novas previsões ao vivo fora da amostra", renderer)
+        self.assertIn("MONITORANDO MODELO ATIVO", renderer)
+        self.assertIn("A Máquina do Tempo não bloqueia entradas DEMO", renderer)
+        self.assertNotIn("REPLAY HISTÓRICO · NÃO LIBERA ENTRADAS", renderer)
+        self.assertNotIn("Brier de teste", renderer)
+        self.assertNotIn("Wilson 95%", renderer)
 
     def test_financial_outbox_prefers_indexeddb_and_keeps_localstorage_migration(self):
         outbox = self.block("const TRADE_OUTBOX_KEY=", "function roundStake(value){")
