@@ -1329,9 +1329,21 @@ class NeuralSession:
                     "decision_probability": resolved.get("decision_probability"),
                     "decision_hit": int(prediction == actual) if prediction in ("EVEN", "ODD") else None,
                     "agent_predictions": list(resolved.get("agent_predictions", [])),
+                    "agent_weights": dict(resolved.get("agent_weights", {}))
+                        if isinstance(resolved.get("agent_weights"), dict) else {},
                     "council_p_even": resolved.get("council_p_even", 0.5),
                     "council_weight": resolved.get("council_weight", 0.0),
                     "baseline_p_even": resolved.get("baseline_p_even", p_even),
+                    "challenger_p_even": resolved.get("challenger_p_even", p_even),
+                    "active_model": resolved.get("active_model", "baseline"),
+                    "digit_analyst_delta": (
+                        float(resolved.get("p_even", p_even))
+                        - float(
+                            resolved.get("challenger_p_even", p_even)
+                            if resolved.get("active_model") == "challenger"
+                            else resolved.get("baseline_p_even", p_even)
+                        )
+                    ),
                 }
                 oos_rows.append(row)
                 for item in modules if isinstance(modules, list) else []:
@@ -2040,17 +2052,30 @@ class NeuralSession:
             # Treina apenas com contexto completo e comparavel: 6 originais + 12 adicionais.
             if isinstance(rl_context, list) and self.ensemble_pending.get("rl_trainable") is True:
                 self.contextual_bandit.update(rl_context, target == 1)
+            active_model = str(self.ensemble_pending.get("active_model", "baseline"))
+            active_professor_probability = (
+                self.ensemble_pending.get("challenger_p_even", p_even)
+                if active_model == "challenger"
+                else self.ensemble_pending.get("baseline_p_even", p_even)
+            )
+            digit_analyst_delta = (
+                p_even - float(active_professor_probability)
+                if _is_finite_number(active_professor_probability) else 0.0
+            )
             self.ensemble_rolling.append({
                 "hit": float(hit),
                 "brier": float(brier),
                 "p_even": p_even,
                 "modules": list(self.ensemble_pending.get("modules", [])),
                 "agent_predictions": list(self.ensemble_pending.get("agent_predictions", [])),
+                "agent_weights": dict(self.ensemble_pending.get("agent_weights", {}))
+                    if isinstance(self.ensemble_pending.get("agent_weights"), dict) else {},
                 "council_p_even": self.ensemble_pending.get("council_p_even", 0.5),
                 "council_weight": self.ensemble_pending.get("council_weight", 0.0),
                 "baseline_p_even": self.ensemble_pending.get("baseline_p_even", p_even),
                 "challenger_p_even": self.ensemble_pending.get("challenger_p_even", p_even),
-                "active_model": self.ensemble_pending.get("active_model", "baseline"),
+                "active_model": active_model,
+                "digit_analyst_delta": digit_analyst_delta,
                 "actual_parity": "EVEN" if target == 1 else "ODD",
                 "actual_digit": int(digit),
                 "decision": predicted_side,
@@ -2579,9 +2604,11 @@ class NeuralSession:
                 restored["modules"] = row["modules"]
             if isinstance(row.get("agent_predictions"), list):
                 restored["agent_predictions"] = row["agent_predictions"]
+            if isinstance(row.get("agent_weights"), dict):
+                restored["agent_weights"] = row["agent_weights"]
             for key in (
                 "council_p_even", "council_weight", "baseline_p_even",
-                "challenger_p_even", "active_model",
+                "challenger_p_even", "active_model", "digit_analyst_delta",
             ):
                 if key in row:
                     restored[key] = row[key]
