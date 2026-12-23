@@ -327,43 +327,70 @@ def _agent_groups(row: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         group = str(item.get("group", ""))
         probability = item.get("p_even")
         if group in groups and _finite(probability) and 0.0 <= float(probability) <= 1.0:
-            groups[group].append({"agent_id": str(item.get("agent_id", "")), "p_even": float(probability)})
+            groups[group].append({
+                "agent_id": str(item.get("agent_id", "")),
+                "p_even": float(probability),
+                "ensemble_weight": (
+                    float(item.get("ensemble_weight"))
+                    if _finite(item.get("ensemble_weight")) else None
+                ),
+            })
     return groups
 
 
 def _ablated_probability(row: dict[str, Any], *, omit_agent: str | None = None,
                          omit_group: str | None = None) -> float | None:
     groups = _agent_groups(row)
+    active_model = str(row.get("active_model", "baseline")).lower()
+    teacher_weights = row.get("agent_weights", {})
+    if not isinstance(teacher_weights, dict):
+        teacher_weights = {}
     components: list[tuple[float, float]] = []
     for group, weight in GROUP_WEIGHTS.items():
         if omit_group == group:
             continue
         members = [item for item in groups[group] if item["agent_id"] != omit_agent]
-        if members:
-            if group == "core":
-                weighted = [
-                    (item["p_even"], float(item["ensemble_weight"]))
-                    for item in members
-                    if _finite(item.get("ensemble_weight")) and float(item["ensemble_weight"]) > 0.0
-                ]
-                weight_total = math.fsum(item_weight for _, item_weight in weighted)
-                probability = (
-                    math.fsum(value * item_weight for value, item_weight in weighted) / weight_total
-                    if weight_total > EPSILON else statistics.fmean(item["p_even"] for item in members)
-                )
-            else:
-                probability = statistics.fmean(item["p_even"] for item in members)
-            components.append((probability, weight))
+        if not members:
+            continue
+        # Reconstroi o mesmo estimador usado no ensemble ativo:
+        # baseline: peso de ensemble nas redes core e média nos grupos-sombra;
+        # challenger: pesos contextuais do Professor para cada agente.
+        member_weights: list[tuple[float, float]] = []
+        if active_model == "challenger":
+            for item in members:
+                value = teacher_weights.get(item["agent_id"])
+                if _finite(value) and float(value) > 0.0:
+                    member_weights.append((item["p_even"], float(value)))
+        elif group == "core":
+            for item in members:
+                value = item.get("ensemble_weight")
+                if _finite(value) and float(value) > 0.0:
+                    member_weights.append((item["p_even"], float(value)))
+        weight_total = math.fsum(item_weight for _, item_weight in member_weights)
+        if weight_total > EPSILON:
+            probability = math.fsum(
+                value * item_weight for value, item_weight in member_weights
+            ) / weight_total
+        else:
+            probability = statistics.fmean(item["p_even"] for item in members)
+        components.append((probability, weight))
     if not components:
         return None
     total_weight = math.fsum(weight for _, weight in components)
-    combined = math.fsum(probability * weight for probability, weight in components) / total_weight
+    combined_agents = math.fsum(
+        probability * weight for probability, weight in components
+    ) / total_weight
     council_p = row.get("council_p_even")
     council_weight = row.get("council_weight", 0.0)
     if _finite(council_p) and _finite(council_weight):
         weight = _clamp(float(council_weight), 0.0, 0.35)
-        combined = (1.0 - weight) * combined + weight * float(council_p)
-    return _clamp(combined, 0.0, 1.0)
+        combined_agents = (1.0 - weight) * combined_agents + weight * float(council_p)
+    # Isola o efeito dos agentes mantendo constante o ajuste externo que o
+    # DigitStatisticalAnalyst aplicou naquela previsão prequential.
+    digit_delta = row.get("digit_analyst_delta", 0.0)
+    if _finite(digit_delta):
+        combined_agents += float(digit_delta)
+    return _clamp(combined_agents, 0.0, 1.0)
 
 
 def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30) -> dict[str, Any]:
@@ -376,6 +403,7 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
             continue
         valid.append(row)
     full_losses: list[float] = []
+    reconstruction_errors: list[float] = []
     agent_deltas: dict[str, list[float]] = {}
     group_deltas: dict[str, list[float]] = {}
     for row in valid:
@@ -385,6 +413,9 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
             continue
         full_loss = (full_probability - target) ** 2
         full_losses.append(full_loss)
+        actual_full_probability = row.get("p_even")
+        if _finite(actual_full_probability) and 0.0 <= float(actual_full_probability) <= 1.0:
+            reconstruction_errors.append(abs(full_probability - float(actual_full_probability)))
         agents = [item for group in _agent_groups(row).values() for item in group]
         for item in agents:
             probability = _ablated_probability(row, omit_agent=item["agent_id"])
@@ -417,6 +448,13 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
         "samples": sample_count,
         "minimum_samples_for_evidence": int(minimum_samples),
         "full_reference_brier": _mean(full_losses),
+        "reconstruction_samples": len(reconstruction_errors),
+        "reconstruction_mae": _mean(reconstruction_errors),
+        "reconstruction_max_abs_error": max(reconstruction_errors) if reconstruction_errors else None,
+        "reconstruction_status": (
+            "MATCHED" if reconstruction_errors and max(reconstruction_errors) <= 1e-6
+            else "CHECK_REQUIRED" if reconstruction_errors else "NOT_AVAILABLE"
+        ),
         "agents": summarize(agent_deltas),
         "groups": summarize(group_deltas),
         "method": "leave-one-agent/group-out; equal-weight members inside the existing 60/20/20 groups; Newey-West HAC intervals",
