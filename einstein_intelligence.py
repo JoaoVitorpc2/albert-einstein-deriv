@@ -213,7 +213,25 @@ def expected_value_reference(
             "lower_probability": None, "point_probability": None,
         }
     successes = sum(row["success"] for row in selected)
-    interval = wilson_interval(successes, n, z=1.96)
+    wilson = wilson_interval(successes, n, z=1.96)
+    success_values = [float(row["success"]) for row in selected]
+    hac = mean_confidence_interval(success_values, z=1.96, max_lag=10)
+    point = float(wilson["estimate"])
+    # Combina a proteção finita da Wilson com a incerteza HAC por dependência
+    # temporal. Usa o maior erro-padrão entre HAC e IID e o menor limite inferior.
+    iid_se = math.sqrt(max(0.0, point * (1.0 - point) / n))
+    conservative_se = max(iid_se, float(hac["standard_error"] or 0.0))
+    hac_lower = _clamp(point - 1.96 * conservative_se, 0.0, 1.0)
+    lower_probability = min(float(wilson["lower"]), hac_lower)
+    upper_probability = max(float(wilson["upper"]), _clamp(point + 1.96 * conservative_se, 0.0, 1.0))
+    interval = {
+        "lower": lower_probability, "upper": upper_probability,
+        "estimate": point, "samples": n, "successes": successes,
+        "method": "conservative envelope: Wilson score + Newey-West HAC",
+        "wilson_lower": wilson["lower"], "hac_lower": hac_lower,
+        "hac_standard_error": hac["standard_error"], "iid_standard_error": iid_se,
+        "hac_max_lag": hac.get("max_lag", 0),
+    }
     return {
         "ready": True,
         "reason": "Estimativa conservadora calculada com previsões resolvidas e comparáveis.",
@@ -222,11 +240,14 @@ def expected_value_reference(
         "neighbors": n,
         "target_probability": float(predicted_probability),
         "mean_neighbor_probability": statistics.fmean(row["probability"] for row in selected),
-        "point_probability": interval["estimate"],
-        "lower_probability": interval["lower"],
-        "upper_probability": interval["upper"],
+        "point_probability": point,
+        "lower_probability": lower_probability,
+        "upper_probability": upper_probability,
+        "wilson_lower_probability": wilson["lower"],
+        "hac_lower_probability": hac_lower,
+        "hac_standard_error": hac["standard_error"],
         "confidence_interval": interval,
-        "method": "nearest-neighbor empirical hit rate + 95% Wilson lower bound",
+        "method": "nearest-neighbor empirical hit rate + conservative Wilson/HAC lower bound",
     }
 
 
@@ -444,9 +465,13 @@ def uncertainty_report(agent_predictions: list[dict[str, Any]], *, decision: str
     agreement = max(votes_even, votes_odd) / active_votes if active_votes else 0.0
     margin = abs(float(p_even) - 0.5) if _finite(p_even) else 0.0
     entropy = statistics.fmean(
-        -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
-        for p in probabilities if 0.0 < p < 1.0
-    ) if any(0.0 < p < 1.0 for p in probabilities) else 0.0
+        -(
+            _clamp(p, EPSILON, 1.0 - EPSILON) * math.log2(_clamp(p, EPSILON, 1.0 - EPSILON))
+            + (1.0 - _clamp(p, EPSILON, 1.0 - EPSILON))
+            * math.log2(1.0 - _clamp(p, EPSILON, 1.0 - EPSILON))
+        )
+        for p in probabilities
+    )
     if standard_deviation >= 0.18 or (active_votes and agreement < 0.60) or margin < 0.05:
         status = "HIGH_UNCERTAINTY"
     elif standard_deviation >= 0.10 or (active_votes and agreement < 0.75) or margin < 0.12:
