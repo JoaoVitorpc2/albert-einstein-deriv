@@ -68,7 +68,7 @@ MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 5
-TRADE_POLICY_VERSION = 7
+TRADE_POLICY_VERSION = 8
 ROLLING_SIZE = 250
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
@@ -1780,6 +1780,7 @@ class NeuralSession:
                 "window": int(item["window"]),
                 "p_even": float(item["p_even"]),
                 "vote": str(item.get("vote", "NEUTRAL")),
+                "ensemble_weight": float(item.get("ensemble_weight", 0.0)),
             })
         for group_name in ("direction", "counter"):
             for item in shadow.get(group_name, {}).get("agents", []):
@@ -2042,6 +2043,12 @@ class NeuralSession:
                 "brier": float(brier),
                 "p_even": p_even,
                 "modules": list(self.ensemble_pending.get("modules", [])),
+                "agent_predictions": list(self.ensemble_pending.get("agent_predictions", [])),
+                "council_p_even": self.ensemble_pending.get("council_p_even", 0.5),
+                "council_weight": self.ensemble_pending.get("council_weight", 0.0),
+                "baseline_p_even": self.ensemble_pending.get("baseline_p_even", p_even),
+                "challenger_p_even": self.ensemble_pending.get("challenger_p_even", p_even),
+                "active_model": self.ensemble_pending.get("active_model", "baseline"),
                 "actual_parity": "EVEN" if target == 1 else "ODD",
                 "actual_digit": int(digit),
                 "decision": predicted_side,
@@ -2138,6 +2145,10 @@ class NeuralSession:
                     "council_p_even": float(ensemble.get("council_p_even", 0.5)),
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "decision_probability": ensemble.get("decision_probability"),
+                    "agent_predictions": audit_snapshot["agent_predictions"],
+                    "baseline_p_even": audit_snapshot["baseline_p_even"],
+                    "challenger_p_even": audit_snapshot["challenger_p_even"],
+                    "active_model": teacher_detail.get("active_model", "baseline"),
                     "prediction": str(ensemble["decision"]),
                     "decision": str(ensemble["decision"]),
                     "votes_even": int(ensemble["votes_even"]),
@@ -2169,6 +2180,7 @@ class NeuralSession:
                     "context_key": audit_snapshot["context_key"],
                     "baseline_p_even": audit_snapshot["baseline_p_even"],
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
+                    "active_model": teacher_detail.get("active_model", "baseline"),
                     "agent_weights": audit_snapshot["agent_weights"],
                     "rl_context": list(ensemble.get("rl_context", [])),
                     "rl_trainable": bool(ensemble.get("rl_trainable", False)),
@@ -2521,6 +2533,14 @@ class NeuralSession:
                 restored["p_even"] = float(row["p_even"])
             if isinstance(row.get("modules"), list):
                 restored["modules"] = row["modules"]
+            if isinstance(row.get("agent_predictions"), list):
+                restored["agent_predictions"] = row["agent_predictions"]
+            for key in (
+                "council_p_even", "council_weight", "baseline_p_even",
+                "challenger_p_even", "active_model",
+            ):
+                if key in row:
+                    restored[key] = row[key]
             if row.get("actual_parity") in ("EVEN", "ODD"):
                 restored["actual_parity"] = row["actual_parity"]
             if row.get("decision") in ("EVEN", "ODD", "WAIT"):
