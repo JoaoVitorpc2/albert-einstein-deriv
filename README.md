@@ -34,6 +34,23 @@ O Professor mantém duas probabilidades: modelo-base e desafiante. O desafiante 
 
 O detector de regime compara blocos recentes de Brier com o bloco anterior e sinaliza aquecimento, estabilidade, observação ou possível degradação. O diagnóstico é um alerta estatístico, não prova de que o mercado mudou nem sinal de negociação.
 
+### Supervisor Einstein — seis evoluções sob evidência
+
+O módulo `einstein_intelligence.py` adiciona uma camada de análise que não cria um 19º agente e não substitui as seis redes principais nem o quorum 4/6. Os diagnósticos são recalculados na inicialização a partir do replay cronológico e, durante a sessão, após cada resultado resolvido.
+
+1. **Analisador de contribuição (ablação):** retira matematicamente um agente por vez e depois um grupo por vez, reconstruindo a mistura 60/20/20 e o peso do Conselho. Compara a mudança no Brier em previsões OOS pareadas. Os intervalos usam Newey–West HAC para considerar autocorrelação. O relatório é diagnóstico: não apaga, repondera nem promove agentes automaticamente.
+2. **Calibração probabilística e incerteza:** mostra Brier, log loss, ECE/MCE, confiabilidade por faixa de probabilidade e intervalo de Wilson. O agente de incerteza mede dispersão, entropia e divergência entre os 18 sinais; ele não inverte nem veta a direção.
+3. **Inteligência de regime:** compara blocos cronológicos de Brier com erro-padrão HAC e sinaliza estabilidade, observação ou possível drift. É um alerta, não uma previsão de regime nem um bloqueio de operação.
+4. **EV Gate conservador:** usa previsões resolvidas próximas à probabilidade da decisão atual, estima a taxa empírica de acerto e calcula o limite inferior do intervalo Wilson de 95%. Ao chegar a proposta real da Deriv, calcula `EV = p_inferior × payout_bruto − preço_de_entrada`. A compra só é permitida se o EV conservador superar 2% do preço; sem pelo menos 30 previsões comparáveis, probabilidade válida ou cotação válida, falha em modo fechado e bloqueia a compra. A validação final é repetida imediatamente antes de comprar, no painel e no Worker.
+5. **Professor Einstein com HAC:** a promoção/rollback do desafiante deixa de assumir erros independentes e passa a usar Newey–West HAC com até 10 defasagens, mantendo os limites de melhoria que já existiam. O estado antigo continua sendo restaurável; a nova métrica é identificada no relatório como HAC.
+6. **Inteligência econômica e integridade:** resume lucro, stake, retorno sobre stake, EV previsto e diferença entre resultado real e esperado; recalcula a identidade do EV e detecta IDs duplicados/inconsistências. O backend informa explicitamente que liquidações recebidas do navegador/Worker não são reconsultadas de forma independente à Deriv.
+
+O replay histórico continua sendo walk-forward: o bloco inicial treina o modelo, as métricas da validação são limpas na fronteira e o bloco seguinte é pontuado somente após cada resultado real. O relatório da validação e a janela prequential são guardados para a sessão nova. Quando já existem pesos ativos, o replay de ressincronização é apenas diagnóstico e não substitui as previsões avaliadas do modelo ativo.
+
+A amostra mínima de 30 previsões comparáveis não é um atraso artificial em ticks: o sistema usa primeiro o bloco OOS histórico já disponível. Se o histórico for curto ou não gerar decisões comparáveis suficientes, o EV Gate permanece bloqueado; não inventa confiança nem usa previsões in-sample para fabricar evidência. Não há mínimo de 250 ticks imposto a esses novos relatórios. O número de 250 continua restrito aos critérios próprios do módulo estatístico e a promoção do desafiante, quando aplicável.
+
+**Critério de melhoria:** nenhuma dessas mudanças deve ser divulgada como aumento de inteligência, acurácia ou rentabilidade só por estar implementada. É necessário comparar a arquitetura-base e a candidata nos mesmos testes cronológicos independentes, sem vazamento temporal, depois observar evidência prospectiva em DEMO. Até cumprir os dois estágios, o Supervisor classifica os módulos como diagnósticos/experimentais; ablação, regime e incerteza não alteram a política de decisão.
+
 ### Auditoria financeira DEMO
 
 Quando um contrato da Deriv é liquidado, o navegador envia ao servidor o identificador do contrato, a direção, a stake, a probabilidade prevista para o lado escolhido, os votos, o preço de entrada, o pagamento ofertado e o lucro/prejuízo recebido no evento de liquidação. O Professor calcula valor esperado aproximado com a probabilidade prevista e o pagamento ofertado, Brier dos contratos executados, resultado por contexto e direção e desempenho por faixa de confiança. O resultado é gravado em trade_outcomes e na memória do Professor, com proteção contra duplicação pelo identificador do contrato. Essa camada armazena o valor reportado pelo navegador, mas não reconsulta a conta nem valida o contrato diretamente com a Deriv no backend; portanto, os indicadores financeiros dependem do evento recebido pelo cliente. Taxa de acerto direcional, Brier e lucro/prejuízo são métricas diferentes: uma previsão correta não é automaticamente uma operação lucrativa. O endpoint não recebe PAT nem senha.
@@ -54,11 +71,11 @@ O monitor ao vivo da Máquina do Tempo passa a exibir métricas desde o primeiro
 
 - A análise de mercado é recebida em cada tick; previsões atrasadas acumuladas em lotes não são executadas retroativamente.
 - A ordem usa `DIGITEVEN` ou `DIGITODD`, duração de 1 tick, depois de consultar a proposta da Deriv.
-- O payout da proposta é comparado com a probabilidade estimada do lado escolhido + margem configurada.
+- A compra só ocorre após o EV Gate usar o payout bruto e o preço reais da proposta, com probabilidade calibrada conservadora (limite inferior Wilson 95%) e margem mínima de 2% sobre o preço de entrada. O cálculo é refeito no ponto de compra; evidência insuficiente ou EV abaixo da margem bloqueia a operação.
 - Uma única posição/proposta por vez, pausa após três perdas seguidas, limite de perda da sessão e martingale limitado a dois aumentos.
 - O envio de proposta tem intervalo local mínimo de 2,8 segundos. Mesmo com esse limite, o contrato aberto, a rede do celular e a resposta da Deriv podem impedir uma ordem por tick.
 - Ping WebSocket a cada 30 segundos, watchdog de ticks, reconexão contínua com espera exponencial, ressincronização da fila neural e preservação da intenção de automação durante falhas transitórias. O automático só é desligado por comando do usuário ou por uma trava de proteção (limite de perda, stake inválida, saldo insuficiente ou falha ao proteger um resultado).
-- No modo de análise pública, o navegador continua recebendo ticks. No modo **Worker DEMO em nuvem**, a conexão autenticada, os ticks, as propostas, compras e liquidações são processados por `server_runner.py` no Render; o painel pode ser fechado e o celular desligado depois que o worker estiver online.
+- No modo de análise pública, o navegador continua recebendo ticks. O código do **Worker DEMO em nuvem** (`server_runner.py`) existe, mas não é provisionado pelo Blueprint Free. O modo navegador exige que a página/PWA permaneça aberta e conectada; desligar o celular encerra o fluxo de ticks do navegador.
 - O projeto filtra contas demo no backend e recusa URLs WebSocket que não sejam o endpoint demo atual.
 
 ### Worker DEMO em nuvem (execução independente do celular)
@@ -70,7 +87,7 @@ O worker é um processo Render separado que mantém o WebSocket autenticado da D
 - O worker começa conectado e **pausado**. O usuário deve ativar manualmente **Operar automaticamente na DEMO** no painel. **Parar bot** envia pausa; **Desconectar** solicita encerramento depois que um contrato aberto for liquidado.
 - O worker mantém no PostgreSQL a sessão financeira (P/L, vitórias/derrotas, nível do martingale, contrato aberto e IDs já liquidados). O painel lê o status e os pesos do servidor periodicamente. A chave de controle retornada ao navegador é independente do PAT.
 - Se a confirmação de uma compra ficar incerta por queda de conexão, o worker entra em revisão manual e bloqueia novas compras. Não repete automaticamente uma ordem potencialmente já aceita.
-- O worker precisa de um plano de computação pago do Render. O bloco correspondente em `render.yaml` apenas descreve o serviço; ele não deve ser aplicado sem revisar o custo e autorizar a criação do recurso. O modo antigo de execução pelo navegador não oferece continuidade com o celular desligado.
+- O Worker é um serviço separado e exige plano de computação pago do Render. A configuração atual deste repositório mantém somente o serviço web no plano Free e não cria nem atualiza um Worker pago. Para executar o Worker no futuro, é necessário ativá-lo deliberadamente em um ambiente com cobrança autorizada; isso não faz parte da publicação Free.
 
 Endpoints adicionais:
 - `POST /api/runner/start`: valida a conta DEMO, protege o PAT e cria uma sessão pausada.
@@ -92,6 +109,8 @@ Albert_Einstein_Deriv/
 ├── main.py
 ├── server_runner.py
 ├── digit_analyst.py
+├── einstein_auditor.py
+├── einstein_intelligence.py
 ├── requirements.txt
 ├── render.yaml
 ├── Procfile
@@ -151,7 +170,7 @@ Se `DATABASE_URL` estiver ausente ou a conexão PostgreSQL falhar, o sistema con
 
 O Render Blueprint declara `DATABASE_URL` como `sync: false`, mas em um serviço que já existe essa variável deve ser adicionada manualmente no painel Environment. O arquivo YAML nunca contém credenciais.
 
-Para execução sem depender do celular, configure o serviço de worker pago conforme a seção **Worker DEMO em nuvem**. Até a criação e a confirmação de um worker online no Render, o painel por si só não mantém uma sessão de negociação ao ser fechado.
+O Blueprint atual declara apenas o serviço web no plano Free. Não há serviço Worker pago nele. Portanto, o painel no Free não mantém ticks ou operações quando o navegador é fechado ou o celular é desligado.
 
 ## Recuperação de resultados financeiros DEMO
 
