@@ -25,6 +25,40 @@ class ProfessorEinsteinTests(unittest.TestCase):
         self.assertEqual(report["active_model"], "baseline")
         self.assertEqual(report["challenger_samples"], 0)
 
+    def test_challenger_confidence_method_is_newey_west_hac(self):
+        professor = ProfessorEinstein()
+        interval = professor._evaluate_challenger()
+        self.assertEqual(interval["confidence_method"], "Newey-West HAC (Bartlett)")
+        self.assertEqual(interval["samples"], 0)
+        snapshot = professor.snapshot()
+        self.assertEqual(snapshot["promotion_confidence_method"], "Newey-West HAC (Bartlett)")
+
+    def test_pair_snapshots_round_trip_calibration_and_ablation_inputs(self):
+        professor = ProfessorEinstein()
+        pending = {
+            "forecast_id": "full-snapshot",
+            "seq": 7,
+            "context_key": "R_10|full",
+            "p_even": 0.73,
+            "prediction": "EVEN",
+            "decision_probability": 0.73,
+            "baseline_p_even": 0.70,
+            "challenger_p_even": 0.73,
+            "agent_predictions": _agents_for(0.7),
+            "council_p_even": 0.65,
+            "council_weight": 0.2,
+            "agent_weights": {"core:10": 0.2},
+        }
+        professor.resolve(pending, target_even=True, actual_digit=8)
+        restored = ProfessorEinstein()
+        restored.load_dict(professor.to_dict())
+        row = list(restored.paired)[-1]
+        self.assertEqual(row["decision"], "EVEN")
+        self.assertAlmostEqual(row["decision_probability"], 0.73)
+        self.assertEqual(row["actual_parity"], "EVEN")
+        self.assertEqual(len(row["agent_predictions"]), 18)
+        self.assertAlmostEqual(row["council_p_even"], 0.65)
+
     def test_scores_all_agents_only_after_outcome(self):
         professor = ProfessorEinstein()
         pending = {
