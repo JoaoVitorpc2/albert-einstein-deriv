@@ -10,6 +10,10 @@ O motor possui 18 MLPs online independentes (19 entradas, 8 neurônios ocultos e
 
 Os seis agentes principais preservam o quorum direcional original: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência; eles não criam uma segunda regra de entrada.
 
+### Fila financeira durável no navegador
+
+Os resultados DEMO são gravados primeiro em IndexedDB, com fallback compatível para a antiga fila do `localStorage`. A fila antiga é migrada para IndexedDB antes de remover sua cópia local. O estado do martingale também recebe cópia no IndexedDB, com restauração pela versão mais recente. O motor só atualiza o P/L e o nível do martingale depois que o resultado foi protegido localmente; se os dois armazenamentos falharem, o contrato permanece pendente e novas entradas são bloqueadas. Resultados já guardados continuam sendo reenviados com retentativas exponenciais; enquanto houver fila pendente, novas operações não são iniciadas. A confirmação do Professor Einstein no servidor é separada da gravação local.
+
 ### Analista Estatístico Einstein — leitura de dígitos
 
 O analista estatístico acompanha, separadamente da janela escolhida no gráfico, as seis janelas de 25, 50, 75, 100, 250 e 1.000 dígitos. Em cada uma calcula contagens de 0 a 9, percentuais, entropia de Shannon (normalizada), concentração/desvio em relação à distribuição uniforme e sequências de paridade. Compara as janelas usando distância de variação total; como as janelas móveis se sobrepõem, essas diferenças são **descritivas**, não testes de significância nem evidência isolada de tendência.

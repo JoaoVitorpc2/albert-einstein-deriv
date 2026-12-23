@@ -129,5 +129,97 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("H = entropia normalizada", self.html)
 
 
+    def test_financial_outbox_prefers_indexeddb_and_keeps_localstorage_migration(self):
+        outbox = self.block("const TRADE_OUTBOX_KEY=", "function roundStake(value){")
+        self.assertIn("window.indexedDB.open(TRADE_OUTBOX_DB_NAME", outbox)
+        self.assertIn("createObjectStore(TRADE_OUTBOX_DB_STORE,{keyPath:'id'})", outbox)
+        save = self.block("async function saveTradeResultOutbox(){", "function renderTradeOutboxStatus(){")
+        self.assertLess(save.index("await writeTradeOutboxRecord(record)"), save.index("localStorage.setItem"))
+        loader = self.block("function loadTradeResultOutbox(){", "function scheduleTradeOutboxRetry(delayOverride){")
+        self.assertIn("await readTradeOutboxRecord()", loader)
+        self.assertIn("localStorage.removeItem(tradeOutboxStorageKey())", loader)
+        self.assertIn("state.tradeOutboxReady=true", loader)
+        self.assertIn("state.tradeOutboxStorage='unavailable'", loader)
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", outbox)
+        self.assertIn("state.tradeOutboxStorage='unavailable'", loader)
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", outbox)
+
+    def test_failed_local_storage_does_not_mark_a_settlement_as_saved(self):
+        settlement = self.block("async function handleContract(c){", "function pauseBot(reason){")
+        self.assertIn("state.pendingSettlement={contractId,meta:settledMeta,profit};", settlement)
+        self.assertIn("const protectedLocally=await recordDemoTradeOutcome", settlement)
+        failure = settlement.index("if(!protectedLocally){")
+        early_return = settlement.index("return;", failure)
+        finalization = settlement.index("await finalizeDemoContractSettlement(contractId,profit)")
+        self.assertLess(failure, early_return)
+        self.assertLess(early_return, finalization)
+        self.assertIn("P/L e martingale não foram alterados", settlement)
+        self.assertNotIn("state.settledContractIds.add(contractId)", settlement)
+
+    def test_pending_financial_records_block_new_demo_entries(self):
+        request = self.block("function maybeRequestTrade(pred){", "function handleProposal(data){")
+        self.assertIn("!state.tradeOutboxReady", request)
+        self.assertIn("state.tradeOutbox.length", request)
+        self.assertIn("state.pendingSettlement", request)
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", request)
+        self.assertIn("state.martingalePersistenceBlocked", request)
+        self.assertIn("state.martingalePersistenceBlocked", request)
+
+    def test_network_failure_keeps_financial_outbox_item_retryable(self):
+        flush = self.block("async function flushTradeResultOutbox(){", "async function retryBlockedTradeResults(){")
+        self.assertIn("const httpStatus=Number(error&&error.status)||0;", flush)
+        self.assertIn("const retryable=!httpStatus||httpStatus>=500", flush)
+        self.assertIn("TRADE_OUTBOX_BASE_DELAY_MS*Math.pow(2", flush)
+        self.assertIn("await saveTradeResultOutbox()", flush)
+
+    def test_martingale_state_is_backed_up_and_restored_from_indexeddb(self):
+        persist = self.block("async function persistMartingaleState(){", "function isApiTrue(value){")
+        self.assertIn("await writeTradeOutboxRecord({id:'martingale:'", persist)
+        self.assertIn("await readFinancialIndexedRecord('martingale:'", persist)
+        self.assertIn("indexedSaved.savedAt", persist)
+        self.assertIn("await loadMartingaleState(accountId,state.symbol)", self.html)
+        self.assertIn("async function switchSymbol()", self.html)
+        self.assertIn("state.martingalePersistenceBlocked=true", persist)
+        self.assertIn("state.martingalePersistenceBlocked=false", persist)
+        self.assertIn("state.martingalePersistenceBlocked=true", persist)
+        self.assertIn("state.martingalePersistenceBlocked=false", persist)
+        self.assertIn("await persistMartingaleState()", persist)
+
+    def test_retry_button_can_save_a_settlement_that_was_not_yet_protected(self):
+        retry = self.block("async function retryBlockedTradeResults(){", "loadTradeResultOutbox();")
+        self.assertIn("if(state.pendingSettlement)", retry)
+        self.assertIn("await recordDemoTradeOutcome", retry)
+        self.assertIn("await finalizeDemoContractSettlement", retry)
+        self.assertIn("Tentar salvar o resultado pendente", self.html)
+
+    def test_indexeddb_failure_stops_retry_loop_until_user_retries(self):
+        schedule = self.block("function scheduleTradeOutboxRetry(delayOverride){", "async function enqueueDemoTradeResult(payload){")
+        flush = self.block("async function flushTradeResultOutbox(){", "async function retryBlockedTradeResults(){")
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", schedule)
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", flush)
+        self.assertIn("pauseBot('A fila financeira não pôde ser atualizada", flush)
+
+    def test_martingale_restoration_prefers_newest_local_or_indexeddb_snapshot(self):
+        restore = self.block("async function loadMartingaleState(accountId,symbol){", "function isApiTrue(value){")
+        self.assertIn("readFinancialIndexedRecord('martingale:'", restore)
+        self.assertIn("indexedSaved.savedAt", restore)
+        self.assertIn("localSaved.savedAt", restore)
+        self.assertIn("await persistMartingaleState()", restore)
+
+    def test_indexeddb_failure_stops_retry_loop_until_user_retries(self):
+        schedule = self.block("function scheduleTradeOutboxRetry(delayOverride){", "async function enqueueDemoTradeResult(payload){")
+        flush = self.block("async function flushTradeResultOutbox(){", "async function retryBlockedTradeResults(){")
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", schedule)
+        self.assertIn("state.tradeOutboxStorage==='unavailable'", flush)
+        self.assertIn("pauseBot('A fila financeira não pôde ser atualizada", flush)
+
+    def test_retry_ui_can_recover_empty_storage_and_martingale_failures(self):
+        renderer = self.block("function renderTradeOutboxStatus(){", "function loadTradeResultOutbox(){")
+        retry = self.block("async function retryBlockedTradeResults(){", "loadTradeResultOutbox();")
+        self.assertIn("Tentar reativar armazenamento", renderer)
+        self.assertIn("Tentar salvar o martingale", renderer)
+        self.assertIn("if(state.martingalePersistenceBlocked)", retry)
+        self.assertIn("await persistMartingaleState()", retry)
+
 if __name__ == "__main__":
     unittest.main()
