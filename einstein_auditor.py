@@ -10,6 +10,8 @@ import math
 import statistics
 import time
 from collections import deque
+
+from einstein_intelligence import mean_confidence_interval
 from typing import Any
 
 WINDOWS = (10, 25, 50, 75, 100, 1000)
@@ -215,6 +217,30 @@ class ProfessorEinstein:
             "baseline_hit": baseline_hit,
             "challenger_hit": challenger_hit,
             "active_model": self.active_model,
+            "p_even": float(pending.get("p_even", baseline)),
+            "decision": str(pending.get("decision", "WAIT")),
+            "decision_probability": pending.get("decision_probability"),
+            "actual_parity": "EVEN" if target_even else "ODD",
+            "agent_predictions": [
+                {
+                    "agent_id": str(item.get("agent_id", "")),
+                    "group": str(item.get("group", "")),
+                    "window": int(item.get("window", 0) or 0),
+                    "p_even": float(item.get("p_even")),
+                    "vote": str(item.get("vote", "NEUTRAL")),
+                    **({"ensemble_weight": float(item["ensemble_weight"])}
+                       if _finite(item.get("ensemble_weight")) else {}),
+                }
+                for item in agent_predictions
+                if isinstance(item, dict) and _finite(item.get("p_even"))
+                and 0.0 <= float(item["p_even"]) <= 1.0
+            ],
+            "council_p_even": float(pending.get("council_p_even", 0.5)),
+            "council_weight": float(pending.get("council_weight", 0.0)),
+            "baseline_p_even": baseline,
+            "challenger_p_even": challenger,
+            "agent_weights": dict(pending.get("agent_weights", {}))
+                if isinstance(pending.get("agent_weights"), dict) else {},
             "timestamp": time.time(),
         }
         self.paired.append(pair)
@@ -301,10 +327,11 @@ class ProfessorEinstein:
             if _finite(row.get("baseline_brier")) and _finite(row.get("challenger_brier"))
         ]
         n = len(improvements)
-        mean = statistics.fmean(improvements) if improvements else None
-        se = (statistics.stdev(improvements) / math.sqrt(n)) if n > 1 else None
-        lower = mean - 1.96 * se if mean is not None and se is not None else None
-        upper = mean + 1.96 * se if mean is not None and se is not None else None
+        interval = mean_confidence_interval(improvements, z=1.96, max_lag=10)
+        mean = interval["mean"]
+        se = interval["standard_error"]
+        lower = interval["lower"]
+        upper = interval["upper"]
         action = "HOLD"
         reason = "Amostra insuficiente para promover o desafiante."
         if n >= PROMOTION_MIN_SAMPLES and mean is not None and lower is not None and upper is not None:
@@ -327,6 +354,9 @@ class ProfessorEinstein:
         return {
             "samples": n, "minimum_samples": PROMOTION_MIN_SAMPLES,
             "mean_brier_improvement": mean, "lower_95": lower, "upper_95": upper,
+            "standard_error": se,
+            "confidence_method": interval["method"],
+            "hac_max_lag": interval.get("max_lag", 0),
             "action": action, "reason": reason, "active_model": self.active_model,
         }
 
@@ -499,6 +529,8 @@ class ProfessorEinstein:
             "mean_brier_improvement": mean_improvement,
             "improvement_lower_95": promotion["lower_95"],
             "improvement_upper_95": promotion["upper_95"],
+            "promotion_standard_error": promotion.get("standard_error"),
+            "promotion_confidence_method": promotion.get("confidence_method", "Newey-West HAC (Bartlett)"),
             "promotion_reason": promotion["reason"],
             "regime_status": self.regime_status,
             "regime_brier_delta": self.regime_delta,
@@ -605,14 +637,22 @@ class ProfessorEinstein:
                     self.context_stats[str(key)[:300] ] = {"n": n, "correct": correct, "brier_sum": brier_sum}
         for row in data.get("paired", [])[-MAX_PAIRED:] if isinstance(data.get("paired", []), list) else []:
             if isinstance(row, dict) and all(_finite(row.get(k)) and 0 <= float(row[k]) <= 1 for k in ("baseline_brier", "challenger_brier")):
-                self.paired.append({
+                restored_pair = {
                     "baseline_brier": float(row["baseline_brier"]),
                     "challenger_brier": float(row["challenger_brier"]),
                     "baseline_hit": int(row.get("baseline_hit", 0)),
                     "challenger_hit": int(row.get("challenger_hit", 0)),
                     "active_model": row.get("active_model", "baseline"),
                     "timestamp": float(row.get("timestamp", time.time())),
-                })
+                }
+                for key in (
+                    "p_even", "decision", "decision_probability", "actual_parity",
+                    "agent_predictions", "council_p_even", "council_weight",
+                    "baseline_p_even", "challenger_p_even", "agent_weights",
+                ):
+                    if key in row:
+                        restored_pair[key] = row[key]
+                self.paired.append(restored_pair)
         for row in data.get("memory", [])[-MAX_MEMORY:] if isinstance(data.get("memory", []), list) else []:
             if isinstance(row, dict):
                 self.memory.appendleft(dict(row))

@@ -316,6 +316,17 @@
         <div class="topline"><h2>Máquina do Tempo</h2><span class="tag" id="timeMachineStatus">AGUARDANDO HISTÓRICO</span></div>
         <div class="metrics" id="timeMachinePanel"><div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Previsões fora da amostra</small></div><div class="metric"><b>—</b><small>Acerto direcional</small></div><div class="metric"><b>—</b><small>Acerto das decisões 4/6</small></div></div>
         <div class="notice warning" id="timeMachineReason">Carregue o histórico de ticks para executar o replay temporal.</div>
+        <div class="topline" style="margin-top:16px"><h2>Supervisor Einstein · evidência e economia</h2><span class="tag" id="intelligenceStatus">AGUARDANDO DADOS</span></div>
+        <div class="metrics" id="einsteinIntelligencePanel">
+          <div class="metric"><b>—</b><small>Calibração prequential</small></div>
+          <div class="metric"><b>—</b><small>EV conservador</small></div>
+          <div class="metric"><b>—</b><small>Contribuição dos 18 agentes</small></div>
+          <div class="metric"><b>—</b><small>Monitor de regime</small></div>
+          <div class="metric"><b>—</b><small>Incerteza do ensemble</small></div>
+          <div class="metric"><b>—</b><small>Auditoria econômica</small></div>
+        </div>
+        <div class="notice warning" id="einsteinIntelligenceReason">Aguardando replay histórico e previsões resolvidas para estimar calibração e EV.</div>
+        <p class="hint">Esta camada é diagnóstica. Não muda a direção dos agentes, não remove pesos e não substitui o quorum 4/6. O EV só é calculado com a proposta real; ausência de evidência ou margem suficiente bloqueia a compra. Nenhuma mudança é considerada melhoria sem teste cronológico independente e, depois, validação prospectiva em DEMO.</p>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
         <div class="topline" style="margin-top:16px"><h2>Professor Einstein · auditoria e meta-aprendizado</h2><span class="tag" id="professorStatus">AQUECIMENTO</span></div>
@@ -1264,6 +1275,7 @@
     renderTimeMachine(result?.time_machine);
     renderEinsteinCouncil(result?.council,result?.ensemble);
     renderProfessorEinstein(result?.professor||state.neuralResult?.professor);
+    renderEinsteinIntelligence(result?.intelligence||state.neuralResult?.intelligence);
     if(!container)return;
     if(!result||!Array.isArray(result.modules)){
       container.innerHTML=[10,25,50,75,100,1000].map(w=>`<div class="metric"><b>${w} ticks</b><small>Aguardando dados</small></div>`).join('');
@@ -1332,6 +1344,48 @@
       ' Histórico recebido: '+Number(report.historical_ticks||0)+' ticks · replay: '+Number(report.elapsed_ms||0).toFixed(0)+' ms.'+scopeNote;
     reason.className='notice '+(report.passed===true?'':'warning');
   }
+  function renderEinsteinIntelligence(report){
+    const panel=$('einsteinIntelligencePanel'),reason=$('einsteinIntelligenceReason'),status=$('intelligenceStatus');
+    if(!panel||!reason||!status)return;
+    if(!report||typeof report!=='object'){
+      status.textContent='AGUARDANDO DADOS';
+      reason.textContent='Aguardando replay histórico e previsões resolvidas para estimar calibração e EV.';
+      reason.className='notice warning';return;
+    }
+    const reference=report.ev_reference||{};
+    const historical=report.historical_replay||{};
+    const currentCalibration=report.calibration||{},replayCalibration=historical.calibration||{};
+    const calibration=Number(currentCalibration.samples||0)>0?currentCalibration:replayCalibration;
+    const currentContribution=report.contribution||{},replayContribution=historical.contribution||{};
+    const useReplayContribution=Number(currentContribution.reconstruction_samples||0)===0&&Number(replayContribution.reconstruction_samples||0)>0;
+    const contribution=useReplayContribution?replayContribution:currentContribution;
+    const currentRegime=report.regime||{},replayRegime=historical.regime||{};
+    const useReplayRegime=(currentRegime.status||'WARMUP')==='WARMUP'&&Number(replayRegime.samples||0)>0;
+    const regime=useReplayRegime?replayRegime:currentRegime;
+    const uncertainty=report.uncertainty||{},economics=report.economics||{};
+    const integrity=report.data_integrity||{},supervisor=report.supervisor||{};
+    const pct=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const num=(value,digits=4)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const evReady=reference.ready===true;
+    const best=(contribution.agents||[]).filter(x=>x.status==='INCREMENTAL_VALUE').length;
+    const harmful=(contribution.agents||[]).filter(x=>x.status==='NEGATIVE_CONTRIBUTION').length;
+    const selectedSide=reference.target_decision==='EVEN'?'PAR':reference.target_decision==='ODD'?'ÍMPAR':'direção atual';
+    const evText=evReady
+      ?'Evidência calibrada para '+selectedSide+' · '+Number(reference.samples||0)+' previsões comparáveis · limite inferior Wilson/HAC: '+pct(reference.lower_probability)+'. A compra ainda depende da proposta e de EV acima de 2% do preço.'
+      :'EV Gate bloqueado: '+String(reference.reason||'Amostra cronológica insuficiente.')+'. Replay histórico nunca libera compras do modelo ativo.';
+    status.textContent=supervisor.status==='EVIDENCE_READY_FOR_QUOTE_CHECK'?'EVIDÊNCIA PARA AVALIAR PROPOSTA':'SOMENTE DIAGNÓSTICO';
+    panel.innerHTML=
+      '<div class="metric"><b>'+Number(calibration.samples||0)+'</b><small>Previsões calibradas · acerto '+pct(calibration.accuracy)+' · Brier '+num(calibration.brier,5)+'</small><small>ECE '+num(calibration.ece,4)+' · log loss '+num(calibration.log_loss,4)+'</small><small>Fonte: '+(Number(currentCalibration.samples||0)>0?'MODELO ATIVO':'REPLAY OOS · DIAGNÓSTICO')+'</small></div>'+
+      '<div class="metric"><b>'+(evReady?pct(reference.lower_probability):'BLOQUEADO')+'</b><small>Limite inferior da probabilidade · '+Number(reference.samples||0)+' comparáveis</small><small>EV usa payout e ask reais da proposta</small></div>'+
+      '<div class="metric"><b>'+Number(contribution.samples||0)+'</b><small>Previsões com ablação · '+best+' agentes com valor incremental · '+harmful+' com contribuição negativa</small><small>Reconstrução: '+escapeHtml(String(contribution.reconstruction_status||'NÃO DISPONÍVEL'))+' · erro máx. '+num(contribution.reconstruction_max_abs_error,7)+'</small><small>Fonte: '+(useReplayContribution?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
+      '<div class="metric"><b>'+escapeHtml(String(regime.status||'WARMUP'))+'</b><small>Drift Brier: '+num(regime.delta,4)+'</small><small>IC HAC 95%: '+num(regime.hac_lower_95,4)+' a '+num(regime.hac_upper_95,4)+'</small><small>Fonte: '+(useReplayRegime?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
+      '<div class="metric"><b>'+escapeHtml(String(uncertainty.status||'INSUFFICIENT_DATA'))+'</b><small>Dispersão: '+num(uncertainty.probability_stddev,4)+'</small><small>Concordância: '+pct(uncertainty.vote_agreement)+' · agentes: '+Number(uncertainty.agents||0)+'</small></div>'+
+      '<div class="metric"><b>'+Number(economics.trades||0)+' contratos</b><small>P/L: '+num(economics.net_profit,2)+' · ROI: '+pct(economics.return_on_stake)+'</small><small>Conferência EV: '+Number(integrity.ev_recalculations||0)+' · Deriv conciliada: NÃO</small></div>';
+    reason.textContent=evText+' Integridade: '+String(integrity.status||'AGUARDANDO')+
+      '. Os resultados financeiros são informados pelo cliente/Worker e não são reconsultados diretamente à Deriv. Diagnóstico não é comprovação de melhoria.';
+    reason.className='notice '+(evReady?'':'warning');
+  }
+
   function renderEinsteinCouncil(council, ensemble){
     const panel=$('einsteinCouncilPanel');if(!panel)return;
     const c=council||{};const pct=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';
@@ -1539,7 +1593,8 @@
     state.persistenceStatus=snapshot.persistence||null;
     state.neuralResult={
       ...(snapshot.last_prediction||snapshot),
-      professor:snapshot.professor||snapshot.last_prediction?.professor
+      professor:snapshot.professor||snapshot.last_prediction?.professor,
+      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence
     };
     const last=snapshot.last_prediction;
     if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
@@ -1553,11 +1608,12 @@
         votesNeutral:Number(last.ensemble.votes_neutral||0),
         samples:Number(last.forecast_count||0),
         pDecision:last.ensemble.decision_probability===null||last.ensemble.decision_probability===undefined?null:Number(last.ensemble.decision_probability),
+        evReference:snapshot.intelligence?.ev_reference||null,
         eligible:Boolean(last.eligible_for_demo_trade)
       };
     }else state.lastPrediction=null;
     renderNeuralStats(state.neuralResult);
-    renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor});
+    renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor, intelligence:snapshot.intelligence||last?.intelligence});
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
     if(state.lastPrediction)updatePredictionUI(state.lastPrediction);
     else{
@@ -1812,6 +1868,7 @@
           forecastId:latestCreatedForecast?.forecast_id||null,
           contextKey:result.ensemble.professor?.context_key||null,
           pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
+          evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
         updateSavedForecastsFromTick(result);
@@ -2265,7 +2322,7 @@
     if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
@@ -2285,6 +2342,19 @@
     if(ageTicks>5){addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    const evReference=pending.evReference;
+    const evLower=Number(evReference?.lower_probability);
+    if(evReference?.ready!==true||!Number.isFinite(evLower)||evLower<0||evLower>1){
+      addLog('EV Gate bloqueou a compra: não existe calibração cronológica independente suficiente para esta previsão.','warn');return;
+    }
+    const evConservative=evLower*payout-ask;
+    const evRequiredMargin=ask*0.02;
+    if(!Number.isFinite(evConservative)||evConservative<=evRequiredMargin){
+      addLog(`EV Gate bloqueou a compra: EV conservador ${evConservative.toFixed(4)}; margem mínima ${evRequiredMargin.toFixed(4)}. Nenhum contrato foi comprado.`,'warn');return;
+    }
+    pending.evLowerProbability=evLower;
+    pending.evConservative=evConservative;
+    pending.evRequiredMargin=evRequiredMargin;
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
     }

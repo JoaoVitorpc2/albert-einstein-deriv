@@ -49,6 +49,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
 from digit_analyst import DigitStatisticalAnalyst
+from einstein_intelligence import build_intelligence_report, expected_value_gate
 
 
 # =============================================================================
@@ -67,7 +68,7 @@ MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 5
-TRADE_POLICY_VERSION = 7
+TRADE_POLICY_VERSION = 8
 ROLLING_SIZE = 250
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
@@ -1172,17 +1173,19 @@ class NeuralSession:
     def __init__(
         self, client_id: str, symbol: str, *, enable_shadow: bool = True,
         enable_live_time_machine_monitor: bool = True,
+        enable_intelligence_monitor: bool = True,
     ) -> None:
         self.client_id = client_id
         self.symbol = symbol
         self.enable_live_time_machine_monitor = bool(enable_live_time_machine_monitor)
+        self.enable_intelligence_monitor = bool(enable_intelligence_monitor)
         self.history: deque[int] = deque(maxlen=1000)
         self.models = {
             window: OnlineMLP(window, f"{client_id}:{symbol}:{window}:v3-specialized")
             for window in WINDOWS
         }
-        # A Máquina do Tempo desativa a camada sombra para não triplicar o custo
-        # do replay histórico; a sessão ao vivo mantém os 12 agentes diagnósticos.
+        # O replay completo mantém os 18 agentes para medir contribuição OOS;
+        # a sessão ao vivo usa a mesma arquitetura e os pesos correspondentes.
         self.shadow_models = ({
             group: {
                 window: OnlineMLP(
@@ -1253,9 +1256,10 @@ class NeuralSession:
         self.resync_count += 1
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
-        # Nenhum resultado do replay/treino pode ser reutilizado como amostra
-        # de validacao ao vivo. O monitor so recomeca com previsoes apos este seed.
-        self.ensemble_rolling.clear()
+        # A calibracao inicial usa apenas o bloco OOS do replay walk-forward;
+        # previsoes do bloco de treino nunca entram como evidencia de validacao.
+        # Em uma sessao retomada, preservamos apenas o historico prequential
+        # que ja pertencia ao modelo ativo e nao o substituimos por um replay.
         self.updated_at = time.time()
         return {
             "resumed": had_previous_state,
@@ -1280,7 +1284,8 @@ class NeuralSession:
         ) if can_validate else total
         shadow = NeuralSession(
             f"{self.client_id}-time-machine", self.symbol,
-            enable_shadow=False, enable_live_time_machine_monitor=False,
+            enable_shadow=True, enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
         )
         oos_rows: list[dict[str, Any]] = []
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0} for w in WINDOWS}
@@ -1299,7 +1304,13 @@ class NeuralSession:
                 shadow._correlation_last_refresh_n = -1
                 for model in shadow.models.values():
                     model.rolling.clear()
+                for group_models in shadow.shadow_models.values():
+                    for model in group_models.values():
+                        model.rolling.clear()
                 shadow.council.rolling.clear()
+                # A janela OOS começa sem métricas de avaliação herdadas do treino.
+                # Os pesos neurais e o bandido continuam treinados apenas no passado.
+                shadow.auditor = ProfessorEinstein()
             result = shadow.process_tick(index + 1, int(digit))
             resolved = result.get("resolved_forecast")
             if index >= split and isinstance(resolved, dict):
@@ -1310,10 +1321,29 @@ class NeuralSession:
                 modules = resolved.get("modules", [])
                 row = {
                     "actual": actual,
+                    "actual_parity": actual,
                     "p_even": p_even,
+                    "brier": (p_even - target) ** 2,
                     "direction_hit": int((p_even >= 0.5) == (target == 1)),
                     "decision": prediction,
+                    "decision_probability": resolved.get("decision_probability"),
                     "decision_hit": int(prediction == actual) if prediction in ("EVEN", "ODD") else None,
+                    "agent_predictions": list(resolved.get("agent_predictions", [])),
+                    "agent_weights": dict(resolved.get("agent_weights", {}))
+                        if isinstance(resolved.get("agent_weights"), dict) else {},
+                    "council_p_even": resolved.get("council_p_even", 0.5),
+                    "council_weight": resolved.get("council_weight", 0.0),
+                    "baseline_p_even": resolved.get("baseline_p_even", p_even),
+                    "challenger_p_even": resolved.get("challenger_p_even", p_even),
+                    "active_model": resolved.get("active_model", "baseline"),
+                    "digit_analyst_delta": (
+                        float(resolved.get("p_even", p_even))
+                        - float(
+                            resolved.get("challenger_p_even", p_even)
+                            if resolved.get("active_model") == "challenger"
+                            else resolved.get("baseline_p_even", p_even)
+                        )
+                    ),
                 }
                 oos_rows.append(row)
                 for item in modules if isinstance(modules, list) else []:
@@ -1335,6 +1365,7 @@ class NeuralSession:
             shadow.digit_analyst.reset_validation_window()
         digit_analyst_oos = shadow.digit_analyst.performance_snapshot()
         test_n = len(oos_rows)
+        intelligence_oos = build_intelligence_report(oos_rows)
         directional_accuracy = _mean([float(r["direction_hit"]) for r in oos_rows]) if oos_rows else None
         decisive = [r for r in oos_rows if r["decision"] in ("EVEN", "ODD")]
         decisive_n = len(decisive)
@@ -1377,6 +1408,7 @@ class NeuralSession:
             "decisive_accuracy": decisive_accuracy,
             "agents": per_agent,
             "digit_analyst": digit_analyst_oos,
+            "intelligence": intelligence_oos,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "adopted_as_initial_training": bool(adopt and total >= MIN_HISTORY_CONTEXT),
             "reason": reason,
@@ -1387,7 +1419,10 @@ class NeuralSession:
             # no alvo de latencia da inicializacao.
             self.history = deque(full_history, maxlen=MAX_TICKS_PER_SEED)
             self.models = shadow.models
+            self.shadow_models = shadow.shadow_models
             self.council = shadow.council
+            self.contextual_bandit = shadow.contextual_bandit
+            self.auditor = shadow.auditor
             self.digit_analyst = shadow.digit_analyst
             self.ensemble_n = shadow.ensemble_n
             self.ensemble_correct = shadow.ensemble_correct
@@ -1759,6 +1794,7 @@ class NeuralSession:
                 "window": int(item["window"]),
                 "p_even": float(item["p_even"]),
                 "vote": str(item.get("vote", "NEUTRAL")),
+                "ensemble_weight": float(item.get("ensemble_weight", 0.0)),
             })
         for group_name in ("direction", "counter"):
             for item in shadow.get(group_name, {}).get("agents", []):
@@ -2016,11 +2052,30 @@ class NeuralSession:
             # Treina apenas com contexto completo e comparavel: 6 originais + 12 adicionais.
             if isinstance(rl_context, list) and self.ensemble_pending.get("rl_trainable") is True:
                 self.contextual_bandit.update(rl_context, target == 1)
+            active_model = str(self.ensemble_pending.get("active_model", "baseline"))
+            active_professor_probability = (
+                self.ensemble_pending.get("challenger_p_even", p_even)
+                if active_model == "challenger"
+                else self.ensemble_pending.get("baseline_p_even", p_even)
+            )
+            digit_analyst_delta = (
+                p_even - float(active_professor_probability)
+                if _is_finite_number(active_professor_probability) else 0.0
+            )
             self.ensemble_rolling.append({
                 "hit": float(hit),
                 "brier": float(brier),
                 "p_even": p_even,
                 "modules": list(self.ensemble_pending.get("modules", [])),
+                "agent_predictions": list(self.ensemble_pending.get("agent_predictions", [])),
+                "agent_weights": dict(self.ensemble_pending.get("agent_weights", {}))
+                    if isinstance(self.ensemble_pending.get("agent_weights"), dict) else {},
+                "council_p_even": self.ensemble_pending.get("council_p_even", 0.5),
+                "council_weight": self.ensemble_pending.get("council_weight", 0.0),
+                "baseline_p_even": self.ensemble_pending.get("baseline_p_even", p_even),
+                "challenger_p_even": self.ensemble_pending.get("challenger_p_even", p_even),
+                "active_model": active_model,
+                "digit_analyst_delta": digit_analyst_delta,
                 "actual_parity": "EVEN" if target == 1 else "ODD",
                 "actual_digit": int(digit),
                 "decision": predicted_side,
@@ -2117,6 +2172,10 @@ class NeuralSession:
                     "council_p_even": float(ensemble.get("council_p_even", 0.5)),
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "decision_probability": ensemble.get("decision_probability"),
+                    "agent_predictions": audit_snapshot["agent_predictions"],
+                    "baseline_p_even": audit_snapshot["baseline_p_even"],
+                    "challenger_p_even": audit_snapshot["challenger_p_even"],
+                    "active_model": teacher_detail.get("active_model", "baseline"),
                     "prediction": str(ensemble["decision"]),
                     "decision": str(ensemble["decision"]),
                     "votes_even": int(ensemble["votes_even"]),
@@ -2139,6 +2198,7 @@ class NeuralSession:
                     "seq": int(seq),
                     "p_even": float(ensemble["p_even"]),
                     "prediction": str(ensemble["decision"]),
+                    "decision": str(ensemble["decision"]),
                     "decision_probability": ensemble.get("decision_probability"),
                     "council_p_even": float(ensemble.get("council_p_even", 0.5)),
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
@@ -2148,6 +2208,7 @@ class NeuralSession:
                     "context_key": audit_snapshot["context_key"],
                     "baseline_p_even": audit_snapshot["baseline_p_even"],
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
+                    "active_model": teacher_detail.get("active_model", "baseline"),
                     "agent_weights": audit_snapshot["agent_weights"],
                     "rl_context": list(ensemble.get("rl_context", [])),
                     "rl_trainable": bool(ensemble.get("rl_trainable", False)),
@@ -2171,8 +2232,38 @@ class NeuralSession:
             time_machine_ok, time_machine_reason = _time_machine_trade_gate(
                 self.time_machine_report
             )
-            # A Máquina do Tempo não participa da autorização. Permanecem ativos
-            # o aquecimento neural, a integridade matemática e o quorum direcional.
+            agent_predictions = (
+                ensemble.get("professor", {}).get("agent_predictions", [])
+                if isinstance(ensemble.get("professor"), dict) else []
+            )
+            intelligence = (
+                build_intelligence_report(
+                    list(self.ensemble_rolling),
+                    self.auditor.trade_history,
+                    current_probability=ensemble.get("decision_probability"),
+                    current_agents=agent_predictions,
+                    current_decision=str(ensemble.get("decision", "WAIT")),
+                    p_even=ensemble.get("p_even"),
+                )
+                if self.enable_intelligence_monitor else {
+                    "status": "DEFERRED_REPLAY_DIAGNOSTIC",
+                    "ev_reference": {
+                        "ready": False,
+                        "reason": "O relatório completo é calculado uma vez ao concluir o bloco OOS.",
+                        "samples": len(self.ensemble_rolling),
+                    },
+                    "supervisor": {
+                        "improvement_claim_allowed": False,
+                        "decision_effect": "DIAGNOSTIC_ONLY",
+                    },
+                }
+            )
+            ev_reference = intelligence.get("ev_reference", {})
+            ev_evidence_ready = bool(
+                isinstance(ev_reference, dict) and ev_reference.get("ready") is True
+            )
+            # A Máquina do Tempo não decide direção. O EV Gate só pode ser
+            # avaliado depois de existir histórico prequential comparável.
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
@@ -2181,6 +2272,7 @@ class NeuralSession:
                 and self.ensemble_n >= MIN_TRADE_EVALUATIONS
                 and time_machine_ok
                 and brier_pass
+                and ev_evidence_ready
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
             base_trade_reason = _trade_block_reason(
@@ -2199,6 +2291,15 @@ class NeuralSession:
                 time_machine_reason=time_machine_reason,
                 brier_pass=brier_pass,
             )
+            other_trade_requirements_pass = bool(
+                math_ok and self.tick_gaps == 0 and ensemble["full_ensemble"]
+                and all_models_ready and self.ensemble_n >= MIN_TRADE_EVALUATIONS
+                and brier_pass and ensemble["decision"] in ("EVEN", "ODD")
+            )
+            if other_trade_requirements_pass and not ev_evidence_ready:
+                base_trade_reason = "EV Gate: " + str(
+                    ev_reference.get("reason", "calibração cronológica insuficiente.")
+                )
             response = {
                 "ok": True,
                 "symbol": self.symbol,
@@ -2222,6 +2323,7 @@ class NeuralSession:
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
+                "intelligence": intelligence,
                 "architecture_version": ARCHITECTURE_VERSION,
                 "architecture_migrated": self.architecture_migrated,
                 "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
@@ -2241,13 +2343,13 @@ class NeuralSession:
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A Máquina do Tempo é apenas diagnóstica e não bloqueia entradas. "
-                    "A direção DEMO continua seguindo o consenso de pelo menos 4/6 agentes; "
-                    "isso não indica vantagem nem garante lucro."
+                    "A direção continua seguindo o quorum principal 4/6. O EV Gate exige "
+                    "calibração prequential histórica e proposta econômica favorável; "
+                    "nenhum módulo novo é considerado melhoria sem teste cronológico independente e DEMO."
                 ),
                 "trade_block_reason": (
                     base_trade_reason if not eligible else
-                    "Seis redes aquecidas e votação 4/6 válida. A Máquina do Tempo não bloqueia a execução DEMO."
+                    "Quorum 4/6 e evidência calibrada válidos; a proposta ainda precisa superar o EV Gate."
                 ),
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
@@ -2500,6 +2602,16 @@ class NeuralSession:
                 restored["p_even"] = float(row["p_even"])
             if isinstance(row.get("modules"), list):
                 restored["modules"] = row["modules"]
+            if isinstance(row.get("agent_predictions"), list):
+                restored["agent_predictions"] = row["agent_predictions"]
+            if isinstance(row.get("agent_weights"), dict):
+                restored["agent_weights"] = row["agent_weights"]
+            for key in (
+                "council_p_even", "council_weight", "baseline_p_even",
+                "challenger_p_even", "active_model", "digit_analyst_delta",
+            ):
+                if key in row:
+                    restored[key] = row[key]
             if row.get("actual_parity") in ("EVEN", "ODD"):
                 restored["actual_parity"] = row["actual_parity"]
             if row.get("decision") in ("EVEN", "ODD", "WAIT"):
@@ -3422,6 +3534,37 @@ class NeuralRegistry:
                         else None
                     ),
                 }
+            current_agents = (
+                last_ensemble.get("professor", {}).get("agent_predictions", [])
+                if isinstance(last_ensemble.get("professor"), dict) else []
+            )
+            intelligence = build_intelligence_report(
+                recent,
+                session.auditor.trade_history,
+                current_probability=last_ensemble.get("decision_probability"),
+                current_agents=current_agents,
+                current_decision=str(last_ensemble.get("decision", "WAIT")),
+                p_even=last_ensemble.get("p_even"),
+            )
+            replay_intelligence = (
+                session.time_machine_report.get("intelligence")
+                if isinstance(session.time_machine_report, dict)
+                and isinstance(session.time_machine_report.get("intelligence"), dict)
+                else None
+            )
+            if replay_intelligence is not None:
+                # O relatório do replay serve para diagnóstico imediato, mas
+                # nunca é utilizado como evidência do EV Gate do modelo ativo.
+                intelligence["historical_replay"] = {
+                    "validation_scope": session.time_machine_report.get(
+                        "validation_scope", "historical_diagnostic_only"
+                    ),
+                    "calibration": replay_intelligence.get("calibration", {}),
+                    "contribution": replay_intelligence.get("contribution", {}),
+                    "regime": replay_intelligence.get("regime", {}),
+                    "uncertainty": replay_intelligence.get("uncertainty", {}),
+                    "status": replay_intelligence.get("status", "INSUFFICIENT_DATA"),
+                }
             digit_analyst_report = session.digit_analyst.analyze(history, tick_gaps=session.tick_gaps)
             if previous is not None:
                 previous = {
@@ -3461,6 +3604,7 @@ class NeuralRegistry:
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
                 "digit_analyst": digit_analyst_report,
+                "intelligence": intelligence,
                 "time_machine": session.time_machine_report,
                 "correlation": correlation,
                 "architecture_version": ARCHITECTURE_VERSION,
@@ -3860,7 +4004,17 @@ async def health() -> JSONResponse:
             "status": "ok",
             "app": "Albert Einstein AI - Deriv Even/Odd",
             "mode": "demo-only",
-            "neural_engine": "18-agents-plus-professor-einstein-audit-challenger-and-walk-forward-time-machine-v5",
+            "neural_engine": "18-agents-plus-evidence-first-einstein-intelligence-v6",
+            "intelligence_modules": [
+                "leave-one-agent-and-group-out-contribution",
+                "prequential-probability-calibration-and-uncertainty",
+                "newey-west-regime-diagnostics",
+                "conservative-expected-value-gate",
+                "newey-west-professor-promotion",
+                "economic-and-data-integrity-supervisor",
+            ],
+            "ev_calibration_minimum_samples": 30,
+            "ev_minimum_margin_rate": 0.02,
             "professor_einstein_version": ProfessorEinstein.VERSION,
             "trade_direction": "minimum-four-of-six-majority-with-council-probability-validation",
             "majority_votes_required": MAJORITY_VOTES_REQUIRED,
@@ -4136,11 +4290,35 @@ def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
 
 @app.post("/api/neural/audit")
 def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
-    """Consulta a auditoria do Professor Einstein e a memoria de experiencias."""
+    """Consulta a auditoria do Professor Einstein e o Supervisor Einstein."""
     with NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
+        intelligence = build_intelligence_report(
+            list(session.ensemble_rolling),
+            session.auditor.trade_history,
+            current_probability=(
+                session.last_response.get("ensemble", {}).get("decision_probability")
+                if isinstance(session.last_response, dict) else None
+            ),
+            current_agents=(
+                session.last_response.get("ensemble", {}).get("professor", {}).get("agent_predictions", [])
+                if isinstance(session.last_response, dict) else []
+            ),
+            current_decision=(
+                session.last_response.get("ensemble", {}).get("decision", "WAIT")
+                if isinstance(session.last_response, dict) else "WAIT"
+            ),
+            p_even=(
+                session.last_response.get("ensemble", {}).get("p_even")
+                if isinstance(session.last_response, dict) else None
+            ),
+        )
         return JSONResponse(
-            content={"ok": True, "symbol": payload.symbol, "professor": session.auditor.snapshot()},
+            content={
+                "ok": True, "symbol": payload.symbol,
+                "professor": session.auditor.snapshot(),
+                "intelligence": intelligence,
+            },
             headers={"Cache-Control": "no-store"},
         )
 

@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import websockets
 from cryptography.fernet import Fernet
+from einstein_intelligence import expected_value_gate
 
 API_BASE = "https://api.derivws.com"
 DEFAULT_API_URL = "https://albert-einstein-deriv.onrender.com"
@@ -614,6 +615,13 @@ class DemoRunner:
         if ask is None or payout is None or ask <= 0 or payout <= 0 or not proposal_id:
             return
         if ask > amount + 0.01 or self.balance is None or ask > self.balance:
+            return
+        intelligence = result.get("intelligence") if isinstance(result.get("intelligence"), dict) else {}
+        ev_reference = intelligence.get("ev_reference") if isinstance(intelligence.get("ev_reference"), dict) else {}
+        ev_gate = expected_value_gate(ev_reference, ask, payout)
+        if not ev_gate.get("passed"):
+            await self.update("RUNNING", error="EV Gate: " + str(ev_gate.get("reason", "Evidência insuficiente.")))
+            log.info("EV Gate recusou proposta: status=%s, amostras=%s.", ev_gate.get("status"), ev_reference.get("samples"))
             return
         # Uma pausa pode ter chegado enquanto a Deriv calculava a proposta.
         lease = await self.get_lease()
