@@ -1584,7 +1584,8 @@
     state.persistenceStatus=snapshot.persistence||null;
     state.neuralResult={
       ...(snapshot.last_prediction||snapshot),
-      professor:snapshot.professor||snapshot.last_prediction?.professor
+      professor:snapshot.professor||snapshot.last_prediction?.professor,
+      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence
     };
     const last=snapshot.last_prediction;
     if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
@@ -1603,7 +1604,7 @@
       };
     }else state.lastPrediction=null;
     renderNeuralStats(state.neuralResult);
-    renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor});
+    renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor, intelligence:snapshot.intelligence||last?.intelligence});
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
     if(state.lastPrediction)updatePredictionUI(state.lastPrediction);
     else{
