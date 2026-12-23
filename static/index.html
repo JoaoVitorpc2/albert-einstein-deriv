@@ -314,7 +314,7 @@
 
       <section class="card">
         <div class="topline"><h2>Máquina do Tempo</h2><span class="tag" id="timeMachineStatus">AGUARDANDO HISTÓRICO</span></div>
-        <div class="metrics" id="timeMachinePanel"><div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Teste fora da amostra</small></div><div class="metric"><b>—</b><small>Brier de teste</small></div><div class="metric"><b>—</b><small>Wilson 95% (decisões)</small></div></div>
+        <div class="metrics" id="timeMachinePanel"><div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Previsões fora da amostra</small></div><div class="metric"><b>—</b><small>Acerto direcional</small></div><div class="metric"><b>—</b><small>Acerto das decisões 4/6</small></div></div>
         <div class="notice warning" id="timeMachineReason">Carregue o histórico de ticks para executar o replay temporal.</div>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
@@ -1309,22 +1309,25 @@
     if(!panel||!reason||!status)return;
     if(!report||typeof report!=='object'){
       status.textContent='AGUARDANDO HISTÓRICO';
-      panel.innerHTML='<div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Teste fora da amostra</small></div><div class="metric"><b>—</b><small>Brier de teste</small></div><div class="metric"><b>—</b><small>Wilson 95%</small></div>';
-      reason.textContent='Carregue o histórico da Deriv para executar o replay temporal.';
+      panel.innerHTML='<div class="metric"><b>—</b><small>Treino cronológico</small></div><div class="metric"><b>—</b><small>Previsões fora da amostra</small></div><div class="metric"><b>—</b><small>Acerto direcional</small></div><div class="metric"><b>—</b><small>Acerto das decisões 4/6</small></div>';
+      reason.textContent='A Máquina do Tempo executa replay cronológico para diagnóstico; ela não bloqueia entradas.';
       reason.className='notice warning';return;
     }
     const pct=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';
-    const num=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toFixed(5).replace('.',',');
-    const validatesActive=report.validates_active_model===true;
-    const approved=report.passed===true&&validatesActive;
-    const minimumTest=Number(report.minimum_test_forecasts||250);
-    const minimumDecisive=Number(report.minimum_decisive_forecasts||100);
-    const collecting=validatesActive&&(Number(report.test_forecasts||0)<minimumTest||Number(report.decisive_forecasts||0)<minimumDecisive);
-    status.textContent=approved?'TESTE APROVADO · MODELO ATIVO':report.passed===true?'REPLAY HISTÓRICO · NÃO LIBERA ENTRADAS':collecting?'ANÁLISE EM ANDAMENTO':'SEM APROVAÇÃO ESTATÍSTICA';
-    panel.innerHTML=`<div class="metric"><b>${Number(report.training_ticks||0)}</b><small>Ticks de treino · replay ${Number(report.replay_ticks||0)}</small></div><div class="metric"><b>${Number(report.test_forecasts||0)}</b><small>Previsões no teste · mínimo ${Number(report.minimum_test_forecasts||250)}</small></div><div class="metric"><b>${num(report.test_brier)}</b><small>Brier OOS · referência 0,25000</small></div><div class="metric"><b>${pct(report.wilson_lower_95)}</b><small>Limite inferior Wilson 95% · ${Number(report.decisive_forecasts||0)} decisões</small></div><div class="metric"><b>${pct(report.test_accuracy)}</b><small>Acerto direcional geral</small></div><div class="metric"><b>${pct(report.decisive_accuracy)}</b><small>Acerto das decisões 4/6</small></div>`;
-    const scopeNote=validatesActive?' Análise vinculada aos pesos ativos e atualizada a cada resultado. A aprovação exige 250 previsões OOS, 100 decisões 4/6, Brier abaixo de 0,25000 e Wilson acima de 50%.':' Este replay é apenas diagnóstico: não libera entradas do modelo atual. A análise ao vivo começa no primeiro resultado resolvido; são necessárias 250 novas previsões ao vivo fora da amostra para aprovação, além dos critérios de Brier e Wilson.';
-    reason.textContent=(report.reason||'Validação concluída.')+` Histórico recebido: ${Number(report.historical_ticks||0)} ticks · replay: ${Number(report.elapsed_ms||0).toFixed(0)} ms.`+scopeNote;
-    reason.className='notice '+(approved?'':'warning');
+    const active=report.validates_active_model===true;
+    const monitoring=report.status==='MONITORING';
+    status.textContent=monitoring?'MONITORANDO MODELO ATIVO':report.passed===true?'REPLAY DIAGNÓSTICO CONCLUÍDO':'DIAGNÓSTICO PARCIAL';
+    panel.innerHTML=
+      '<div class="metric"><b>'+Number(report.training_ticks||0)+'</b><small>Ticks de treino · replay '+Number(report.replay_ticks||0)+'</small></div>'+
+      '<div class="metric"><b>'+Number(report.test_forecasts||0)+'</b><small>Previsões fora da amostra</small></div>'+
+      '<div class="metric"><b>'+pct(report.test_accuracy)+'</b><small>Acerto direcional geral</small></div>'+
+      '<div class="metric"><b>'+Number(report.decisive_forecasts||0)+'</b><small>Decisões 4/6 avaliadas · acerto '+pct(report.decisive_accuracy)+'</small></div>';
+    const scopeNote=active
+      ?' Monitoramento vinculado aos pesos ativos e atualizado após cada resultado resolvido. Não há espera de 250 ticks nem aprovação estatística para liberar a Máquina do Tempo.'
+      :' Replay apenas informativo; não é usado como condição para operar. A Máquina do Tempo não bloqueia entradas DEMO.';
+    reason.textContent=(report.reason||'Diagnóstico temporal atualizado.')+
+      ' Histórico recebido: '+Number(report.historical_ticks||0)+' ticks · replay: '+Number(report.elapsed_ms||0).toFixed(0)+' ms.'+scopeNote;
+    reason.className='notice '+(report.passed===true?'':'warning');
   }
   function renderEinsteinCouncil(council, ensemble){
     const panel=$('einsteinCouncilPanel');if(!panel)return;
