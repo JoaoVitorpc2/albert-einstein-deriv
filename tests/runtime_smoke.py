@@ -6,10 +6,13 @@ connect to Deriv, submit proposals, buy contracts, or use account credentials.
 from __future__ import annotations
 
 import random
+import sys
 import uuid
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main
 
 
