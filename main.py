@@ -1254,11 +1254,10 @@ class NeuralSession:
         self.resync_count += 1
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
-        # Nenhum resultado do replay/treino pode ser reutilizado como amostra
-        # de validacao ao vivo. O monitor so recomeca com previsoes apos este seed.
-        # Em uma sessao nova, o replay deixa uma janela cronologica OOS pronta
-        # para calibracao. Em uma sessao retomada, preservamos apenas o historico
-        # prequential que ja pertencia ao modelo ativo.
+        # A calibracao inicial usa apenas o bloco OOS do replay walk-forward;
+        # previsoes do bloco de treino nunca entram como evidencia de validacao.
+        # Em uma sessao retomada, preservamos apenas o historico prequential
+        # que ja pertencia ao modelo ativo e nao o substituimos por um replay.
         self.updated_at = time.time()
         return {
             "resumed": had_previous_state,
