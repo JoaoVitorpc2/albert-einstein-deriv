@@ -78,9 +78,11 @@ class EinsteinEngineTests(unittest.TestCase):
         second_seed = session.seed(digits)
         self.assertTrue(second_seed["time_machine"]["passed"])
         self.assertFalse(second_seed["time_machine"]["validates_active_model"])
-        self.assertEqual(len(session.ensemble_rolling), 0)
+        preserved_oos_samples = len(session.ensemble_rolling)
+        self.assertGreater(preserved_oos_samples, 0)
 
         result = session.process_tick(1, 0)
+        self.assertEqual(len(session.ensemble_rolling), preserved_oos_samples)
         self.assertTrue(result["eligible_for_demo_trade"])
         self.assertIn("não bloqueia", result["trade_block_reason"])
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
@@ -95,7 +97,12 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertLess(seed_info["time_machine"]["test_forecasts"], 250)
         self.assertNotIn("test_brier", seed_info["time_machine"])
         self.assertNotIn("wilson_lower_95", seed_info["time_machine"])
-        self.assertEqual(len(session.ensemble_rolling), 0)
+        self.assertEqual(
+            len(session.ensemble_rolling),
+            min(seed_info["time_machine"]["test_forecasts"], main.ROLLING_SIZE),
+        )
+        self.assertTrue(all(row.get("actual_parity") in ("EVEN", "ODD") for row in session.ensemble_rolling))
+        self.assertTrue(all(len(row.get("agent_predictions", [])) >= 6 for row in session.ensemble_rolling))
 
         for seq in range(1, 252):
             session.process_tick(seq, rng.randrange(10))
@@ -177,7 +184,8 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertTrue(report["validates_active_model"])
         self.assertEqual(session.time_machine_report["validation_scope"], "walk_forward_adopted_as_active_model")
-        self.assertEqual(len(session.ensemble_rolling), 0)
+        self.assertGreater(len(session.ensemble_rolling), 0)
+        self.assertGreater(report["intelligence"]["contribution"]["samples"], 0)
         self.assertIn("digit_analyst", report)
         self.assertEqual(report["digit_analyst"]["samples"], report["test_forecasts"])
         self.assertEqual(report["digit_analyst"]["minimum_samples"], 250)
@@ -212,6 +220,11 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(restored.digit_analyst.total_evaluated, session.digit_analyst.total_evaluated)
         self.assertEqual(list(restored.digit_analyst.transition_pairs), list(session.digit_analyst.transition_pairs))
         self.assertEqual(len(restored.history), len(session.history))
+        self.assertEqual(len(restored.ensemble_rolling), len(session.ensemble_rolling))
+        self.assertEqual(
+            len(restored.ensemble_rolling[-1].get("agent_predictions", [])),
+            len(session.ensemble_rolling[-1].get("agent_predictions", [])),
+        )
 
     def test_shadow_agents_are_diagnostic_and_do_not_change_main_vote_rule(self):
         session = main.NeuralSession(self.client_id, self.symbol)
