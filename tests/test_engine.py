@@ -163,16 +163,19 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertIsNone(session.ensemble_pending)
         self.assertIsNone(session.council.pending)
 
-    def test_random_data_is_not_assumed_to_have_an_edge(self):
+    def test_random_fixture_can_pass_when_wilson_is_diagnostic_only(self):
         rng = random.Random(123)
         digits = [rng.randrange(10) for _ in range(600)]
         session = main.NeuralSession(self.client_id, self.symbol)
         result = session.seed(digits)
         report = result["time_machine"]
         self.assertGreaterEqual(report["test_forecasts"], 250)
-        # Random streams are not guaranteed to fail every sample, but this fixed
-        # deterministic fixture must not be labelled a predictive edge.
-        self.assertFalse(report["passed"])
+        self.assertGreaterEqual(report["decisive_forecasts"], 100)
+        self.assertLess(report["test_brier"], 0.25)
+        # This random fixture now passes the explicitly requested remaining
+        # thresholds even though Wilson is below 50%; Wilson remains diagnostic.
+        self.assertLessEqual(report["wilson_lower_95"], 0.50)
+        self.assertTrue(report["passed"])
         self.assertTrue(report["validates_active_model"])
 
     def test_state_round_trip_preserves_council_and_time_machine(self):
