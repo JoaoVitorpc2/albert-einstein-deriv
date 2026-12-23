@@ -15,36 +15,21 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
-    def test_time_machine_gate_requires_active_model_sample_brier_and_wilson(self):
-        report = {
-            "passed": True,
-            "validates_active_model": True,
-            "method": "walk_forward_prequential",
-            "test_forecasts": 250,
-            "decisive_forecasts": 120,
-            "test_brier": 0.24,
-            "wilson_lower_95": 0.51,
+    def test_time_machine_is_diagnostic_only_and_never_blocks_entries(self):
+        self.assertTrue(main._time_machine_trade_gate(None)[0])
+        self.assertTrue(main._time_machine_trade_gate({})[0])
+        poor_report = {
+            "passed": False,
+            "validates_active_model": False,
+            "test_forecasts": 0,
+            "test_brier": 1.0,
+            "wilson_lower_95": 0.0,
         }
-        self.assertTrue(main._time_machine_trade_gate(report)[0])
+        allowed, reason = main._time_machine_trade_gate(poor_report)
+        self.assertTrue(allowed)
+        self.assertIn("diagnóstico", reason)
 
-        diagnostic_only = dict(report, validates_active_model=False)
-        self.assertFalse(main._time_machine_trade_gate(diagnostic_only)[0])
-        too_few = dict(report, test_forecasts=249)
-        self.assertFalse(main._time_machine_trade_gate(too_few)[0])
-        too_few_decisions = dict(report, decisive_forecasts=99)
-        self.assertFalse(main._time_machine_trade_gate(too_few_decisions)[0])
-        high_brier = dict(report, test_brier=0.25)
-        self.assertFalse(main._time_machine_trade_gate(high_brier)[0])
-        missing_brier = dict(report)
-        missing_brier.pop("test_brier")
-        self.assertFalse(main._time_machine_trade_gate(missing_brier)[0])
-        low_wilson = dict(report, wilson_lower_95=0.50)
-        self.assertFalse(main._time_machine_trade_gate(low_wilson)[0])
-        missing_wilson = dict(report)
-        missing_wilson.pop("wilson_lower_95")
-        self.assertFalse(main._time_machine_trade_gate(missing_wilson)[0])
-
-    def test_time_machine_approval_requires_brier_and_wilson(self):
+    def test_time_machine_replay_does_not_use_brier_wilson_or_250_sample_gate(self):
         digits = [
             (index % 2) * 2 + (0 if index % 2 == 0 else 1)
             for index in range(600)
@@ -52,52 +37,13 @@ class EinsteinEngineTests(unittest.TestCase):
         session = main.NeuralSession(self.client_id, self.symbol)
         report = session.seed(digits)["time_machine"]
         self.assertTrue(report["passed"])
-        self.assertLess(report["test_brier"], 0.25)
-        self.assertGreater(report["wilson_lower_95"], 0.50)
+        self.assertGreater(report["test_forecasts"], 0)
+        self.assertNotIn("test_brier", report)
+        self.assertNotIn("wilson_lower_95", report)
+        self.assertNotIn("minimum_test_forecasts", report)
+        self.assertNotIn("minimum_decisive_forecasts", report)
 
-        weak_brier = dict(report, test_brier=0.25)
-        self.assertFalse(main._time_machine_trade_gate(weak_brier)[0])
-        weak_wilson = dict(report, wilson_lower_95=0.50)
-        self.assertFalse(main._time_machine_trade_gate(weak_wilson)[0])
-
-    def test_live_time_machine_requires_brier_and_wilson(self):
-        high_brier_session = main.NeuralSession(self.client_id, self.symbol)
-        high_brier_session.ensemble_rolling.extend(
-            {
-                "brier": 1.0,
-                "p_even": 1.0,
-                "actual_parity": "ODD",
-                "decision": "ODD",
-                "decision_hit": 1.0,
-            }
-            for _ in range(main.TIME_MACHINE_MIN_TEST)
-        )
-        high_brier_session._refresh_live_validation()
-        high_brier_report = high_brier_session.time_machine_report
-        self.assertFalse(high_brier_report["passed"])
-        self.assertEqual(high_brier_report["test_brier"], 1.0)
-        self.assertIn("Brier", high_brier_report["reason"])
-        self.assertFalse(main._time_machine_trade_gate(high_brier_report)[0])
-
-        low_wilson_session = main.NeuralSession(self.client_id, self.symbol)
-        low_wilson_session.ensemble_rolling.extend(
-            {
-                "brier": 0.2401,
-                "p_even": 0.51 if index % 2 == 0 else 0.49,
-                "actual_parity": "EVEN" if index % 2 == 0 else "ODD",
-                "decision": "EVEN",
-                "decision_hit": 1.0 if index % 2 == 0 else 0.0,
-            }
-            for index in range(main.TIME_MACHINE_MIN_TEST)
-        )
-        low_wilson_session._refresh_live_validation()
-        low_wilson_report = low_wilson_session.time_machine_report
-        self.assertFalse(low_wilson_report["passed"])
-        self.assertLess(low_wilson_report["test_brier"], 0.25)
-        self.assertLessEqual(low_wilson_report["wilson_lower_95"], 0.50)
-        self.assertIn("Wilson", low_wilson_report["reason"])
-
-    def test_live_time_machine_reports_metrics_before_250_forecasts(self):
+    def test_live_time_machine_reports_from_first_resolved_forecast(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         session.ensemble_rolling.append({
             "hit": 1.0,
@@ -112,12 +58,14 @@ class EinsteinEngineTests(unittest.TestCase):
         report = session.time_machine_report
         self.assertEqual(report["method"], "live_prequential_monitor")
         self.assertEqual(report["test_forecasts"], 1)
-        self.assertAlmostEqual(report["test_brier"], 0.09)
-        self.assertIsNotNone(report["wilson_lower_95"])
-        self.assertFalse(report["passed"])
-        self.assertIn("1/250", report["reason"])
+        self.assertAlmostEqual(report["test_accuracy"], 1.0)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["status"], "MONITORING")
+        self.assertNotIn("test_brier", report)
+        self.assertNotIn("wilson_lower_95", report)
+        self.assertTrue(main._time_machine_trade_gate(report)[0])
 
-    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model(self):
+    def test_reseeded_existing_weights_keep_live_model_and_time_machine_is_diagnostic(self):
         digits = [
             (index % 2) * 2 + (0 if index % 2 == 0 else 1)
             for index in range(600)
@@ -133,15 +81,20 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(len(session.ensemble_rolling), 0)
 
         result = session.process_tick(1, 0)
-        self.assertFalse(result["eligible_for_demo_trade"])
-        self.assertIn("250 novas previsões ao vivo", result["trade_block_reason"])
+        self.assertTrue(result["eligible_for_demo_trade"])
+        self.assertIn("não bloqueia", result["trade_block_reason"])
+        self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
     def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
         rng = random.Random(811)
         digits = [rng.randrange(10) for _ in range(500)]
         session = main.NeuralSession(self.client_id, self.symbol)
         seed_info = session.seed(digits)
-        self.assertFalse(seed_info["time_machine"]["passed"])
+        self.assertTrue(seed_info["time_machine"]["passed"])
+        self.assertGreater(seed_info["time_machine"]["test_forecasts"], 0)
+        self.assertLess(seed_info["time_machine"]["test_forecasts"], 250)
+        self.assertNotIn("test_brier", seed_info["time_machine"])
+        self.assertNotIn("wilson_lower_95", seed_info["time_machine"])
         self.assertEqual(len(session.ensemble_rolling), 0)
 
         for seq in range(1, 252):
@@ -170,7 +123,7 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(restored_default.brier_policy_initialized)
         self.assertFalse(restored_default.require_brier_improvement)
 
-    def test_trade_block_reason_enforces_network_warmup_and_time_machine(self):
+    def test_trade_block_reason_enforces_network_warmup_and_vote_consensus(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
             all_models_ready=False, ensemble_n=10,
@@ -184,10 +137,11 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertIn("50 avaliações reais", warmup_reason)
 
         base["all_models_ready"] = True
-        base["ensemble_n"] = 250
-        base["time_machine_ok"] = False
-        machine_reason = main._trade_block_reason(**base)
-        self.assertIn("Máquina do Tempo", machine_reason)
+        base["ensemble_n"] = 50
+        base["time_machine_ok"] = True
+        base["decision"] = "WAIT"
+        consensus_reason = main._trade_block_reason(**base)
+        self.assertIn("Previsão aguardando consenso", consensus_reason)
 
     def test_feature_vectors_accept_progressive_long_context(self):
         history = [i % 10 for i in range(main.MIN_HISTORY_CONTEXT)]
@@ -231,21 +185,18 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertIsNone(session.ensemble_pending)
         self.assertIsNone(session.council.pending)
 
-    def test_random_fixture_does_not_pass_without_wilson_edge(self):
+    def test_random_fixture_is_diagnostic_and_never_statistically_blocks_trade(self):
         rng = random.Random(123)
         digits = [rng.randrange(10) for _ in range(600)]
         session = main.NeuralSession(self.client_id, self.symbol)
         result = session.seed(digits)
         report = result["time_machine"]
-        self.assertGreaterEqual(report["test_forecasts"], 250)
-        self.assertGreaterEqual(report["decisive_forecasts"], 100)
-        self.assertFalse(report["passed"])
-        if report["test_brier"] >= 0.25:
-            self.assertIn("Brier", report["reason"])
-        else:
-            self.assertLessEqual(report["wilson_lower_95"], 0.50)
-            self.assertIn("Wilson", report["reason"])
+        self.assertGreater(report["test_forecasts"], 0)
+        self.assertTrue(report["passed"])
+        self.assertNotIn("test_brier", report)
+        self.assertNotIn("wilson_lower_95", report)
         self.assertTrue(report["validates_active_model"])
+        self.assertTrue(main._time_machine_trade_gate(report)[0])
 
     def test_state_round_trip_preserves_council_and_time_machine(self):
         rng = random.Random(9)
@@ -256,6 +207,8 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(restored.council.n, session.council.n)
         self.assertEqual(restored.time_machine_report["method"], "walk_forward_prequential")
         self.assertTrue(restored.time_machine_report["validates_active_model"])
+        self.assertNotIn("test_brier", restored.time_machine_report)
+        self.assertNotIn("wilson_lower_95", restored.time_machine_report)
         self.assertEqual(restored.digit_analyst.total_evaluated, session.digit_analyst.total_evaluated)
         self.assertEqual(list(restored.digit_analyst.transition_pairs), list(session.digit_analyst.transition_pairs))
         self.assertEqual(len(restored.history), len(session.history))
