@@ -186,13 +186,21 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("await writeTradeOutboxRecord({id:'martingale:'", persist)
         self.assertIn("await readFinancialIndexedRecord('martingale:'", persist)
         self.assertIn("indexedSaved.savedAt", persist)
-        self.assertIn("await loadMartingaleState(accountId,state.symbol)", self.html)
+        self.assertIn("await loadMartingaleState(state.demoAccountId,state.symbol)", self.html)
         self.assertIn("async function switchSymbol()", self.html)
         self.assertIn("state.martingalePersistenceBlocked=true", persist)
         self.assertIn("state.martingalePersistenceBlocked=false", persist)
         self.assertIn("state.martingalePersistenceBlocked=true", persist)
         self.assertIn("state.martingalePersistenceBlocked=false", persist)
         self.assertIn("await persistMartingaleState()", persist)
+
+
+    def test_cloud_runner_restores_server_owned_session_without_local_martingale_load(self):
+        self.assertIn("async function restoreServerRunner()", self.html)
+        self.assertIn("apiPost('/api/runner/status',runnerCredentials())", self.html)
+        self.assertIn("apiPost('/api/runner/start'", self.html)
+        self.assertIn("state.cloudRunner={runnerId:data.runner_id,controlToken:data.control_token}", self.html)
+        self.assertIn("await restoreServerRunner()", self.html)
 
     def test_retry_button_can_save_a_settlement_that_was_not_yet_protected(self):
         retry = self.block("async function retryBlockedTradeResults(){", "loadTradeResultOutbox();")
