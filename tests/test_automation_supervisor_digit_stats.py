@@ -122,6 +122,7 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("renderMatrix(", self.html)
         self.assertIn("transitions.matrix", self.html)
         self.assertIn("item.percentages", self.html)
+        self.assertIn("Number(item.samples||0)>0", self.html)
         self.assertIn("AQUECIMENTO", self.html)
         self.assertIn("5%", self.html)
         self.assertIn("amostra insuficiente (menos de 30)", self.html)

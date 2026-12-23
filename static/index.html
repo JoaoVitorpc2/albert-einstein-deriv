@@ -1081,7 +1081,8 @@
     status.textContent=label;
     metrics.replaceChildren();
     addCard(metrics,'Entropia dos dígitos',fmt((report.windows||[]).find(x=>Number(x.window)===1000)?.normalized_entropy,3)+' / 1','Próximo de 1 = distribuição mais uniforme; não é probabilidade de acerto.');
-    addCard(metrics,'Transições condicionais',String(Number(transitions.samples||0))+' amostras','Dígito atual: '+(transitions.condition_digit??'—')+' · PAR suavizado: '+pct(transitions.smoothed_p_even)+' · '+(transitions.status==='INSUFFICIENT'?'amostra insuficiente (menos de 30)':'amostra descritiva mínima atingida'));
+    const transitionProbability=Number(transitions.samples||0)>0?pct(transitions.smoothed_p_even):'—';
+    addCard(metrics,'Transições condicionais',String(Number(transitions.samples||0))+' amostras','Dígito atual: '+(transitions.condition_digit??'—')+' · PAR suavizado: '+transitionProbability+' · '+(transitions.status==='INSUFFICIENT'?'amostra insuficiente (menos de 30)':'amostra descritiva mínima atingida'));
     addCard(metrics,'Irregularidade recente',String(Number(irregularities.current_digit_streak||0))+' repetição(ões) do dígito atual','Sequência de paridade: '+Number(irregularities.current_parity_streak||0)+' · maior desvio por dígito: '+fmt(irregularities.max_digit_deviation_pp,1)+' p.p.');
     addCard(metrics,'Validação prequential',String(Number(learning.samples||0))+' / '+String(Number(learning.minimum_samples||250)),'Melhoria média Brier: '+fmt(learning.mean_brier_improvement,5)+' · limite inferior 95%: '+fmt(learning.lower_95,5));
     addCard(metrics,'Influência nesta previsão',pct(report.forecast?.blend_weight||0),'Limite máximo: 5% · decisão direcional continua exigindo quorum principal 4/6.');
@@ -1089,16 +1090,18 @@
     windowsPanel.replaceChildren();
     (Array.isArray(report.windows)?report.windows:[]).forEach(item=>{
       const counts=Array.isArray(item.counts)?item.counts:[];
-      const maxDigit=counts.length?counts.indexOf(Math.max(...counts)):'—';
+      const hasSamples=Number(item.samples||0)>0;
+      const maxDigit=hasSamples&&counts.length?counts.indexOf(Math.max(...counts)):'—';
+      const maxShare=hasSamples?pct(counts[maxDigit]/item.samples):'—';
       addCard(windowsPanel,'Janela '+Number(item.window).toLocaleString('pt-BR'),
         String(Number(item.samples||0))+' amostras · H '+fmt(item.normalized_entropy,3),
-        'Mais frequente: '+maxDigit+' ('+pct(item.samples?counts[maxDigit]/item.samples:null)+') · desvio máximo '+fmt(item.max_digit_deviation_pp,1)+' p.p.');
+        'Mais frequente: '+maxDigit+' ('+maxShare+') · desvio máximo '+fmt(item.max_digit_deviation_pp,1)+' p.p.');
     });
     const windowRows=Array.isArray(report.windows)?report.windows:[];
     const distributionRows=Array.from({length:10},(_,digit)=>[
       digit,
       ...windowRows.map(item=>{
-        const value=Array.isArray(item.percentages)?item.percentages[digit]:null;
+        const value=Number(item.samples||0)>0&&Array.isArray(item.percentages)?item.percentages[digit]:null;
         return value===null||value===undefined? '—' : fmt(value,1)+'%';
       })
     ]);

@@ -201,7 +201,7 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(session.shadow_models["direction"][10].n, before["direction"])
         self.assertEqual(session.shadow_models["counter"][10].n, before["counter"])
         self.assertEqual(session.council.n, before["council"])
-        self.assertGreater(gap_result["tick_gaps"], 0)
+        self.assertGreater(gap_result["math_guard"]["tick_gaps"], 0)
         self.assertFalse(gap_result["eligible_for_demo_trade"])
 
         session.process_tick(282, rng.randrange(10))
