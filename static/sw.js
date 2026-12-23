@@ -1,4 +1,4 @@
-const CACHE = 'albert-einstein-shell-v8';
+const CACHE = 'albert-einstein-shell-v9';
 const SHELL = ['/', '/static/manifest.webmanifest', '/static/icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
