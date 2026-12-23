@@ -132,6 +132,49 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual(result["status"], "INSUFFICIENT_CALIBRATION")
 
+    def test_ablation_reconstructs_baseline_and_challenger_exactly(self):
+        agents = [
+            {"agent_id": "core:10", "group": "core", "p_even": 0.9, "ensemble_weight": 0.75},
+            {"agent_id": "core:25", "group": "core", "p_even": 0.1, "ensemble_weight": 0.25},
+            {"agent_id": "direction:10", "group": "direction", "p_even": 0.8},
+            {"agent_id": "direction:25", "group": "direction", "p_even": 0.6},
+            {"agent_id": "counter:10", "group": "counter", "p_even": 0.1},
+            {"agent_id": "counter:25", "group": "counter", "p_even": 0.3},
+        ]
+        common = {
+            "actual_parity": "EVEN",
+            "agent_predictions": agents,
+            "council_p_even": 0.9,
+            "council_weight": 0.2,
+        }
+        baseline = {
+            **common,
+            "active_model": "baseline",
+            "agent_weights": {},
+            "baseline_p_even": 0.66,
+            "challenger_p_even": 0.4712,
+            "digit_analyst_delta": 0.01,
+            "p_even": 0.67,
+        }
+        challenger = {
+            **common,
+            "active_model": "challenger",
+            "agent_weights": {
+                "core:10": 0.2, "core:25": 0.8,
+                "direction:10": 0.9, "direction:25": 0.1,
+                "counter:10": 0.2, "counter:25": 0.8,
+            },
+            "baseline_p_even": 0.66,
+            "challenger_p_even": 0.4712,
+            "digit_analyst_delta": 0.01,
+            "p_even": 0.4812,
+        }
+        report = contribution_report([baseline, challenger])
+        self.assertEqual(report["reconstruction_samples"], 2)
+        self.assertEqual(report["reconstruction_status"], "MATCHED")
+        self.assertAlmostEqual(report["reconstruction_mae"], 0.0, places=12)
+        self.assertAlmostEqual(report["reconstruction_max_abs_error"], 0.0, places=12)
+
     def test_ablation_detects_agent_that_hurts_and_never_changes_decision(self):
         rows = []
         for _ in range(40):
