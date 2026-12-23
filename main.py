@@ -2455,7 +2455,7 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
             return (
                 False,
                 "O replay histórico foi aprovado, mas avaliou uma sessão diferente dos pesos ativos. "
-                f"A análise ao vivo começa imediatamente; a aprovação exige {TIME_MACHINE_MIN_TEST} novas previsões fora da amostra.",
+                f"A análise ao vivo começa imediatamente; são necessárias {TIME_MACHINE_MIN_TEST} novas previsões ao vivo fora da amostra para aprovação.",
             )
         return (
             False,
