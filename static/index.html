@@ -1630,9 +1630,12 @@
     if(state.history.length){
       seedNeuralHistory(state.history.slice()).then(async()=>{
         for(let drain=0;drain<10;drain++){
-          const queued=state.neuralQueue;
-          await queued;
-          if(queued===state.neuralQueue&&state.neuralPendingDigits.length===0)break;
+          await processPendingNeuralDigits();
+          if(state.neuralPendingDigits.length===0)break;
+        }
+        if(state.neuralBlocked||state.neuralPendingDigits.length){
+          addLog("Sincronização neural ainda possui ticks pendentes; novas entradas continuam bloqueadas.","warn");
+          return;
         }
         maybeResumeAutoAfterNeuralSync();
       });
@@ -1938,7 +1941,7 @@
   $('retryTradeResults').addEventListener('click',retryBlockedTradeResults);
   window.addEventListener('online',()=>{scheduleTradeOutboxRetry(0);superviseDemoConnectionOnReturn();});
   function superviseDemoConnectionOnReturn(){
-    if(document.visibilityState!=="visible"||!state.auto||state.paused||state.manualDisconnect||state.mode!=="demo")return;
+    if(document.visibilityState!=="visible"||!state.auto||state.paused||state.manualDisconnect||!state.demoAuth)return;
     requestScreenWakeLock();
     const socketState=state.ws?state.ws.readyState:WebSocket.CLOSED;
     const tickAge=state.lastTickAt?Date.now()-state.lastTickAt:Infinity;
@@ -1949,16 +1952,17 @@
     }else if(socketState===WebSocket.CLOSED){
       state.autoResumeAfterNeuralRecovery=true;
       addLog("Painel voltou ao primeiro plano e não encontrou WebSocket ativo. Solicitando reconexão DEMO.","warn");
+      if(state.reconnectTimer){clearTimeout(state.reconnectTimer);state.reconnectTimer=null;}
       scheduleReconnect("demo");
     }
   }
   window.addEventListener("error",event=>{
-    const message=String(event.message||"erro JavaScript não identificado").replace(/Bearer\\s+[^\\s]+/gi,"Bearer [oculto]").slice(0,180);
+    const message=String(event.message||"erro JavaScript não identificado").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
     addLog("ERRO INTERNO DO PAINEL: "+message,"warn");
   });
   window.addEventListener("unhandledrejection",event=>{
     const reason=event.reason;
-    const message=String(reason&&reason.message?reason.message:reason||"falha assíncrona não identificada").replace(/Bearer\\s+[^\\s]+/gi,"Bearer [oculto]").slice(0,180);
+    const message=String(reason&&reason.message?reason.message:reason||"falha assíncrona não identificada").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
     addLog("FALHA ASSÍNCRONA DO PAINEL: "+message,"warn");
   });
   window.addEventListener("pageshow",()=>superviseDemoConnectionOnReturn());
