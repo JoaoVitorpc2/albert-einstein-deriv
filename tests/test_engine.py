@@ -14,6 +14,85 @@ class EinsteinEngineTests(unittest.TestCase):
         self.client_id = "testclient123"
         self.symbol = "R_10"
 
+
+    def test_time_machine_gate_requires_active_model_and_all_oos_thresholds(self):
+        report = {
+            "passed": True,
+            "validates_active_model": True,
+            "method": "walk_forward_prequential",
+            "test_forecasts": 250,
+            "decisive_forecasts": 120,
+            "test_brier": 0.24,
+            "wilson_lower_95": 0.51,
+        }
+        allowed, _ = main._time_machine_trade_gate(report)
+        self.assertTrue(allowed)
+
+        diagnostic_only = dict(report, validates_active_model=False)
+        self.assertFalse(main._time_machine_trade_gate(diagnostic_only)[0])
+        too_few = dict(report, test_forecasts=249)
+        self.assertFalse(main._time_machine_trade_gate(too_few)[0])
+        too_few_decisions = dict(report, decisive_forecasts=99)
+        self.assertFalse(main._time_machine_trade_gate(too_few_decisions)[0])
+        weak_brier = dict(report, test_brier=0.25)
+        self.assertFalse(main._time_machine_trade_gate(weak_brier)[0])
+        weak_wilson = dict(report, wilson_lower_95=0.50)
+        self.assertFalse(main._time_machine_trade_gate(weak_wilson)[0])
+
+    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model(self):
+        digits = [
+            (index % 2) * 2 + (0 if index % 2 == 0 else 1)
+            for index in range(600)
+        ]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        first_seed = session.seed(digits)
+        self.assertTrue(first_seed["time_machine"]["passed"])
+        self.assertTrue(first_seed["time_machine"]["validates_active_model"])
+
+        second_seed = session.seed(digits)
+        self.assertTrue(second_seed["time_machine"]["passed"])
+        self.assertFalse(second_seed["time_machine"]["validates_active_model"])
+        self.assertEqual(len(session.ensemble_rolling), 0)
+
+        result = session.process_tick(1, 0)
+        self.assertFalse(result["eligible_for_demo_trade"])
+        self.assertIn("250 novas previsões ao vivo", result["trade_block_reason"])
+
+    def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
+        rng = random.Random(811)
+        digits = [rng.randrange(10) for _ in range(500)]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        seed_info = session.seed(digits)
+        self.assertFalse(seed_info["time_machine"]["passed"])
+        self.assertEqual(len(session.ensemble_rolling), 0)
+
+        for seq in range(1, 252):
+            session.process_tick(seq, rng.randrange(10))
+
+        report = session.time_machine_report
+        self.assertEqual(report["method"], "live_prequential_monitor")
+        self.assertEqual(report["test_forecasts"], 250)
+        self.assertTrue(report["validates_active_model"])
+
+    def test_trade_block_reason_enforces_network_warmup_and_time_machine(self):
+        base = dict(
+            math_ok=True, tick_gaps=0, full_ensemble=True,
+            all_models_ready=False, ensemble_n=10,
+            recent_brier=None, decision="EVEN",
+            votes_even=4, votes_odd=2, votes_required=4,
+            require_brier_improvement=False, time_machine_ok=True,
+            time_machine_reason="Máquina do Tempo ainda não aprovada.",
+            brier_pass=True,
+        )
+        warmup_reason = main._trade_block_reason(**base)
+        self.assertIn("50 avaliações reais", warmup_reason)
+
+        base["all_models_ready"] = True
+        base["ensemble_n"] = 250
+        base["time_machine_ok"] = False
+        machine_reason = main._trade_block_reason(**base)
+        self.assertIn("Máquina do Tempo", machine_reason)
+
     def test_feature_vectors_accept_progressive_long_context(self):
         history = [i % 10 for i in range(250)]
         for window in main.WINDOWS:
@@ -36,6 +115,9 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertGreaterEqual(report["training_ticks"], 350)
         self.assertGreaterEqual(report["test_forecasts"], 250)
         self.assertTrue(report["passed"])
+        self.assertTrue(report["validates_active_model"])
+        self.assertEqual(session.time_machine_report["validation_scope"], "walk_forward_adopted_as_active_model")
+        self.assertEqual(len(session.ensemble_rolling), 0)
         self.assertIn("digit_analyst", report)
         self.assertEqual(report["digit_analyst"]["samples"], 250)
         self.assertEqual(report["digit_analyst"]["minimum_samples"], 250)
@@ -53,6 +135,7 @@ class EinsteinEngineTests(unittest.TestCase):
         # Random streams are not guaranteed to fail every sample, but this fixed
         # deterministic fixture must not be labelled a predictive edge.
         self.assertFalse(report["passed"])
+        self.assertTrue(report["validates_active_model"])
 
     def test_state_round_trip_preserves_council_and_time_machine(self):
         rng = random.Random(9)
@@ -62,6 +145,7 @@ class EinsteinEngineTests(unittest.TestCase):
         restored = main.NeuralSession.from_state_dict(session.state_dict())
         self.assertEqual(restored.council.n, session.council.n)
         self.assertEqual(restored.time_machine_report["method"], "walk_forward_prequential")
+        self.assertTrue(restored.time_machine_report["validates_active_model"])
         self.assertEqual(restored.digit_analyst.total_evaluated, session.digit_analyst.total_evaluated)
         self.assertEqual(list(restored.digit_analyst.transition_pairs), list(session.digit_analyst.transition_pairs))
         self.assertEqual(len(restored.history), len(session.history))
