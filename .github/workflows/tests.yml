@@ -40,6 +40,6 @@ jobs:
           PY
           for file in /tmp/albert-einstein-*.js; do node --check "$file"; done
       - name: Compile backend
-        run: python -m py_compile main.py einstein_auditor.py digit_analyst.py
+        run: python -m py_compile main.py einstein_auditor.py digit_analyst.py server_runner.py
       - name: Run engine and auditor tests
         run: python -m unittest discover -s tests -v
