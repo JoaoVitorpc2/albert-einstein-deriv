@@ -1567,7 +1567,8 @@
           addLog('A Deriv limitou a frequência. O bot aguardará 30 segundos antes de tentar novamente.','warn');
         }
         if(state.pendingProposal)state.pendingProposal=null;
-        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();updateResetPLButton();}
+        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
+        updateResetPLButton();
         return;
       }
       if(data.msg_type==='history'){onHistory(data);return;}
@@ -1606,6 +1607,7 @@
       }
       state.ws=null;clearConnectionTimers();setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
+      updateResetPLButton();
       addLog('Conexão encerrada. O bot tentará restabelecer o fluxo automaticamente.','warn');
       scheduleReconnect(closedMode);
     };
