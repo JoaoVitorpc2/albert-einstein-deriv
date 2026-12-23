@@ -521,6 +521,14 @@ class DemoRunner:
         return settings
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
+        # Reconfirma o comando mais recente antes de solicitar proposta/compra.
+        lease = await self.get_lease()
+        if lease is None:
+            return
+        self.desired_state = str(lease.get("desired_state", "PAUSED")).upper()
+        self.config = lease.get("settings", self.config)
+        if self.desired_state != "RUNNING":
+            return
         state = self.session["state"]
         if self.active_contract or state.get("buyUncertain"):
             return
@@ -606,6 +614,15 @@ class DemoRunner:
         if ask is None or payout is None or ask <= 0 or payout <= 0 or not proposal_id:
             return
         if ask > amount + 0.01 or self.balance is None or ask > self.balance:
+            return
+        # Uma pausa pode ter chegado enquanto a Deriv calculava a proposta.
+        lease = await self.get_lease()
+        if lease is None:
+            return
+        self.desired_state = str(lease.get("desired_state", "PAUSED")).upper()
+        self.config = lease.get("settings", self.config)
+        if self.desired_state != "RUNNING":
+            await self.update("PAUSED")
             return
         meta = {
             "type": contract_type,
