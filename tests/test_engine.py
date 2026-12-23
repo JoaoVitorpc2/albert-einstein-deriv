@@ -15,6 +15,16 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
+    def test_replay_defers_full_supervisor_until_oos_block_is_complete(self):
+        session = main.NeuralSession(
+            self.client_id, self.symbol,
+            enable_shadow=True,
+            enable_intelligence_monitor=False,
+        )
+        result = session.process_tick(1, 2)
+        self.assertEqual(result["intelligence"]["status"], "DEFERRED_REPLAY_DIAGNOSTIC")
+        self.assertFalse(session.enable_intelligence_monitor)
+
     def test_time_machine_is_diagnostic_only_and_never_blocks_entries(self):
         self.assertTrue(main._time_machine_trade_gate(None)[0])
         self.assertTrue(main._time_machine_trade_gate({})[0])
