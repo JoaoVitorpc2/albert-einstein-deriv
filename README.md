@@ -129,6 +129,14 @@ No servidor, a tabela `trade_outcomes` usa a chave única `(client_id, symbol, c
 
 A fila depende do armazenamento local do mesmo navegador e perfil. Ela não executa tarefas enquanto o navegador/PWA está totalmente encerrado; nessa situação, os resultados permanecem guardados e serão reenviados quando o painel for aberto novamente. Limpar os dados do site ou trocar de navegador/dispositivo pode apagar a cópia local ainda não confirmada. A fila é uma proteção contra falhas temporárias, não substitui um PostgreSQL durável.
 
+## Resultado da sessão e identidade visual
+
+O cartão **Resultado da sessão · P/L** possui a ação **Zerar P/L**. A confirmação zera somente o P/L local daquela combinação de conta DEMO e ativo, grava o novo valor no armazenamento do navegador e pausa a automação. O saldo da conta Deriv, contratos já executados, contagem de operações, vitórias/derrotas, nível do martingale, histórico, pesos, previsões e memória financeira do Professor Einstein não são apagados. Como o limite de perda da sessão usa o P/L, a referência desse limite também recomeça em zero; revise o limite e reative o bot manualmente.
+
+O botão fica indisponível enquanto houver uma proposta, compra pendente ou contrato aberto, para não dividir o resultado de uma operação em duas sessões.
+
+A interface usa um layout de terminal de negociação inspirado em padrões visuais da Deriv (barra de mercado, navegação, painel principal e controles laterais), mantendo o nome e a identidade próprios do Albert Einstein AI. Não replica o logotipo ou uma cópia pixel a pixel da plataforma Deriv.
+
 ## Recuperação automática do motor neural
 
 As rotas de replay, previsão, auditoria e gravação que executam cálculo de CPU ou I/O síncrono são handlers `def` do FastAPI. Assim, o framework as despacha no thread pool em vez de bloquear o event loop que atende o health check e outras conexões.
