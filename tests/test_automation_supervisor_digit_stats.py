@@ -73,11 +73,32 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn('id="digitStatsAsset"', self.html)
         self.assertIn('id="digitStatsTotal"', self.html)
         renderer = self.block("function renderDigitStats(){", "function renderDigits(){")
-        self.assertIn("state.history.slice(-1000)", renderer)
+        self.assertIn("state.history.slice(-windowSize)", renderer)
+        self.assertIn("state.digitStatsWindow", renderer)
         self.assertIn("Array(10).fill(0)", renderer)
         self.assertIn("state.symbol", renderer)
         self.assertIn("counts.map((count,digit)", renderer)
 
+    def test_six_user_selectable_stat_windows_are_present(self):
+        self.assertIn("const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];", self.html)
+        for size in (25, 50, 75, 100, 250, 1000):
+            self.assertIn(f'data-digit-window="{size}"', self.html)
+        self.assertIn('id="digitStatsWindowOptions"', self.html)
+
+    def test_selected_window_is_persisted_and_restored(self):
+        self.assertIn("const DIGIT_STATS_WINDOW_KEY=", self.html)
+        self.assertIn("localStorage.getItem(DIGIT_STATS_WINDOW_KEY)", self.html)
+        self.assertIn("localStorage.setItem(DIGIT_STATS_WINDOW_KEY,String(selected))", self.html)
+        self.assertIn("DIGIT_STATS_WINDOWS.includes(savedDigitWindow)", self.html)
+
+    def test_window_selector_updates_aria_state_and_redraws_selected_sample(self):
+        setter = self.block("function setDigitStatsWindow(windowSize){", "function renderDigitStats(){")
+        self.assertIn("updateDigitStatsWindowControls();", setter)
+        self.assertIn("renderDigitStats();", setter)
+        self.assertIn('button.setAttribute("aria-pressed",selected?"true":"false")', self.html)
+        renderer = self.block("function renderDigitStats(){", "function renderDigits(){")
+        self.assertIn("state.history.slice(-windowSize)", renderer)
+        self.assertIn('windowSize.toLocaleString("pt-BR")', renderer)
     def test_digit_bars_have_ten_color_palette_and_refresh_with_digit_strip(self):
         self.assertIn("const DIGIT_STAT_COLORS=[", self.html)
         self.assertIn(".digit-stat-fill", self.html)
