@@ -2422,10 +2422,15 @@ class NeuralSession:
         session.math_errors = max(0, int(data.get("math_errors", 0)))
         stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
         if stored_trade_policy < TRADE_POLICY_VERSION:
-            # Migra a politica antiga: Brier passa a ser um filtro opcional,
-            # nao um bloqueio padrao para o modo de alta frequencia em DEMO.
-            session.require_brier_improvement = False
-            session.brier_policy_initialized = False
+            # A política nova endurece a autorização pela Máquina do Tempo,
+            # mas preserva uma preferência Brier que o usuário configurou
+            # explicitamente. Estados antigos sem escolha explícita continuam opcionais.
+            explicit_brier_policy = bool(data.get("brier_policy_initialized", False))
+            session.require_brier_improvement = (
+                bool(data.get("require_brier_improvement", False))
+                if explicit_brier_policy else False
+            )
+            session.brier_policy_initialized = explicit_brier_policy
         else:
             session.require_brier_improvement = bool(data.get("require_brier_improvement", False))
             session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
