@@ -48,6 +48,9 @@ class EinsteinEngineTests(unittest.TestCase):
         report = session.seed(digits)["time_machine"]
         self.assertTrue(report["passed"])
         self.assertGreater(report["test_forecasts"], 0)
+        self.assertGreater(report["intelligence"]["contribution"]["reconstruction_samples"], 0)
+        self.assertEqual(report["intelligence"]["contribution"]["reconstruction_status"], "MATCHED")
+        self.assertLessEqual(report["intelligence"]["contribution"]["reconstruction_max_abs_error"], 1e-6)
         self.assertNotIn("test_brier", report)
         self.assertNotIn("wilson_lower_95", report)
         self.assertNotIn("minimum_test_forecasts", report)
