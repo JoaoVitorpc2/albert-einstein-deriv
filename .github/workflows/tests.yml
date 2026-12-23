@@ -28,6 +28,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Test structured frontend event messages
+        run: node tests/test_event_log_formatting.js
       - name: Validate browser JavaScript
         run: |
           python - <<'PY'
