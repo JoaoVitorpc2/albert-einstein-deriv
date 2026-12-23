@@ -1,3 +1,11 @@
+envVarGroups:
+  - name: albert-einstein-runner-secrets
+    envVars:
+      - key: RUNNER_ENCRYPTION_KEY
+        generateValue: true
+      - key: RUNNER_INTERNAL_SECRET
+        generateValue: true
+
 services:
   - type: web
     name: albert-einstein-deriv
@@ -6,6 +14,21 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
+    envVarGroups:
+      - albert-einstein-runner-secrets
     envVars:
       - key: DATABASE_URL
         sync: false
+
+  - type: worker
+    name: albert-einstein-deriv-worker
+    runtime: python
+    region: oregon
+    plan: 0.5c-512mb
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server_runner.py
+    envVarGroups:
+      - albert-einstein-runner-secrets
+    envVars:
+      - key: RUNNER_API_URL
+        value: https://albert-einstein-deriv.onrender.com
