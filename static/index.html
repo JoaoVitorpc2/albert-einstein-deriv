@@ -266,6 +266,22 @@
           </div>
           <div class="digit-stats-grid" id="digitStatsChart"><div class="muted">Aguardando os primeiros ticks.</div></div>
           <p class="digit-stats-note" id="digitStatsNote">Frequência real dos últimos 1.000 ticks recebidos deste ativo. As barras são atualizadas a cada novo dígito.</p>
+          <div class="corr-section" id="digitAnalystPanel" aria-live="polite">
+            <div class="digit-stats-head">
+              <div><strong>Analista Estatístico Einstein</strong><small>Distribuição, transições, entropia e validação independente</small></div>
+              <span class="tag" id="digitAnalystStatus">AQUECIMENTO</span>
+            </div>
+            <div class="corr-module-grid" id="digitAnalystMetrics">
+              <div class="muted">Aguardando análise estatística do servidor.</div>
+            </div>
+            <div class="corr-module-grid" id="digitAnalystWindows"></div>
+            <div class="hint">Distribuição percentual de cada dígito nas seis janelas · H = entropia normalizada (0 = concentrada; 1 = uniforme)</div>
+            <div class="corr-scroll" id="digitAnalystDistributionTable"></div>
+            <div class="notice" id="digitAnalystDetails">O analista compara as seis janelas, calcula transições e mede irregularidades sem presumir que o passado determine o próximo dígito.</div>
+            <div class="hint">Matriz de transições: linha = dígito anterior; coluna = próximo dígito</div>
+            <div class="corr-scroll" id="digitTransitionMatrix"></div>
+            <p class="hint" id="digitAnalystNote">A influência na probabilidade permanece desligada até obter evidência prequential suficiente fora da amostra.</p>
+          </div>
         </div>
       </section>
 
@@ -994,7 +1010,130 @@
     const provisionalNote=ready?'':`<div class="notice warning">Matriz provisória: ${samples}/${min} observações completas. Use a leitura com cautela; o diagnóstico só será classificado após ${min} previsões pareadas.</div>`;
     container.innerHTML=provisionalNote+matrices+`<div class="corr-section"><div class="hint" style="margin:0 0 6px">Contribuição individual (leave-one-out)</div><div class="corr-module-grid">${cards||'<div class="muted">Sem métricas individuais.</div>'}</div></div><div class="corr-legend"><span class="corr-low">● Baixa associação</span><span class="corr-medium">● Associação moderada</span><span class="corr-strong">● Associação elevada</span></div>`;
   }
+  function renderDigitAnalyst(report){
+    const status=$('digitAnalystStatus');
+    const metrics=$('digitAnalystMetrics');
+    const windowsPanel=$('digitAnalystWindows');
+    const details=$('digitAnalystDetails');
+    const note=$('digitAnalystNote');
+    const distributionTable=$('digitAnalystDistributionTable');
+    const transitionTable=$('digitTransitionMatrix');
+    if(!status||!metrics||!windowsPanel||!details||!note||!distributionTable||!transitionTable)return;
+    const addCard=(parent,title,value,detail)=>{
+      const card=document.createElement('div');
+      card.className='corr-module';
+      const heading=document.createElement('b');
+      heading.textContent=String(title);
+      const primary=document.createElement('small');
+      primary.textContent=String(value);
+      const secondary=document.createElement('small');
+      secondary.textContent=String(detail||'');
+      card.append(heading,primary,secondary);
+      parent.appendChild(card);
+    };
+    const renderMatrix=(container,captionText,headers,rows)=>{
+      const table=document.createElement('table');
+      table.className='corr-table';
+      table.style.minWidth=(headers.length*48)+'px';
+      const caption=document.createElement('caption');
+      caption.textContent=captionText;
+      table.appendChild(caption);
+      const head=document.createElement('thead');
+      const headRow=document.createElement('tr');
+      headers.forEach(label=>{
+        const cell=document.createElement('th');
+        cell.scope='col';
+        cell.textContent=String(label);
+        headRow.appendChild(cell);
+      });
+      head.appendChild(headRow);
+      table.appendChild(head);
+      const body=document.createElement('tbody');
+      rows.forEach(row=>{
+        const tr=document.createElement('tr');
+        row.forEach((value,index)=>{
+          const cell=document.createElement(index===0?'th':'td');
+          if(index===0)cell.scope='row';
+          cell.textContent=String(value);
+          tr.appendChild(cell);
+        });
+        body.appendChild(tr);
+      });
+      table.appendChild(body);
+      container.replaceChildren(table);
+    };
+    if(!report||typeof report!=='object'){
+      status.textContent='AQUECIMENTO';
+      metrics.replaceChildren();
+      windowsPanel.replaceChildren();
+      distributionTable.replaceChildren();
+      transitionTable.replaceChildren();
+      details.textContent='Aguardando dados estatísticos do servidor.';
+      note.textContent='A análise não interfere nos agentes enquanto não houver validação fora da amostra.';
+      return;
+    }
+    const fmt=(value,digits=3)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const pct=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const learning=report.learning||{};
+    const transitions=report.transitions||{};
+    const irregularities=report.irregularities||{};
+    const label=learning.status==='VALIDATED'?'VALIDADO':learning.status==='NOT_VALIDATED'?'SEM VANTAGEM DEMONSTRADA':'AQUECIMENTO';
+    status.textContent=label;
+    metrics.replaceChildren();
+    addCard(metrics,'Entropia dos dígitos',fmt((report.windows||[]).find(x=>Number(x.window)===1000)?.normalized_entropy,3)+' / 1','Próximo de 1 = distribuição mais uniforme; não é probabilidade de acerto.');
+    const transitionProbability=Number(transitions.samples||0)>0?pct(transitions.smoothed_p_even):'—';
+    addCard(metrics,'Transições condicionais',String(Number(transitions.samples||0))+' amostras','Dígito atual: '+(transitions.condition_digit??'—')+' · PAR suavizado: '+transitionProbability+' · '+(transitions.status==='INSUFFICIENT'?'amostra insuficiente (menos de 30)':'amostra descritiva mínima atingida'));
+    addCard(metrics,'Irregularidade recente',String(Number(irregularities.current_digit_streak||0))+' repetição(ões) do dígito atual','Sequência de paridade: '+Number(irregularities.current_parity_streak||0)+' · maior desvio por dígito: '+fmt(irregularities.max_digit_deviation_pp,1)+' p.p.');
+    addCard(metrics,'Validação prequential',String(Number(learning.samples||0))+' / '+String(Number(learning.minimum_samples||250)),'Melhoria média Brier: '+fmt(learning.mean_brier_improvement,5)+' · limite inferior 95%: '+fmt(learning.lower_95,5));
+    addCard(metrics,'Influência nesta previsão',pct(report.forecast?.blend_weight||0),'Limite máximo: 5% · decisão direcional continua exigindo quorum principal 4/6.');
+    addCard(metrics,'Lacunas de ticks',String(Number(irregularities.tick_gaps||0)),'Se houver lacuna, a transição entre ticks não é inventada.');
+    windowsPanel.replaceChildren();
+    (Array.isArray(report.windows)?report.windows:[]).forEach(item=>{
+      const counts=Array.isArray(item.counts)?item.counts:[];
+      const hasSamples=Number(item.samples||0)>0;
+      const maxDigit=hasSamples&&counts.length?counts.indexOf(Math.max(...counts)):'—';
+      const maxShare=hasSamples?pct(counts[maxDigit]/item.samples):'—';
+      addCard(windowsPanel,'Janela '+Number(item.window).toLocaleString('pt-BR'),
+        String(Number(item.samples||0))+' amostras · H '+fmt(item.normalized_entropy,3),
+        'Mais frequente: '+maxDigit+' ('+maxShare+') · desvio máximo '+fmt(item.max_digit_deviation_pp,1)+' p.p.');
+    });
+    const windowRows=Array.isArray(report.windows)?report.windows:[];
+    const distributionRows=Array.from({length:10},(_,digit)=>[
+      digit,
+      ...windowRows.map(item=>{
+        const value=Number(item.samples||0)>0&&Array.isArray(item.percentages)?item.percentages[digit]:null;
+        return value===null||value===undefined? '—' : fmt(value,1)+'%';
+      })
+    ]);
+    renderMatrix(
+      distributionTable,
+      'Participação percentual por dígito e janela',
+      ['Dígito',...windowRows.map(item=>Number(item.window).toLocaleString('pt-BR'))],
+      distributionRows
+    );
+    const comparisons=(Array.isArray(report.comparisons)?report.comparisons:[]).slice().sort((a,b)=>Number(b.total_variation||0)-Number(a.total_variation||0));
+    const comparisonText=comparisons.length
+      ?comparisons.map(item=>Number(item.window)+' vs '+Number(item.reference_window)+': '+fmt(item.total_variation,3)+' ('+String(item.difference_level||'')+')').join(' · ')
+      :'Ainda não há amostras suficientes para comparar as janelas.';
+    const digitCounts=Array.isArray(transitions.digit_counts)?transitions.digit_counts:[];
+    const transitionText=digitCounts.map((count,digit)=>digit+': '+Number(count||0)).join(' · ')||'Sem transições disponíveis.';
+    details.textContent='Comparação entre janelas (distância de variação total): '+comparisonText+'. Transições depois do dígito '+(transitions.condition_digit??'—')+': '+transitionText+'.';
+    const transitionMatrix=Array.isArray(transitions.matrix)?transitions.matrix:[];
+    const transitionRows=Array.from({length:10},(_,previous)=>{
+      const row=Array.isArray(transitionMatrix[previous])?transitionMatrix[previous]:[];
+      return [previous,...Array.from({length:10},(_,following)=>Number(row[following]||0))];
+    });
+    renderMatrix(
+      transitionTable,
+      'Contagem observada do próximo dígito condicionada ao dígito anterior',
+      ['De / Para',0,1,2,3,4,5,6,7,8,9],
+      transitionRows
+    );
+    note.textContent=String(learning.reason||'Aguardando validação.')+' A comparação entre janelas sobrepostas é descritiva, não um teste de significância. Frequência baixa ou alta não significa que um dígito esteja atrasado ou prestes a aparecer.';
+  }
+
   function renderNeuralModules(result){
+    renderDigitAnalyst(result?.digit_analyst||state.neuralResult?.digit_analyst);
     const container=$('neuralWindows');
     renderTimeMachine(result?.time_machine);
     renderEinsteinCouncil(result?.council,result?.ensemble);

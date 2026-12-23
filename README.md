@@ -10,6 +10,14 @@ O motor possui 18 MLPs online independentes (19 entradas, 8 neurônios ocultos e
 
 Os seis agentes principais preservam o quorum direcional original: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência; eles não criam uma segunda regra de entrada.
 
+### Analista Estatístico Einstein — leitura de dígitos
+
+O analista estatístico acompanha, separadamente da janela escolhida no gráfico, as seis janelas de 25, 50, 75, 100, 250 e 1.000 dígitos. Em cada uma calcula contagens de 0 a 9, percentuais, entropia de Shannon (normalizada), concentração/desvio em relação à distribuição uniforme e sequências de paridade. Compara as janelas usando distância de variação total; como as janelas móveis se sobrepõem, essas diferenças são **descritivas**, não testes de significância nem evidência isolada de tendência.
+
+A matriz 10×10 registra o dígito seguinte observado após cada dígito anterior. A estimativa condicional usa suavização Beta(10,10), reduzindo extremos de amostras curtas; a mistura candidata exige pelo menos 30 transições anteriores para o dígito condicionante. O painel apresenta uma tabela percentual dígito × janela e uma matriz visual 10×10 de transições, informa o número de transições e evita atravessar lacunas de sequência. Frequências passadas não significam que um dígito esteja atrasado ou prestes a aparecer.
+
+O módulo avalia em paralelo uma mistura candidata de 5% (analista + 95% probabilidade-base) contra a probabilidade-base em previsões pareadas e cronológicas. A estimativa do analista isolado é exibida apenas como diagnóstico. Cada previsão é congelada antes do tick-alvo; só recebe resultado depois que o tick real chega. No replay histórico, a validação do analista é zerada na fronteira do bloco de teste temporal, preservando o treino anterior e pontuando somente os resultados posteriores. São necessários pelo menos 250 resultados OOS, melhoria média de Brier de pelo menos 0,002 e limite inferior do intervalo Newey–West HAC de 95% (até 10 defasagens) acima de 0,001 para ativar a contribuição. A influência máxima é 5% da probabilidade, e um rollback automático remove a influência se a evidência se inverter. O quorum direcional principal de 4/6 permanece intacto; o analista não adiciona votos e não cria uma regra separada de operação. O estado, transições e validação são gravados junto com o estado neural existente em `neural_states`, sem tabela ou segredo adicional.
+
 ### Conselho Einstein e aprendizado contextual
 
 O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real, e pode recomendar abstenção, mas não inverter sozinho a direção aprovada pelo quorum 4/6.
@@ -59,6 +67,7 @@ A promoção do desafiante altera apenas a combinação probabilística; o quoru
 ```text
 Albert_Einstein_Deriv/
 ├── main.py
+├── digit_analyst.py
 ├── requirements.txt
 ├── render.yaml
 ├── Procfile
