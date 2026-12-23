@@ -72,6 +72,22 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertEqual(reference["samples"], 50)
         self.assertLess(reference["lower_probability"], reference["point_probability"])
 
+    def test_ev_calibration_never_mixes_even_and_odd_decisions(self):
+        rows = [_row(0.8, True, decision="EVEN") for _ in range(35)]
+        rows += [_row(0.8, False, decision="ODD") for _ in range(35)]
+        even_reference = expected_value_reference(
+            rows, 0.8, predicted_decision="EVEN", minimum_samples=30
+        )
+        odd_reference = expected_value_reference(
+            rows, 0.8, predicted_decision="ODD", minimum_samples=30
+        )
+        self.assertTrue(even_reference["ready"])
+        self.assertTrue(odd_reference["ready"])
+        self.assertEqual(even_reference["samples"], 35)
+        self.assertEqual(odd_reference["samples"], 35)
+        self.assertAlmostEqual(even_reference["point_probability"], 1.0)
+        self.assertAlmostEqual(odd_reference["point_probability"], 0.0)
+
     def test_ev_formula_uses_gross_payout_minus_entry_cost(self):
         reference = {"ready": True, "lower_probability": 0.60}
         passed = expected_value_gate(reference, ask_price=1.0, gross_payout=2.0)
