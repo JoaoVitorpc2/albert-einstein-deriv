@@ -129,6 +129,16 @@ No servidor, a tabela `trade_outcomes` usa a chave única `(client_id, symbol, c
 
 A fila depende do armazenamento local do mesmo navegador e perfil. Ela não executa tarefas enquanto o navegador/PWA está totalmente encerrado; nessa situação, os resultados permanecem guardados e serão reenviados quando o painel for aberto novamente. Limpar os dados do site ou trocar de navegador/dispositivo pode apagar a cópia local ainda não confirmada. A fila é uma proteção contra falhas temporárias, não substitui um PostgreSQL durável.
 
+## Recuperação automática do motor neural
+
+As rotas de replay, previsão, auditoria e gravação que executam cálculo de CPU ou I/O síncrono são handlers `def` do FastAPI. Assim, o framework as despacha no thread pool em vez de bloquear o event loop que atende o health check e outras conexões.
+
+Se uma chamada do motor neural falhar ou uma resposta indicar dessincronização, o painel pausa imediatamente novas entradas e verifica `/api/health` com timeout e espera progressiva (até 30 segundos). Quando o serviço volta, envia os últimos 1.000 dígitos conhecidos para `/api/neural/seed`, reconstrói o contexto e processa os ticks acumulados. A operação automática DEMO só é retomada após confirmação da sincronização; se ela não for possível, o bot permanece bloqueado e continua tentando.
+
+A conexão WebSocket com a Deriv também usa novas tentativas automáticas com espera progressiva. Erros de autenticação/permissão (HTTP 400, 401 ou 403) não são repetidos indefinidamente porque exigem revisar o PAT ou a conta. O PAT permanece apenas em memória e precisa ser informado novamente se a página for fechada ou recarregada.
+
+Essa recuperação não pode obrigar o Render, o Neon ou a Deriv a ficar disponíveis; a proteção é bloquear operações enquanto a sincronização não estiver comprovada. Ela também não garante lucro nem remove o risco do martingale configurado.
+
 ## Segurança
 
 - A aplicação aceita apenas contas DEMO na rota de autenticação de negociação.
