@@ -64,7 +64,7 @@ MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 5
-TRADE_POLICY_VERSION = 5
+TRADE_POLICY_VERSION = 6
 ROLLING_SIZE = 250
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
@@ -1089,9 +1089,13 @@ class ContextualBandit:
 
 
 class NeuralSession:
-    def __init__(self, client_id: str, symbol: str, *, enable_shadow: bool = True) -> None:
+    def __init__(
+        self, client_id: str, symbol: str, *, enable_shadow: bool = True,
+        enable_live_time_machine_monitor: bool = True,
+    ) -> None:
         self.client_id = client_id
         self.symbol = symbol
+        self.enable_live_time_machine_monitor = bool(enable_live_time_machine_monitor)
         self.history: deque[int] = deque(maxlen=1000)
         self.models = {
             window: OnlineMLP(window, f"{client_id}:{symbol}:{window}:v3-specialized")
@@ -1146,6 +1150,13 @@ class NeuralSession:
         # funciona como auditoria independente e nao sobrescreve os pesos atuais.
         replay_started = time.perf_counter()
         tm = self._run_time_machine(clean_digits, adopt=not had_previous_state)
+        tm["validates_active_model"] = bool(
+            not had_previous_state and tm.get("adopted_as_initial_training")
+        )
+        tm["validation_scope"] = (
+            "walk_forward_adopted_as_active_model"
+            if tm["validates_active_model"] else "historical_diagnostic_only"
+        )
         self.time_machine_report = tm
 
         self.history.clear()
@@ -1162,6 +1173,9 @@ class NeuralSession:
         self.resync_count += 1
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
+        # Nenhum resultado do replay/treino pode ser reutilizado como amostra
+        # de validacao ao vivo. O monitor so recomeca com previsoes apos este seed.
+        self.ensemble_rolling.clear()
         self.updated_at = time.time()
         return {
             "resumed": had_previous_state,
@@ -1180,7 +1194,10 @@ class NeuralSession:
         # 100 resultados futuros; ambos sao separados por tempo, nunca aleatoriamente.
         can_validate = total >= TIME_MACHINE_MIN_TRAIN_FEEDBACK + TIME_MACHINE_MIN_TEST + MIN_HISTORY_CONTEXT
         split = min(max(MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK, int(total * 0.55)), total - TIME_MACHINE_MIN_TEST) if can_validate else total
-        shadow = NeuralSession(f"{self.client_id}-time-machine", self.symbol, enable_shadow=False)
+        shadow = NeuralSession(
+            f"{self.client_id}-time-machine", self.symbol,
+            enable_shadow=False, enable_live_time_machine_monitor=False,
+        )
         oos_rows: list[dict[str, Any]] = []
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0, "brier": 0.0} for w in WINDOWS}
         for index, digit in enumerate(replay_digits):
@@ -1338,12 +1355,22 @@ class NeuralSession:
             reason = "Monitoramento ao vivo: Wilson 95% ainda nao demonstra taxa decisiva acima de 50%."
         else:
             reason = "Monitoramento ao vivo aprovado: as ultimas 250 previsoes prequential superaram os criterios estatisticos. Isso nao garante o proximo resultado."
+        live_passed = bool(
+            len(probability_rows) >= TIME_MACHINE_MIN_TEST
+            and decisive_n >= 100
+            and test_brier < 0.25
+            and lower is not None and lower > 0.50
+        )
         previous = self.time_machine_report or {}
         self.time_machine_report = {
             **previous,
-            "status": "PASSED" if decisive_n >= 100 and test_brier < 0.25 and lower is not None and lower > 0.50 else "NOT_PASSED",
-            "passed": bool(decisive_n >= 100 and test_brier < 0.25 and lower is not None and lower > 0.50),
+            "status": "PASSED" if live_passed else "NOT_PASSED",
+            "passed": live_passed,
+            "validates_active_model": True,
+            "validation_scope": "live_prequential_active_model",
             "method": "live_prequential_monitor",
+            "minimum_test_forecasts": TIME_MACHINE_MIN_TEST,
+            "minimum_decisive_forecasts": 100,
             "test_forecasts": len(probability_rows),
             "test_accuracy": test_accuracy,
             "test_brier": test_brier,
@@ -1968,7 +1995,8 @@ class NeuralSession:
 
         try:
             resolved_forecast = self._record_previous_outcome(digit)
-            self._refresh_live_validation()
+            if self.enable_live_time_machine_monitor:
+                self._refresh_live_validation()
             self.digit_analyst.observe_digit(int(digit), continuity=not sequence_gap)
             self.history.append(digit)
             modules = self._module_predictions()
@@ -2070,14 +2098,20 @@ class NeuralSession:
                 not self.require_brier_improvement
                 or (recent_brier is not None and recent_brier < 0.25)
             )
-            time_machine_ok = bool(self.time_machine_report and self.time_machine_report.get("passed") is True)
-            # Modo alta frequencia DEMO: a auditoria historica permanece visivel,
-            # mas nao bloqueia indefinidamente um bot de teste quando os dados
-            # sinteticos nao demonstram vantagem estatistica fora da amostra.
+            time_machine_ok, time_machine_reason = _time_machine_trade_gate(
+                self.time_machine_report
+            )
+            # A validacao precisa pertencer aos pesos que realmente estao operando.
+            # Sem aprovacao OOS, aquecimento minimo ou integridade, previsoes seguem
+            # visiveis, mas nenhuma entrada automatica e autorizada.
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
                 and ensemble["full_ensemble"]
+                and all_models_ready
+                and self.ensemble_n >= MIN_TRADE_EVALUATIONS
+                and time_machine_ok
+                and brier_pass
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
             base_trade_reason = _trade_block_reason(
@@ -2092,6 +2126,9 @@ class NeuralSession:
                 votes_odd=int(ensemble["votes_odd"]),
                 votes_required=int(ensemble["votes_required"]),
                 require_brier_improvement=self.require_brier_improvement,
+                time_machine_ok=time_machine_ok,
+                time_machine_reason=time_machine_reason,
+                brier_pass=brier_pass,
             )
             response = {
                 "ok": True,
@@ -2139,7 +2176,10 @@ class NeuralSession:
                     if not time_machine_ok else
                     "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros. A previsão direcional continua seguindo a regra dos agentes 4/6."
                 ),
-                "trade_block_reason": base_trade_reason if not eligible else "Previsão dos agentes autorizada: a execução seguirá o sinal final publicado, sem uma segunda votação.",
+                "trade_block_reason": (
+                    base_trade_reason if not eligible else
+                    "Máquina do Tempo aprovada para o modelo ativo, seis redes aquecidas e votação 4/6 válida. A execução DEMO seguirá o sinal publicado."
+                ),
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
                 "duplicate": False,
@@ -2382,10 +2422,15 @@ class NeuralSession:
         session.math_errors = max(0, int(data.get("math_errors", 0)))
         stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
         if stored_trade_policy < TRADE_POLICY_VERSION:
-            # Migra a politica antiga: Brier passa a ser um filtro opcional,
-            # nao um bloqueio padrao para o modo de alta frequencia em DEMO.
-            session.require_brier_improvement = False
-            session.brier_policy_initialized = False
+            # A política nova endurece a autorização pela Máquina do Tempo,
+            # mas preserva uma preferência Brier que o usuário configurou
+            # explicitamente. Estados antigos sem escolha explícita continuam opcionais.
+            explicit_brier_policy = bool(data.get("brier_policy_initialized", False))
+            session.require_brier_improvement = (
+                bool(data.get("require_brier_improvement", False))
+                if explicit_brier_policy else False
+            )
+            session.brier_policy_initialized = explicit_brier_policy
         else:
             session.require_brier_improvement = bool(data.get("require_brier_improvement", False))
             session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
@@ -2395,26 +2440,76 @@ class NeuralSession:
         return session
 
 
+def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
+    """Autoriza apenas evidencia OOS suficiente e vinculada ao modelo ativo."""
+    if not isinstance(report, dict):
+        return False, "Máquina do Tempo ainda não concluiu uma validação fora da amostra."
+    if report.get("validates_active_model") is not True:
+        if report.get("passed") is True:
+            return (
+                False,
+                "O replay histórico foi aprovado, mas avaliou uma sessão diferente dos pesos ativos. "
+                f"Aguarde {TIME_MACHINE_MIN_TEST} novas previsões ao vivo fora da amostra.",
+            )
+        return (
+            False,
+            "A Máquina do Tempo ainda não validou os pesos ativos. "
+            f"São necessárias {TIME_MACHINE_MIN_TEST} previsões ao vivo fora da amostra após a sincronização.",
+        )
+    if report.get("passed") is not True:
+        reason = str(report.get("reason") or "Os critérios estatísticos ainda não foram atendidos.")
+        return False, f"Máquina do Tempo sem aprovação: {reason}"
+    if report.get("method") not in ("walk_forward_prequential", "live_prequential_monitor"):
+        return False, "Método de validação da Máquina do Tempo não reconhecido; entradas bloqueadas."
+    try:
+        test_n = int(report.get("test_forecasts", 0))
+        decisive_n = int(report.get("decisive_forecasts", 0))
+        test_brier = float(report.get("test_brier"))
+        wilson_lower = float(report.get("wilson_lower_95"))
+    except (TypeError, ValueError, OverflowError):
+        return False, "Relatório da Máquina do Tempo incompleto ou inválido; entradas bloqueadas."
+    if test_n < TIME_MACHINE_MIN_TEST:
+        return False, f"Validação OOS incompleta: {test_n}/{TIME_MACHINE_MIN_TEST} previsões."
+    if decisive_n < 100:
+        return False, f"Amostra decisiva insuficiente: {decisive_n}/100 previsões com voto 4/6."
+    if not math.isfinite(test_brier) or test_brier >= 0.25:
+        return False, "Brier fora da amostra precisa ser inferior a 0,25000."
+    if not math.isfinite(wilson_lower) or wilson_lower <= 0.50:
+        return False, "O limite inferior de Wilson 95% precisa superar 50% nas decisões 4/6."
+    return True, "Máquina do Tempo aprovada para o modelo ativo."
+
+
 def _trade_block_reason(
     *, math_ok: bool, tick_gaps: int, full_ensemble: bool,
     all_models_ready: bool, ensemble_n: int,
     recent_brier: float | None, decision: str,
     votes_even: int, votes_odd: int, votes_required: int,
     require_brier_improvement: bool,
+    time_machine_ok: bool, time_machine_reason: str, brier_pass: bool,
 ) -> str:
     if not math_ok:
-        return "Validador matematico bloqueou o sinal."
+        return "Validador matemático bloqueou o sinal."
     if tick_gaps:
-        return "Existem ticks ausentes; sincronize novamente o historico."
+        return "Existem ticks ausentes; sincronize novamente o histórico."
     if not full_ensemble:
-        return "As seis janelas ainda nao estao prontas; o agente de longo prazo precisa de ate 250 ticks iniciais de contexto."
+        return "As seis janelas ainda não estão prontas; carregue contexto suficiente (até 250 ticks iniciais)."
+    if not all_models_ready or ensemble_n < MIN_TRADE_EVALUATIONS:
+        return (
+            f"Aquecimento neural: cada uma das seis redes precisa de pelo menos "
+            f"{MIN_TRADE_EVALUATIONS} avaliações reais; acumule mais resultados."
+        )
+    if not time_machine_ok:
+        return time_machine_reason
+    if require_brier_improvement and not brier_pass:
+        value = "indisponível" if recent_brier is None else f"{recent_brier:.5f}"
+        return f"Filtro Brier adicional ativado: valor recente {value}; é necessário ficar abaixo de 0,25000."
     if decision not in ("EVEN", "ODD"):
         return (
             f"Previsão aguardando consenso: PAR {votes_even}/6 · ÍMPAR {votes_odd}/6. "
             f"São necessários pelo menos {votes_required}/6 votos para publicar uma direção."
         )
-    side = "PAR" if decision == "EVEN" else "IMPAR"
-    return f"Previsão combinada disponível: {side}; aguardando condições técnicas para enviar a proposta."
+    side = "PAR" if decision == "EVEN" else "ÍMPAR"
+    return f"Previsão combinada disponível: {side}; todos os critérios estatísticos e técnicos foram aprovados para DEMO."
 
 
 # =============================================================================
