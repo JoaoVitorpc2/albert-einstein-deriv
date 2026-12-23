@@ -113,7 +113,7 @@
     .instrument-mark{width:36px;height:36px;border-radius:7px;display:grid;place-items:center;background:#183b38;color:#4bd0c2;font-size:17px;font-weight:900}
     .instrument-copy{display:grid;gap:2px;min-width:0}.instrument-copy span{font-size:9px;color:#929ba2;letter-spacing:.9px;font-weight:800}.instrument-copy strong{font-size:14px;white-space:nowrap}
     .market-select{display:flex;align-items:center;gap:8px;margin-left:12px;padding-left:13px;border-left:1px solid #343a40}.market-select label{margin:0;font-size:10px;white-space:nowrap}.market-select select{width:102px;min-height:36px;padding:7px 28px 7px 9px;font-size:12px}
-    .market-toolbar-meta{display:flex;align-items:center;gap:9px;color:#a4adb3;font-size:11px}.market-live-dot{width:7px;height:7px;border-radius:50%;background:#00c49a;box-shadow:0 0 8px #00c49a55}.toolbar-divider{height:16px;width:1px;background:#3a4046}
+    .market-toolbar-meta{display:flex;align-items:center;gap:9px;color:#a4adb3;font-size:11px}.market-live-dot{width:7px;height:7px;border-radius:50%;background:#77848a}.market-live-dot.on{background:#00c49a;box-shadow:0 0 8px #00c49a55}.toolbar-divider{height:16px;width:1px;background:#3a4046}
     .market-tabs{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}.market-tabs::-webkit-scrollbar{display:none}
     .market-tab{min-height:32px;padding:6px 10px;background:transparent;border:1px solid transparent;border-radius:5px;color:#9da8ae;font-size:10px;font-weight:800}
     .market-tab:hover{background:#252d31}.market-tab.active{background:#143b37;border-color:#287b72;color:#72e1d5}
@@ -195,7 +195,7 @@
   <div class="grid trading-layout">
     <main class="stack">
       <section class="card hero-card" id="workspace">
-        <div class="topline"><h2>Previsão em tempo real</h2><span class="tag" id="modeTag">SEM CONEXÃO</span></div>
+        <div class="topline"><h2>Previsão em tempo real</h2><span class="tag">SINAL EM TEMPO REAL</span></div>
         <div class="price-chart">
           <div class="chart-meta"><span>COTAÇÃO · ÚLTIMOS 200 TICKS</span><strong id="chartQuote">—</strong></div>
           <canvas id="priceChart" class="chart-canvas" aria-label="Gráfico de linha das últimas cotações recebidas da Deriv"></canvas>
@@ -718,7 +718,7 @@
     $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-  function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');}
+  function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');const marketDot=document.querySelector('.market-live-dot');if(marketDot)marketDot.classList.toggle('on',Boolean(on));}
   function setMode(mode){state.mode=mode;$('modeTag').textContent=mode==='demo'?'CONTA DEMO':mode==='public'?'ANÁLISE PÚBLICA':'SEM CONEXÃO';$('disconnect').disabled=mode==='off';$('stopBot').disabled=mode==='off';}
   function send(obj){if(state.ws&&state.ws.readyState===WebSocket.OPEN)state.ws.send(JSON.stringify(obj));else addLog('Conexão WebSocket indisponível.','warn');}
   function nextId(){state.requestSeq+=1;return state.requestSeq;}
@@ -1931,6 +1931,7 @@
   updateMarketName();
   updateMarketTabState();
   updateResetPLButton();
+  renderPriceChart();
   window.addEventListener("resize",renderPriceChart);
   const marketSelector=$("symbol");
   marketSelector.addEventListener("change",updateMarketName);
