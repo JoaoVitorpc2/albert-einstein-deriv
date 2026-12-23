@@ -81,7 +81,7 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(len(session.ensemble_rolling), 0)
 
         result = session.process_tick(1, 0)
-        self.assertFalse(result["eligible_for_demo_trade"])
+        self.assertNotIn("Máquina do Tempo", result["trade_block_reason"])
         self.assertNotIn("250 novas previsões", result["trade_block_reason"])
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
