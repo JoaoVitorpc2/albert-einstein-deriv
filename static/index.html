@@ -144,6 +144,20 @@
     .buttons{gap:7px;margin-top:11px}.hint{font-size:10px;line-height:1.48;color:#9ca5ab;margin-top:8px}
     .switchrow{background:#14181b;border:1px solid #353d43;border-radius:7px;padding:10px;margin-top:11px}.switchrow strong{font-size:11px}.switchrow span{font-size:9px;color:#9ba5ab}
     .tickstrip{gap:5px}.digit{flex-basis:30px;height:33px;border-radius:5px;background:#14191c;font-size:13px}.digit.e{color:#00c49a;border-color:#256b60}.digit.o{color:#e9a077;border-color:#79533e}
+    .digit-stats{margin-top:14px;padding-top:12px;border-top:1px solid #343b41}
+    .digit-stats-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+    .digit-stats-head strong{display:block;font-size:11px;color:#e4eaed;font-weight:800}
+    .digit-stats-head small{display:block;margin-top:3px;color:#8e9aa1;font-size:9px}
+    .digit-stats-count{font-size:9px;color:#9ca8ae;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .digit-stats-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px 13px}
+    .digit-stat-row{display:grid;grid-template-columns:19px minmax(20px,1fr) 39px 25px;align-items:center;gap:6px;min-width:0}
+    .digit-stat-number{font-size:10px;font-weight:900;color:var(--digit-color);text-align:center}
+    .digit-stat-track{height:8px;background:#30383e;border-radius:2px;overflow:hidden;min-width:0}
+    .digit-stat-fill{display:block;height:100%;min-width:0;border-radius:2px;background:var(--digit-color);box-shadow:0 0 7px color-mix(in srgb,var(--digit-color) 35%,transparent);transition:width .22s ease}
+    .digit-stat-percent{font-size:9px;font-weight:800;color:#dce3e6;text-align:right;font-variant-numeric:tabular-nums}
+    .digit-stat-samples{font-size:8px;color:#7f8b91;text-align:right;font-variant-numeric:tabular-nums}
+    .digit-stats-note{font-size:9px;line-height:1.4;color:#87939a;margin:9px 0 0}
+    @media(max-width:360px){.digit-stats-grid{grid-template-columns:1fr}.digit-stat-row{grid-template-columns:20px minmax(20px,1fr) 42px 30px}}
     .metrics{gap:8px}.metric{padding:9px;background:#15191c;border:1px solid #343b41;border-radius:6px}.metric b{font-size:15px}.metric small{font-size:9px;line-height:1.4;color:#a2abb1}
     .notice{font-size:10px;line-height:1.5;color:#c6ced3;background:#20272b;border:1px solid #414b51;border-radius:6px;padding:10px;margin-top:11px}.warning{color:#e6cb87;background:#29251b;border-color:#635438}
     .log{max-height:320px;gap:0}.logitem{grid-template-columns:56px minmax(0,1fr) auto;padding:8px 2px;border-bottom:1px solid #30373d;font-size:10px}
@@ -225,6 +239,14 @@
         <div class="topline"><h2>Últimos dígitos</h2><span class="tag" id="tickCounter">0 ticks</span></div>
         <div class="tickstrip" id="digitStrip"><span class="muted">Sem dados ainda.</span></div>
         <p class="hint">Verde = par · Laranja = ímpar. O dígito é extraído da cotação conforme a precisão informada pela Deriv.</p>
+        <div class="digit-stats" aria-label="Estatísticas dos últimos dígitos do ativo selecionado">
+          <div class="digit-stats-head">
+            <div><strong>Estatísticas dos últimos dígitos</strong><small id="digitStatsAsset">R_10 · distribuição</small></div>
+            <span class="digit-stats-count" id="digitStatsTotal">0 amostras</span>
+          </div>
+          <div class="digit-stats-grid" id="digitStatsChart"><div class="muted">Aguardando os primeiros ticks.</div></div>
+          <p class="digit-stats-note">Frequência real dos últimos 1.000 ticks recebidos deste ativo. As barras são atualizadas a cada novo dígito.</p>
+        </div>
       </section>
 
       <section class="card" id="neural-analysis">
@@ -732,7 +754,12 @@
     if(state.wakeLock)return;
     try{
       state.wakeLock=await navigator.wakeLock.request('screen');
-      state.wakeLock.addEventListener('release',()=>{state.wakeLock=null;});
+      state.wakeLock.addEventListener('release',()=>{
+        state.wakeLock=null;
+        if(state.auto&&state.mode==='demo'&&!state.paused&&document.visibilityState==='visible'){
+          setTimeout(()=>{if(state.auto&&state.mode==='demo'&&!state.paused)requestScreenWakeLock();},1200);
+        }
+      });
     }catch(_){
       addLog('O navegador não permitiu manter a tela ativa. Mantenha o Chrome visível durante o teste.','warn');
     }
@@ -1361,11 +1388,12 @@
 
   function maybeResumeAutoAfterNeuralSync(){
     if(!state.autoResumeAfterNeuralRecovery||state.paused||state.manualDisconnect)return false;
-    if(state.neuralBlocked||state.neuralRecoveryRunning||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
+    if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
     state.auto=true;
     $("autoTrade").checked=true;
     state.autoResumeAfterNeuralRecovery=false;
     requestScreenWakeLock();
+    $("riskState").textContent="Automático DEMO ativo. Conexão e motor neural sincronizados novamente.";
     addLog("Motor neural e fluxo DEMO sincronizados. Operação automática retomada.");
     return true;
   }
@@ -1375,9 +1403,13 @@
     if(state.neuralRecoveryRunning)return;
     const autoWasActive=state.auto||state.autoResumeAfterNeuralRecovery;
     state.autoResumeAfterNeuralRecovery=state.autoResumeAfterNeuralRecovery||(state.mode==="demo"&&!!state.demoAuth&&autoWasActive);
-    state.auto=false;
     state.neuralBlocked=true;
     state.neuralPendingDigits=[];
+    if(autoWasActive&&!state.paused){
+      state.auto=true;
+      $("autoTrade").checked=true;
+      $("riskState").textContent="AUTOMÁTICO DEMO MANTIDO · recuperando o motor neural; novas entradas ficam bloqueadas até a sincronização.";
+    }
     if(state.pendingProposal){
       state.pendingProposal=null;
       addLog("Proposta pendente descartada porque o motor neural perdeu a sincronização. Nenhuma compra será enviada com esse sinal.","warn");
@@ -1416,9 +1448,8 @@
           const seeded=await seedNeuralHistory(snapshot,{recovery:true});
           if(!seeded)throw new Error("O servidor não concluiu a reconstrução do estado neural.");
           for(let drain=0;drain<10;drain++){
-            const queued=state.neuralQueue;
-            await queued;
-            if(queued===state.neuralQueue&&state.neuralPendingDigits.length===0)break;
+            await processPendingNeuralDigits();
+            if(state.neuralPendingDigits.length===0)break;
           }
           if(!isCurrent())return;
           if(state.neuralBlocked||state.neuralPendingDigits.length)throw new Error("O motor ainda não confirmou todos os ticks recebidos.");
@@ -1441,13 +1472,13 @@
     })();
   }
 
-  function queueNeuralTick(digit){
-    const symbol=state.symbol, generation=state.neuralGeneration;
-    state.neuralPendingDigits.push(digit);
+  function processPendingNeuralDigits(){
+    const symbol=state.symbol,generation=state.neuralGeneration;
     const previousQueue=Promise.resolve(state.neuralQueue).catch(()=>{});
-    state.neuralQueue=previousQueue.then(async()=>{
+    const task=previousQueue.then(async()=>{
       if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
       while(state.neuralPendingDigits.length){
+        if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
         const batch=state.neuralPendingDigits.splice(0,30);
         const seqStart=state.neuralSeq+1;
         const requestStarted=performance.now();
@@ -1468,7 +1499,7 @@
         }
         state.neuralSeq=seqStart+batch.length-1;
         state.neuralResult=result;
-        const latestCreatedForecast=result.new_forecast||[...(result.batch_events||[])].reverse().find(function(event){return event&&event.kind==="created";})?.forecast;
+        const latestCreatedForecast=result.new_forecast||(result.batch_events||[]).slice().reverse().find(event=>event&&event.kind==="created")?.forecast;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           pEven:Number(result.ensemble.p_even),
@@ -1486,14 +1517,20 @@
         renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
         if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked&&result.eligible_for_demo_trade)maybeRequestTrade(state.lastPrediction);
       }
-    }).catch(e=>{
-      if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
+    });
+    state.neuralQueue=task.catch(e=>{
+      if(generation!==state.neuralGeneration||symbol!==state.symbol)return null;
       state.neuralBlocked=true;
-      state.neuralPendingDigits=[];
       $("neuralGuardian").textContent="Neural Math Guardian: sem resposta válida. Entradas bloqueadas; tentando recuperar automaticamente.";
       $("neuralGuardian").className="notice warning";
       beginNeuralRecovery(e,generation,symbol);
+      return null;
     });
+    return state.neuralQueue;
+  }
+  function queueNeuralTick(digit){
+    state.neuralPendingDigits.push(digit);
+    return processPendingNeuralDigits();
   }
   function renderPriceChart(){
     const canvas=$("priceChart");
@@ -1531,10 +1568,28 @@
     ctx.textAlign="right";ctx.fillText(low.toFixed(5),right,cssHeight-3);$("chartQuote").textContent=last.toFixed(5);
   }
 
+  const DIGIT_STAT_COLORS=["#ff6b6b","#ff8b5c","#ffb454","#e6d45d","#a9d65b","#55cf91","#35c6c5","#4ca7ef","#8377ec","#ba75df"];
+  function renderDigitStats(){
+    const chart=$("digitStatsChart");
+    if(!chart)return;
+    const sample=state.history.slice(-1000);
+    const counts=Array(10).fill(0);
+    sample.forEach(value=>{if(Number.isInteger(value)&&value>=0&&value<=9)counts[value]+=1;});
+    const total=sample.length;
+    $("digitStatsAsset").textContent=state.symbol+" · últimos "+Math.min(total,1000).toLocaleString("pt-BR")+" dígitos";
+    $("digitStatsTotal").textContent=total.toLocaleString("pt-BR")+" amostras";
+    if(!total){chart.innerHTML='<div class="muted">Aguardando os primeiros ticks.</div>';return;}
+    chart.innerHTML=counts.map((count,digit)=>{
+      const percent=(count/total)*100;
+      const width=count?Math.max(1.5,percent):0;
+      return '<div class="digit-stat-row" style="--digit-color:'+DIGIT_STAT_COLORS[digit]+'"><span class="digit-stat-number">'+digit+'</span><div class="digit-stat-track"><span class="digit-stat-fill" style="width:'+width.toFixed(2)+'%"></span></div><b class="digit-stat-percent">'+percent.toFixed(1).replace(".",",")+'%</b><small class="digit-stat-samples">'+count+'</small></div>';
+    }).join("");
+  }
   function renderDigits(){
     const arr=state.history.slice(-30).reverse();
     $('digitStrip').innerHTML=arr.length?arr.map(d=>`<span class="digit ${d%2===0?'e':'o'}">${d}</span>`).join(''):'<span class="muted">Sem dados ainda.</span>';
     $('tickCounter').textContent=state.tickCount+' ticks';
+    renderDigitStats();
   }
   function renderStats(){
     const l=state.learner;
@@ -1575,9 +1630,12 @@
     if(state.history.length){
       seedNeuralHistory(state.history.slice()).then(async()=>{
         for(let drain=0;drain<10;drain++){
-          const queued=state.neuralQueue;
-          await queued;
-          if(queued===state.neuralQueue&&state.neuralPendingDigits.length===0)break;
+          await processPendingNeuralDigits();
+          if(state.neuralPendingDigits.length===0)break;
+        }
+        if(state.neuralBlocked||state.neuralPendingDigits.length){
+          addLog("Sincronização neural ainda possui ticks pendentes; novas entradas continuam bloqueadas.","warn");
+          return;
         }
         maybeResumeAutoAfterNeuralSync();
       });
@@ -1586,7 +1644,7 @@
     else addLog('A Deriv não retornou histórico para este ativo.','warn');
   }
   function requestFeed(){
-    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
+    state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.lastTradeRequestAt=0;state.pendingProposal=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
@@ -1655,12 +1713,12 @@
     ws.onclose=()=>{
       if(state.ws!==ws)return;
       const closedMode=mode;
-      if(closedMode==='demo'&&state.auto){
+      if(closedMode==='demo'&&state.auto&&!state.paused){
         state.autoResumeAfterNeuralRecovery=true;
-        state.auto=false;
         $('autoTrade').checked=true;
         state.pendingProposal=null;
-        addLog('Fluxo DEMO da Deriv interrompido. Novas entradas pausadas até reconectar e sincronizar o histórico.','warn');
+        $("riskState").textContent="AUTOMÁTICO DEMO MANTIDO · reconectando a Deriv; nenhuma nova entrada será enviada até a conexão e o histórico estarem prontos.";
+        addLog('Fluxo DEMO da Deriv interrompido. O automático foi preservado; novas entradas aguardam reconexão e ressincronização.','warn');
       }
       state.ws=null;clearConnectionTimers();setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
@@ -1850,7 +1908,7 @@
       maybeRequestTrade(state.lastPrediction);
     }
   }
-  function pauseBot(reason){state.paused=true;state.auto=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
+  function pauseBot(reason){state.paused=true;state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog("BOT PAUSADO POR PROTEÇÃO: "+reason,"warn");$('riskState').textContent="BOT PAUSADO POR PROTEÇÃO: "+reason;}
   function disconnectNow(){
     if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
     state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
@@ -1881,7 +1939,42 @@
   $('connectDemo').addEventListener('click',connectDemo);
   $('disconnect').addEventListener('click',disconnectNow);
   $('retryTradeResults').addEventListener('click',retryBlockedTradeResults);
-  window.addEventListener('online',()=>scheduleTradeOutboxRetry(0));
+  window.addEventListener('online',()=>{scheduleTradeOutboxRetry(0);superviseDemoConnectionOnReturn();});
+  function superviseDemoConnectionOnReturn(){
+    if(document.visibilityState!=="visible"||!state.auto||state.paused||state.manualDisconnect||!state.demoAuth)return;
+    requestScreenWakeLock();
+    const socketState=state.ws?state.ws.readyState:WebSocket.CLOSED;
+    const tickAge=state.lastTickAt?Date.now()-state.lastTickAt:Infinity;
+    if(socketState===WebSocket.OPEN&&tickAge>65000){
+      state.autoResumeAfterNeuralRecovery=true;
+      addLog("Painel voltou ao primeiro plano, mas o fluxo estava sem ticks há "+Math.round(tickAge/1000)+" s. Reconectando automaticamente.","warn");
+      try{state.ws.close();}catch(_){scheduleReconnect("demo");}
+    }else if(socketState===WebSocket.CLOSED){
+      state.autoResumeAfterNeuralRecovery=true;
+      addLog("Painel voltou ao primeiro plano e não encontrou WebSocket ativo. Solicitando reconexão DEMO.","warn");
+      if(state.reconnectTimer){clearTimeout(state.reconnectTimer);state.reconnectTimer=null;}
+      scheduleReconnect("demo");
+    }
+  }
+  window.addEventListener("error",event=>{
+    const message=String(event.message||"erro JavaScript não identificado").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
+    addLog("ERRO INTERNO DO PAINEL: "+message,"warn");
+  });
+  window.addEventListener("unhandledrejection",event=>{
+    const reason=event.reason;
+    const message=String(reason&&reason.message?reason.message:reason||"falha assíncrona não identificada").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
+    addLog("FALHA ASSÍNCRONA DO PAINEL: "+message,"warn");
+  });
+  window.addEventListener("pageshow",()=>superviseDemoConnectionOnReturn());
+  document.addEventListener("visibilitychange",()=>{
+    if(document.visibilityState==="hidden"){
+      saveStore();persistMartingaleState();
+      if(state.auto&&!state.paused)addLog("Painel em segundo plano. O Android pode suspender conexões; mantenha o app visível e a tela ativa durante a operação.","warn");
+    }else{
+      scheduleTradeOutboxRetry(0);
+      superviseDemoConnectionOnReturn();
+    }
+  });
   window.addEventListener('focus',()=>scheduleTradeOutboxRetry(0));
   $('stopBot').addEventListener('click',()=>{state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.paused=true;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';});
   $('autoTrade').addEventListener('change',(e)=>{

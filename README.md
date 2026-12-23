@@ -43,7 +43,8 @@ O teste só é considerado aprovado se houver pelo menos 250 previsões de teste
 - O payout da proposta é comparado com a probabilidade estimada do lado escolhido + margem configurada.
 - Uma única posição/proposta por vez, pausa após três perdas seguidas, limite de perda da sessão e martingale limitado a dois aumentos.
 - O envio de proposta tem intervalo local mínimo de 2,8 segundos. Mesmo com esse limite, o contrato aberto, a rede do celular e a resposta da Deriv podem impedir uma ordem por tick.
-- Ping WebSocket a cada 30 segundos, reconexão com espera exponencial, um WebSocket compartilhado e `req_id` nas chamadas.
+- Ping WebSocket a cada 30 segundos, watchdog de ticks, reconexão contínua com espera exponencial, ressincronização da fila neural e preservação da intenção de automação durante falhas transitórias. O automático só é desligado por comando do usuário ou por uma trava de proteção (limite de perda, stake inválida, saldo insuficiente ou falha ao proteger um resultado).
+- A automação da Deriv ainda depende do WebSocket mantido pelo painel no navegador. No Android, mantenha o app instalado/Chrome em primeiro plano e a tela ativa; se o sistema operacional encerrar o navegador ou a página for fechada/recarregada, o código do navegador não consegue continuar executando. Ao voltar ao painel, o supervisor verifica ticks e tenta reconectar, sem iniciar automaticamente uma sessão nova após reload.
 - O projeto filtra contas demo no backend e recusa URLs WebSocket que não sejam o endpoint demo atual.
 
 ### Endpoints do Professor Einstein
