@@ -14,9 +14,8 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
-    envVarGroups:
-      - albert-einstein-runner-secrets
     envVars:
+      - fromGroup: albert-einstein-runner-secrets
       - key: DATABASE_URL
         sync: false
 
@@ -28,8 +27,7 @@ services:
     maxShutdownDelaySeconds: 60
     buildCommand: pip install -r requirements.txt
     startCommand: python server_runner.py
-    envVarGroups:
-      - albert-einstein-runner-secrets
     envVars:
+      - fromGroup: albert-einstein-runner-secrets
       - key: RUNNER_API_URL
         value: https://albert-einstein-deriv.onrender.com
