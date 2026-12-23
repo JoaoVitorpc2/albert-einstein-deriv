@@ -3941,7 +3941,17 @@ async def health() -> JSONResponse:
             "status": "ok",
             "app": "Albert Einstein AI - Deriv Even/Odd",
             "mode": "demo-only",
-            "neural_engine": "18-agents-plus-professor-einstein-audit-challenger-and-walk-forward-time-machine-v5",
+            "neural_engine": "18-agents-plus-evidence-first-einstein-intelligence-v6",
+            "intelligence_modules": [
+                "leave-one-agent-and-group-out-contribution",
+                "prequential-probability-calibration-and-uncertainty",
+                "newey-west-regime-diagnostics",
+                "conservative-expected-value-gate",
+                "newey-west-professor-promotion",
+                "economic-and-data-integrity-supervisor",
+            ],
+            "ev_calibration_minimum_samples": 30,
+            "ev_minimum_margin_rate": 0.02,
             "professor_einstein_version": ProfessorEinstein.VERSION,
             "trade_direction": "minimum-four-of-six-majority-with-council-probability-validation",
             "majority_votes_required": MAJORITY_VOTES_REQUIRED,
@@ -4217,11 +4227,35 @@ def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
 
 @app.post("/api/neural/audit")
 def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
-    """Consulta a auditoria do Professor Einstein e a memoria de experiencias."""
+    """Consulta a auditoria do Professor Einstein e o Supervisor Einstein."""
     with NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
+        intelligence = build_intelligence_report(
+            list(session.ensemble_rolling),
+            session.auditor.trade_history,
+            current_probability=(
+                session.last_response.get("ensemble", {}).get("decision_probability")
+                if isinstance(session.last_response, dict) else None
+            ),
+            current_agents=(
+                session.last_response.get("ensemble", {}).get("professor", {}).get("agent_predictions", [])
+                if isinstance(session.last_response, dict) else []
+            ),
+            current_decision=(
+                session.last_response.get("ensemble", {}).get("decision", "WAIT")
+                if isinstance(session.last_response, dict) else "WAIT"
+            ),
+            p_even=(
+                session.last_response.get("ensemble", {}).get("p_even")
+                if isinstance(session.last_response, dict) else None
+            ),
+        )
         return JSONResponse(
-            content={"ok": True, "symbol": payload.symbol, "professor": session.auditor.snapshot()},
+            content={
+                "ok": True, "symbol": payload.symbol,
+                "professor": session.auditor.snapshot(),
+                "intelligence": intelligence,
+            },
             headers={"Cache-Control": "no-store"},
         )
 
