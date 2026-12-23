@@ -3490,6 +3490,18 @@ class NeuralRegistry:
                         else None
                     ),
                 }
+            current_agents = (
+                last_ensemble.get("professor", {}).get("agent_predictions", [])
+                if isinstance(last_ensemble.get("professor"), dict) else []
+            )
+            intelligence = build_intelligence_report(
+                recent,
+                session.auditor.trade_history,
+                current_probability=last_ensemble.get("decision_probability"),
+                current_agents=current_agents,
+                current_decision=str(last_ensemble.get("decision", "WAIT")),
+                p_even=last_ensemble.get("p_even"),
+            )
             digit_analyst_report = session.digit_analyst.analyze(history, tick_gaps=session.tick_gaps)
             if previous is not None:
                 previous = {
@@ -3529,6 +3541,7 @@ class NeuralRegistry:
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
                 "digit_analyst": digit_analyst_report,
+                "intelligence": intelligence,
                 "time_machine": session.time_machine_report,
                 "correlation": correlation,
                 "architecture_version": ARCHITECTURE_VERSION,
