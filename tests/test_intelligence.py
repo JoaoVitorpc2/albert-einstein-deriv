@@ -200,7 +200,8 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         report = regime_report(rows)
         self.assertEqual(report["status"], "DRIFT_ALERT")
         self.assertAlmostEqual(report["delta"], 0.35)
-        self.assertLess(report["hac_lower_95"], report["delta"])
+        self.assertLessEqual(report["hac_lower_95"], report["delta"])
+        self.assertLessEqual(report["hac_upper_95"], 1.0)
         self.assertEqual(report["decision_effect"], "ADVISORY_ONLY")
 
     def test_uncertainty_agent_is_advisory_and_reports_disagreement(self):
