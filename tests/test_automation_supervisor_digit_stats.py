@@ -200,7 +200,7 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("apiPost('/api/runner/status',runnerCredentials())", self.html)
         self.assertIn("apiPost('/api/runner/start'", self.html)
         self.assertIn("state.cloudRunner={runnerId:data.runner_id,controlToken:data.control_token}", self.html)
-        self.assertIn("await restoreServerRunner()", self.html)
+        self.assertIn("restoreServerRunner();", self.html)
 
     def test_retry_button_can_save_a_settlement_that_was_not_yet_protected(self):
         retry = self.block("async function retryBlockedTradeResults(){", "loadTradeResultOutbox();")
