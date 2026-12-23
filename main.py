@@ -72,7 +72,7 @@ ARCHITECTURE_VERSION = 3
 MAX_CLIENTS = 64
 MAX_TICKS_PER_SEED = 1000
 MAX_TICK_BATCH = 30
-MIN_HISTORY_CONTEXT = 250
+MIN_HISTORY_CONTEXT = 25
 COUNCIL_FEATURE_COUNT = len(WINDOWS) + 2
 TIME_MACHINE_MIN_TEST = 250
 TIME_MACHINE_MIN_TRAIN_FEEDBACK = 100
@@ -624,8 +624,8 @@ def _feature_vector(history: list[int], expected_window: int) -> list[float]:
     if len(history) < minimum:
         raise ValueError("Historico insuficiente para esta janela.")
     # A janela longa usa todo o contexto disponivel ate 1.000 ticks.
-    # Assim o modelo de 1.000 ticks pode comecar a aprender com 250 observacoes
-    # e incorpora contexto adicional a cada tick, sem esperar 1.000 novos ticks.
+    # A janela longa inicia com o contexto mínimo de 25 ticks e cresce
+    # progressivamente a cada novo resultado, sem exigir 250 ticks iniciais.
     data = history[-min(expected_window, len(history)):]
     if any(not isinstance(d, int) or isinstance(d, bool) or not 0 <= d <= 9 for d in data):
         raise ArithmeticError("Historico contem digito invalido.")
@@ -1266,10 +1266,16 @@ class NeuralSession:
             reason = f"Teste temporal incompleto: {test_n}/{TIME_MACHINE_MIN_TEST} previsoes avaliadas."
         elif decisive_n < 100:
             reason = f"Amostra decisiva insuficiente: {decisive_n}/100 previsoes com maioria 4/6."
+        elif brier is None or brier >= 0.25:
+            reason = "Brier fora da amostra nao ficou abaixo de 0,25000; a maquina do tempo nao encontrou evidencias de previsao superior ao referencial."
+        elif lower is None or lower <= 0.50:
+            reason = "O limite inferior de Wilson 95% da taxa de acerto decisiva nao superou 50%; vantagem nao demonstrada."
         else:
-            reason = "Teste walk-forward concluido: os minimos de previsoes fora da amostra e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
+            reason = "Teste walk-forward aprovado: Brier e Wilson superaram os criterios estatisticos, com previsoes OOS e decisivas suficientes. Isso nao garante resultado futuro."
         passed = bool(
             can_validate and test_n >= TIME_MACHINE_MIN_TEST and decisive_n >= 100
+            and brier is not None and brier < 0.25
+            and lower is not None and lower > 0.50
         )
         per_agent = {}
         for window, stats in agent_stats.items():
@@ -1320,9 +1326,9 @@ class NeuralSession:
         return report
 
     def _refresh_live_validation(self) -> None:
-        """Atualiza a validacao com as ultimas 250 previsoes prequential reais."""
+        """Atualiza a análise após cada resultado, desde a primeira previsão resolvida."""
         rows = list(self.ensemble_rolling)[-TIME_MACHINE_MIN_TEST:]
-        if len(rows) < TIME_MACHINE_MIN_TEST:
+        if not rows:
             return
         brier_values = [float(row["brier"]) for row in rows if _is_finite_number(row.get("brier"))]
         probability_rows = [row for row in rows if _is_finite_number(row.get("p_even")) and row.get("actual_parity") in ("EVEN", "ODD")]
@@ -1330,25 +1336,36 @@ class NeuralSession:
             row for row in rows
             if row.get("decision") in ("EVEN", "ODD") and _is_finite_number(row.get("decision_hit"))
         ]
-        if len(probability_rows) < TIME_MACHINE_MIN_TEST:
-            return
         actual_hits = [
             1.0 if ((float(row["p_even"]) >= 0.5) == (row["actual_parity"] == "EVEN")) else 0.0
             for row in probability_rows
         ]
-        test_brier = _mean(brier_values) if brier_values else None
-        test_accuracy = _mean(actual_hits)
+        test_brier = (
+            _mean(brier_values)
+            if brier_values and len(brier_values) == len(probability_rows)
+            else None
+        )
+        test_accuracy = _mean(actual_hits) if actual_hits else None
         decisive_n = len(decisive)
         decisive_hits = sum(int(float(row["decision_hit"])) for row in decisive)
         decisive_accuracy = decisive_hits / decisive_n if decisive_n else None
         lower = _wilson_lower(decisive_hits, decisive_n)
-        if decisive_n < 100:
+        test_n = len(probability_rows)
+        if test_n < TIME_MACHINE_MIN_TEST:
+            reason = f"Análise ao vivo em andamento: {test_n}/{TIME_MACHINE_MIN_TEST} previsões fora da amostra avaliadas."
+        elif decisive_n < 100:
             reason = f"Monitoramento ao vivo: amostra decisiva insuficiente ({decisive_n}/100)."
+        elif test_brier is None or test_brier >= 0.25:
+            reason = "Monitoramento ao vivo reprovado: Brier das previsões fora da amostra precisa ficar abaixo de 0,25000."
+        elif lower is None or lower <= 0.50:
+            reason = "Monitoramento ao vivo reprovado: limite inferior de Wilson 95% precisa superar 50% nas decisões 4/6."
         else:
-            reason = "Monitoramento ao vivo concluido: os minimos de previsoes prequential e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
+            reason = "Monitoramento ao vivo aprovado: Brier e Wilson superaram os critérios estatísticos. Isso não garante o próximo resultado."
         live_passed = bool(
-            len(probability_rows) >= TIME_MACHINE_MIN_TEST
+            test_n >= TIME_MACHINE_MIN_TEST
             and decisive_n >= 100
+            and test_brier is not None and test_brier < 0.25
+            and lower is not None and lower > 0.50
         )
         previous = self.time_machine_report or {}
         self.time_machine_report = {
@@ -1360,7 +1377,7 @@ class NeuralSession:
             "method": "live_prequential_monitor",
             "minimum_test_forecasts": TIME_MACHINE_MIN_TEST,
             "minimum_decisive_forecasts": 100,
-            "test_forecasts": len(probability_rows),
+            "test_forecasts": test_n,
             "test_accuracy": test_accuracy,
             "test_brier": test_brier,
             "decisive_forecasts": decisive_n,
@@ -2438,12 +2455,12 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
             return (
                 False,
                 "O replay histórico foi aprovado, mas avaliou uma sessão diferente dos pesos ativos. "
-                f"Aguarde {TIME_MACHINE_MIN_TEST} novas previsões ao vivo fora da amostra.",
+                f"A análise ao vivo começa imediatamente; a aprovação exige {TIME_MACHINE_MIN_TEST} novas previsões fora da amostra.",
             )
         return (
             False,
-            "A Máquina do Tempo ainda não validou os pesos ativos. "
-            f"São necessárias {TIME_MACHINE_MIN_TEST} previsões ao vivo fora da amostra após a sincronização.",
+            "A análise dos pesos ativos começa imediatamente após a sincronização. "
+            f"A aprovação estatística exige {TIME_MACHINE_MIN_TEST} previsões ao vivo fora da amostra.",
         )
     if report.get("passed") is not True:
         reason = str(report.get("reason") or "Os critérios estatísticos ainda não foram atendidos.")
@@ -2453,12 +2470,18 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
     try:
         test_n = int(report.get("test_forecasts", 0))
         decisive_n = int(report.get("decisive_forecasts", 0))
+        test_brier = float(report.get("test_brier"))
+        wilson_lower = float(report.get("wilson_lower_95"))
     except (TypeError, ValueError, OverflowError):
         return False, "Relatório da Máquina do Tempo incompleto ou inválido; entradas bloqueadas."
     if test_n < TIME_MACHINE_MIN_TEST:
         return False, f"Validação OOS incompleta: {test_n}/{TIME_MACHINE_MIN_TEST} previsões."
     if decisive_n < 100:
         return False, f"Amostra decisiva insuficiente: {decisive_n}/100 previsões com voto 4/6."
+    if not math.isfinite(test_brier) or test_brier >= 0.25:
+        return False, "Brier fora da amostra precisa ser inferior a 0,25000."
+    if not math.isfinite(wilson_lower) or wilson_lower <= 0.50:
+        return False, "O limite inferior de Wilson 95% precisa superar 50% nas decisões 4/6."
     return True, "Máquina do Tempo aprovada para o modelo ativo."
 
 
@@ -2475,7 +2498,7 @@ def _trade_block_reason(
     if tick_gaps:
         return "Existem ticks ausentes; sincronize novamente o histórico."
     if not full_ensemble:
-        return "As seis janelas ainda não estão prontas; carregue contexto suficiente (até 250 ticks iniciais)."
+        return "As seis janelas ainda não estão prontas; carregue pelo menos 25 ticks de contexto inicial."
     if not all_models_ready or ensemble_n < MIN_TRADE_EVALUATIONS:
         return (
             f"Aquecimento neural: cada uma das seis redes precisa de pelo menos "
