@@ -1849,7 +1849,7 @@
       addLog("Aguarde a proposta ou o contrato atual terminar antes de zerar o P/L.","warn");
       return;
     }
-    const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein. O nível atual do martingale também será mantido.\n\nA contagem do limite de perda baseado no P/L desta sessão começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente."
+    const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein. O nível atual do martingale também será mantido.\n\nA contagem do limite de perda baseado no P/L desta sessão começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente.";
     if(!window.confirm(message))return;
     const wasAuto=state.auto;
     state.auto=false;state.paused=true;state.autoResumeAfterNeuralRecovery=false;
