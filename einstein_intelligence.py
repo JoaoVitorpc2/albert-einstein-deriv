@@ -297,7 +297,20 @@ def _ablated_probability(row: dict[str, Any], *, omit_agent: str | None = None,
             continue
         members = [item for item in groups[group] if item["agent_id"] != omit_agent]
         if members:
-            components.append((statistics.fmean(item["p_even"] for item in members), weight))
+            if group == "core":
+                weighted = [
+                    (item["p_even"], float(item["ensemble_weight"]))
+                    for item in members
+                    if _finite(item.get("ensemble_weight")) and float(item["ensemble_weight"]) > 0.0
+                ]
+                weight_total = math.fsum(item_weight for _, item_weight in weighted)
+                probability = (
+                    math.fsum(value * item_weight for value, item_weight in weighted) / weight_total
+                    if weight_total > EPSILON else statistics.fmean(item["p_even"] for item in members)
+                )
+            else:
+                probability = statistics.fmean(item["p_even"] for item in members)
+            components.append((probability, weight))
     if not components:
         return None
     total_weight = math.fsum(weight for _, weight in components)
