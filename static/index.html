@@ -95,19 +95,112 @@
     .hidden{display:none!important}
     @media(max-width:820px){.grid{grid-template-columns:1fr}.wrap{padding:14px 11px 30px}.kpis{grid-template-columns:repeat(2,1fr)}.signal{min-height:190px}}
     @media(max-width:390px){.formgrid{grid-template-columns:1fr}.status{font-size:10px;padding:7px 8px}.brand h1{font-size:17px}.card{padding:13px}.kpi .v{font-size:19px}}
+    :root{color-scheme:dark;--bg:#101215;--panel:#1b1e22;--panel2:#22262b;--line:#343a41;--text:#f4f6f7;--muted:#a5abb2;--blue:#31a9a0;--green:#08a88a;--red:#d95b67;--yellow:#e5b84c;--radius:9px}
+    body{background:#101215;color:var(--text);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;line-height:1.42}
+    .wrap{width:min(100%,1540px);margin:0 auto;padding:0 18px 30px}
+    .app-header{height:68px;display:flex;justify-content:space-between;align-items:center;gap:22px;margin:0 -18px;padding:0 24px;background:#171a1d;border-bottom:1px solid #30353a}
+    .brand{flex:0 0 auto;gap:10px}.logo{height:37px;width:37px;border-radius:8px;background:#00a89d;color:#071514;box-shadow:none;font-size:16px}
+    h1{font-size:15px;font-weight:850;letter-spacing:.1px}.sub{font-size:10px;letter-spacing:.25px;color:#9da5ab;margin-top:3px}
+    .primary-nav{align-self:stretch;display:flex;align-items:center;gap:5px;margin-left:auto;margin-right:auto}
+    .primary-nav a{height:100%;display:flex;align-items:center;padding:0 15px;color:#aab1b7;text-decoration:none;font-size:12px;font-weight:650;border-bottom:2px solid transparent}
+    .primary-nav a:hover,.primary-nav a.active{color:#f4f6f7;border-bottom-color:#00a89d}
+    .header-status{display:flex;align-items:center;gap:9px;flex:0 0 auto}
+    .status{padding:7px 10px;border:1px solid #3b4249;border-radius:6px;color:#c5cbd0;font-size:11px;background:#1e2226}
+    .dot{height:7px;width:7px;background:#7d878e}.dot.on{background:#00c49a;box-shadow:0 0 8px #00c49a77}
+    .mode-pill,.tag{font-size:10px;font-weight:800;letter-spacing:.45px;color:#70d6ca;border:1px solid #276c67;background:#153331;padding:5px 8px;border-radius:5px;white-space:nowrap}
+    .market-toolbar{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:76px;padding:12px 17px;margin:14px 0;background:#1b1f23;border:1px solid #343a40;border-radius:8px}
+    .market-instrument{display:flex;align-items:center;gap:12px;min-width:0}
+    .instrument-mark{width:36px;height:36px;border-radius:7px;display:grid;place-items:center;background:#183b38;color:#4bd0c2;font-size:17px;font-weight:900}
+    .instrument-copy{display:grid;gap:2px;min-width:0}.instrument-copy span{font-size:9px;color:#929ba2;letter-spacing:.9px;font-weight:800}.instrument-copy strong{font-size:14px;white-space:nowrap}
+    .market-select{display:flex;align-items:center;gap:8px;margin-left:12px;padding-left:13px;border-left:1px solid #343a40}.market-select label{margin:0;font-size:10px;white-space:nowrap}.market-select select{width:102px;min-height:36px;padding:7px 28px 7px 9px;font-size:12px}
+    .market-toolbar-meta{display:flex;align-items:center;gap:9px;color:#a4adb3;font-size:11px}.market-live-dot{width:7px;height:7px;border-radius:50%;background:#77848a}.market-live-dot.on{background:#00c49a;box-shadow:0 0 8px #00c49a55}.toolbar-divider{height:16px;width:1px;background:#3a4046}
+    .market-tabs{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}.market-tabs::-webkit-scrollbar{display:none}
+    .market-tab{min-height:32px;padding:6px 10px;background:transparent;border:1px solid transparent;border-radius:5px;color:#9da8ae;font-size:10px;font-weight:800}
+    .market-tab:hover{background:#252d31}.market-tab.active{background:#143b37;border-color:#287b72;color:#72e1d5}
+    .price-chart{margin:0 0 13px;padding:10px 12px 7px;background:#121619;border:1px solid #353e44;border-radius:7px}
+    .chart-meta,.chart-footer{display:flex;align-items:center;justify-content:space-between;gap:8px}.chart-meta span{font-size:9px;color:#8c989e;font-weight:800;letter-spacing:.8px}.chart-meta strong{font-size:12px;color:#d7e0e3;font-variant-numeric:tabular-nums}
+    .chart-canvas{width:100%;height:155px;display:block}.chart-footer{font-size:9px;color:#7f8b91}
+    .grid.trading-layout{grid-template-columns:minmax(0,1fr) 365px;gap:12px;align-items:start}
+    .stack{gap:12px;min-width:0}
+    .card{background:#1b1e22;border:1px solid #343a41;border-radius:8px;padding:15px;box-shadow:none;min-width:0}
+    .card h2{font-size:12px;text-transform:none;letter-spacing:.1px;color:#e3e7e9;margin:0;font-weight:750}
+    .topline{margin-bottom:12px;gap:8px}.topline h2{margin:0}
+    .signal{min-height:215px;border:1px solid #3b444a;background:#14181b;border-radius:7px;padding:21px 12px}
+    .signal-label{font-size:10px;letter-spacing:.85px;color:#a9b1b6}
+    .signal-main{font-size:42px;letter-spacing:-1px;margin:14px 0 8px}.signal-main.even{color:#00c49a}.signal-main.odd{color:#ed9a6b}.signal-main.wait{color:#c1c8cd;font-size:28px}
+    .confidence{font-size:12px;color:#e0e5e8}.signal-note{font-size:11px;color:#9da6ac;max-width:470px}
+    .bars{max-width:640px;margin:16px auto 0;width:100%;gap:9px}.barrow{grid-template-columns:48px minmax(0,1fr) 48px;font-size:11px}.bar{height:7px;background:#353b41;border-radius:3px}.fill{border-radius:3px}.fill.even{background:#00b79c}.fill.odd{background:#e58f65}
+    .kpis{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+    .kpi{background:#1b1e22;border:1px solid #343a41;border-radius:7px;padding:11px 12px;min-width:0}
+    .kpi .v{font-size:20px;font-weight:800;letter-spacing:-.4px}.kpi .l{font-size:9px;color:#a0a8af;letter-spacing:.45px;margin-top:4px}
+    .kpi-result-line{display:flex;align-items:center;justify-content:space-between;gap:7px}.kpi-note{font-size:9px;color:#808a91;margin-top:3px}
+    .reset-pl{min-height:27px;padding:4px 7px;background:#292f34;color:#c9d0d4;border:1px solid #485159;border-radius:5px;font-size:9px;letter-spacing:.4px;font-weight:800}
+    .reset-pl:hover{background:#373f45;border-color:#69757e}.reset-pl:disabled{opacity:.35}
+    .formgrid{grid-template-columns:1fr 1fr;gap:9px}label{font-size:10px;color:#abb3b9;margin-bottom:5px}
+    input,select{background:#121619;border:1px solid #454d54;border-radius:6px;padding:9px 10px;color:#eef2f4;min-height:39px;font-size:12px}
+    input:focus,select:focus{border-color:#00a89d;box-shadow:0 0 0 2px #00a89d20}input[type=checkbox]{accent-color:#00a89d}
+    button{background:#00a89d;color:#071715;border-radius:6px;padding:10px 13px;font-size:11px;font-weight:800;min-height:38px}
+    button:hover{filter:brightness(1.08)}button.secondary{background:#282e33;border:1px solid #485159;color:#e2e7e9}button.green{background:#00a88b;color:#071a16}button.stop{background:#a83e4d;color:#fff}button.small{padding:7px 9px;min-height:31px}
+    .buttons{gap:7px;margin-top:11px}.hint{font-size:10px;line-height:1.48;color:#9ca5ab;margin-top:8px}
+    .switchrow{background:#14181b;border:1px solid #353d43;border-radius:7px;padding:10px;margin-top:11px}.switchrow strong{font-size:11px}.switchrow span{font-size:9px;color:#9ba5ab}
+    .tickstrip{gap:5px}.digit{flex-basis:30px;height:33px;border-radius:5px;background:#14191c;font-size:13px}.digit.e{color:#00c49a;border-color:#256b60}.digit.o{color:#e9a077;border-color:#79533e}
+    .metrics{gap:8px}.metric{padding:9px;background:#15191c;border:1px solid #343b41;border-radius:6px}.metric b{font-size:15px}.metric small{font-size:9px;line-height:1.4;color:#a2abb1}
+    .notice{font-size:10px;line-height:1.5;color:#c6ced3;background:#20272b;border:1px solid #414b51;border-radius:6px;padding:10px;margin-top:11px}.warning{color:#e6cb87;background:#29251b;border-color:#635438}
+    .log{max-height:320px;gap:0}.logitem{grid-template-columns:56px minmax(0,1fr) auto;padding:8px 2px;border-bottom:1px solid #30373d;font-size:10px}
+    .forecast-list{max-height:360px;gap:0}.forecast-row{padding:10px 6px;border-bottom:1px solid #30373d;font-size:10px}.forecast-row small{font-size:9px}.forecast-row .forecast-result{font-size:10px}
+    .corr-scroll{background:#14191c;border-color:#394148;border-radius:6px}.corr-table{font-size:9px}.corr-table th,.corr-table td{padding:6px;border-color:#30383e}.corr-table th,.corr-table td:first-child{background:#20262a;color:#d4dbde}
+    .corr-module-grid{gap:7px}.corr-module{background:#15191c;border-color:#343b41;border-radius:6px;padding:8px}
+    details summary{font-size:11px;color:#dce2e5}.detailsbody{margin-top:12px}.footer{color:#7e888e;font-size:9px}
+    .hidden{display:none!important}
+    @media(max-width:1100px){.grid.trading-layout{grid-template-columns:minmax(0,1fr) 330px}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+    @media(max-width:860px){.wrap{padding:0 12px 24px}.app-header{margin:0 -12px;padding:0 14px}.primary-nav{gap:0}.primary-nav a{padding:0 9px;font-size:10px}.grid.trading-layout{grid-template-columns:1fr}.market-toolbar{margin:10px 0}.market-toolbar-meta{font-size:10px}}
+    @media(max-width:600px){.app-header{height:auto;min-height:62px;flex-wrap:wrap;padding:10px 13px;gap:8px}.brand{flex:1}.brand h1{font-size:13px}.logo{height:34px;width:34px}.sub{font-size:9px}.primary-nav{order:3;width:100%;height:34px;justify-content:flex-start;border-top:1px solid #2e3439}.primary-nav a{font-size:10px;padding:0 13px}.header-status{gap:5px}.status{font-size:9px;padding:6px 7px}.mode-pill{font-size:8px;padding:4px 6px}.market-toolbar{align-items:flex-start;flex-direction:column;padding:11px;gap:10px}.market-instrument{width:100%;flex-wrap:wrap}.instrument-copy{flex:1}.market-select{margin-left:auto;padding-left:10px}.market-select select{width:90px}.market-toolbar-meta{flex-wrap:wrap}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .v{font-size:18px}.signal{min-height:190px}.confidence{font-size:10px}.card{padding:12px}.formgrid{grid-template-columns:1fr 1fr}.buttons button{flex:1}.forecast-row{grid-template-columns:1fr .9fr .6fr}}
+    @media(max-width:360px){.header-status{width:100%;justify-content:flex-end}.formgrid{grid-template-columns:1fr}.session-kpi .v{font-size:17px}.reset-pl{font-size:8px;padding:4px 6px}}
   </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <div class="brand"><div class="logo">AE</div><div><h1>ALBERT EINSTEIN AI</h1><div class="sub">Conselho multiagente · Deriv Even / Odd</div></div></div>
-    <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Desconectado</span></div>
+  <header class="app-header">
+    <div class="brand"><div class="logo">AE</div><div><h1>ALBERT EINSTEIN AI</h1><div class="sub">AI trading workspace · Deriv Synthetic Indices</div></div></div>
+    <nav class="primary-nav" aria-label="Navegação principal">
+      <a class="active" href="#workspace">Negociação</a>
+      <a href="#neural-analysis">Inteligência</a>
+      <a href="#history">Histórico</a>
+    </nav>
+    <div class="header-status">
+      <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Desconectado</span></div>
+      <span class="mode-pill" id="modeTag">SEM CONEXÃO</span>
+    </div>
   </header>
 
-  <div class="grid">
+  <section class="market-toolbar" aria-label="Mercado selecionado">
+    <div class="market-instrument">
+      <div class="instrument-mark">S</div>
+      <div class="instrument-copy"><span>ÍNDICES SINTÉTICOS</span><strong id="marketName">Volatility 10 Index</strong></div>
+      <div class="market-select">
+        <label for="symbol">Mercado</label>
+        <select id="symbol"><option>R_10</option><option>R_25</option><option>R_50</option><option>R_75</option><option>R_100</option></select>
+      </div>
+    </div>
+    <div class="market-tabs" id="marketTabs" aria-label="Atalhos de mercado">
+      <button type="button" class="market-tab active" data-symbol="R_10">R_10</button>
+      <button type="button" class="market-tab" data-symbol="R_25">R_25</button>
+      <button type="button" class="market-tab" data-symbol="R_50">R_50</button>
+      <button type="button" class="market-tab" data-symbol="R_75">R_75</button>
+      <button type="button" class="market-tab" data-symbol="R_100">R_100</button>
+    </div>
+    <div class="market-toolbar-meta"><span class="market-live-dot"></span><span>Feed de ticks</span><span class="toolbar-divider"></span><span>Contratos digitais · Par / Ímpar</span></div>
+  </section>
+
+  <div class="grid trading-layout">
     <main class="stack">
-      <section class="card">
-        <div class="topline"><h2>Previsão em tempo real</h2><span class="tag" id="modeTag">SEM CONEXÃO</span></div>
+      <section class="card hero-card" id="workspace">
+        <div class="topline"><h2>Previsão em tempo real</h2><span class="tag">SINAL EM TEMPO REAL</span></div>
+        <div class="price-chart">
+          <div class="chart-meta"><span>COTAÇÃO · ÚLTIMOS 200 TICKS</span><strong id="chartQuote">—</strong></div>
+          <canvas id="priceChart" class="chart-canvas" aria-label="Gráfico de linha das últimas cotações recebidas da Deriv"></canvas>
+          <div class="chart-footer"><span>Preço recebido em tempo real</span><span id="chartSamples">0 pontos</span></div>
+        </div>
         <div class="signal">
           <div class="signal-label" id="signalLabel">Aguardando dados do mercado</div>
           <div class="signal-main wait" id="signalMain">AGUARDANDO</div>
@@ -125,7 +218,7 @@
         <div class="kpi"><div class="v" id="accuracy">—</div><div class="l">Acerto do modelo</div></div>
         <div class="kpi"><div class="v" id="forecastCount">0</div><div class="l">Previsões avaliadas</div></div>
         <div class="kpi"><div class="v" id="tradeCount">0</div><div class="l">Operações demo</div></div>
-        <div class="kpi"><div class="v" id="sessionPL">0.00</div><div class="l">Resultado demo</div></div>
+        <div class="kpi session-kpi"><div class="kpi-result-line"><div class="v" id="sessionPL">0.00</div><button class="reset-pl" id="resetSessionPL" type="button">ZERAR P/L</button></div><div class="l">Resultado da sessão · P/L</div><div class="kpi-note">Somente o contador desta sessão</div></div>
       </section>
 
       <section class="card">
@@ -134,7 +227,7 @@
         <p class="hint">Verde = par · Laranja = ímpar. O dígito é extraído da cotação conforme a precisão informada pela Deriv.</p>
       </section>
 
-      <section class="card">
+      <section class="card" id="neural-analysis">
         <div class="topline"><h2>Aprendizado e validação</h2><span class="tag">FEEDBACK CONTÍNUO</span></div>
         <div class="metrics">
           <div class="metric"><b id="recentAccuracy">—</b><small>Acerto nas últimas 250 previsões</small></div>
@@ -183,7 +276,7 @@
         <p class="hint">Correlação positiva de probabilidade mede movimentos no mesmo sentido e possível redundância; valores negativos podem indicar previsões complementares. Concordância mede sinais iguais. Correlação de erros mede se erram juntos. Contribuição leave-one-out compara o ensemble completo com a retirada de cada rede. A matriz refere-se ao ativo atualmente selecionado; escolha R_10, R_25, R_50, R_75 ou R_100 para ver cada série separadamente. Esses indicadores não provam independência ou capacidade de prever o próximo dígito.</p>
       </section>
 
-      <section class="card">
+      <section class="card" id="history">
         <div class="topline"><h2>Previsões salvas automaticamente</h2><span class="tag" id="forecastSavedCount">0 salvas</span></div>
         <div class="forecast-list" id="savedForecastList"><div class="muted">Carregando previsões salvas...</div></div>
         <div class="notice warning" id="forecastStorageStatus">Verificando armazenamento de previsões...</div>
@@ -200,7 +293,6 @@
       <section class="card">
         <h2>Configuração da análise</h2>
         <div class="formgrid">
-          <div class="field"><label for="symbol">Ativo sintético</label><select id="symbol"><option>R_10</option><option>R_25</option><option>R_50</option><option>R_75</option><option>R_100</option></select></div>
           <div class="field"><label for="stake">Stake base (operação inicial)</label><input id="stake" type="number" min="0.35" step="0.01" value="0.35" inputmode="decimal"></div>
           <div class="field"><label for="martingaleMultiplier">Multiplicador do martingale</label><input id="martingaleMultiplier" type="number" min="1.01" max="10" step="0.01" value="2.20" inputmode="decimal"></div>
           <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option><option value="unlimited">Desativar limite de níveis</option></select></div>
@@ -275,7 +367,7 @@
   // A Deriv limita proposal/buy/proposal_open_contract a 80 chamadas/min.
   // Cada operação usa três chamadas limitadas; 2,5 s mantém margem de segurança.
   const state = {
-    ws:null, mode:'off', symbol:'R_10', pipSize:2, history:[], lastDigit:null,
+    ws:null, mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
@@ -626,7 +718,7 @@
     $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-  function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');}
+  function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');const marketDot=document.querySelector('.market-live-dot');if(marketDot)marketDot.classList.toggle('on',Boolean(on));}
   function setMode(mode){state.mode=mode;$('modeTag').textContent=mode==='demo'?'CONTA DEMO':mode==='public'?'ANÁLISE PÚBLICA':'SEM CONEXÃO';$('disconnect').disabled=mode==='off';$('stopBot').disabled=mode==='off';}
   function send(obj){if(state.ws&&state.ws.readyState===WebSocket.OPEN)state.ws.send(JSON.stringify(obj));else addLog('Conexão WebSocket indisponível.','warn');}
   function nextId(){state.requestSeq+=1;return state.requestSeq;}
@@ -1403,6 +1495,42 @@
       beginNeuralRecovery(e,generation,symbol);
     });
   }
+  function renderPriceChart(){
+    const canvas=$("priceChart");
+    if(!canvas)return;
+    const rect=canvas.getBoundingClientRect();
+    const cssWidth=Math.max(260,Math.floor(rect.width||600));
+    const cssHeight=155;
+    const ratio=Math.max(1,Math.min(2,Number(window.devicePixelRatio)||1));
+    if(canvas.width!==Math.round(cssWidth*ratio)||canvas.height!==Math.round(cssHeight*ratio)){
+      canvas.width=Math.round(cssWidth*ratio);canvas.height=Math.round(cssHeight*ratio);
+    }
+    canvas.style.height=cssHeight+"px";
+    const ctx=canvas.getContext("2d");if(!ctx)return;
+    ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,cssWidth,cssHeight);
+    const points=state.priceHistory.slice(-200);
+    const left=8,right=cssWidth-8,top=12,bottom=cssHeight-18;
+    ctx.strokeStyle="#303a40";ctx.lineWidth=1;
+    for(let i=0;i<4;i++){const y=top+(bottom-top)*(i/3);ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();}
+    $("chartSamples").textContent=points.length+" pontos";
+    if(points.length<2){
+      ctx.fillStyle="#89969d";ctx.font="11px system-ui";ctx.textAlign="center";ctx.fillText("Aguardando cotações da Deriv...",cssWidth/2,cssHeight/2);
+      $("chartQuote").textContent=points.length?String(points[points.length-1]):"—";return;
+    }
+    const values=points.map(Number).filter(Number.isFinite);if(values.length<2)return;
+    const min=Math.min(...values),max=Math.max(...values);
+    const span=Math.max(max-min,Math.abs(max)*0.000001,0.000001),pad=span*0.08;
+    const low=min-pad,high=max+pad;
+    const xAt=i=>left+(right-left)*(i/(values.length-1));
+    const yAt=v=>bottom-(bottom-top)*((v-low)/(high-low));
+    ctx.beginPath();values.forEach((value,index)=>{const x=xAt(index),y=yAt(value);if(index===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});
+    ctx.strokeStyle="#16b6a5";ctx.lineWidth=2;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+    const last=values[values.length-1],lastX=xAt(values.length-1),lastY=yAt(last);
+    ctx.beginPath();ctx.arc(lastX,lastY,3.5,0,Math.PI*2);ctx.fillStyle="#46d9c9";ctx.fill();
+    ctx.fillStyle="#8f9ba2";ctx.font="9px system-ui";ctx.textAlign="left";ctx.fillText(high.toFixed(5),left,9);
+    ctx.textAlign="right";ctx.fillText(low.toFixed(5),right,cssHeight-3);$("chartQuote").textContent=last.toFixed(5);
+  }
+
   function renderDigits(){
     const arr=state.history.slice(-30).reverse();
     $('digitStrip').innerHTML=arr.length?arr.map(d=>`<span class="digit ${d%2===0?'e':'o'}">${d}</span>`).join(''):'<span class="muted">Sem dados ainda.</span>';
@@ -1421,12 +1549,15 @@
     $('wins').textContent=String(state.session.wins);$('losses').textContent=String(state.session.losses);
     $('sessionPL').textContent=state.session.pl.toFixed(2);
     $('sessionPL').style.color=state.session.pl>0?'var(--green)':state.session.pl<0?'var(--red)':'var(--text)';
+    updateResetPLButton();
     renderAccountBalance();renderMartingaleStatus();
   }
   function onTick(tick){
     if(tick.symbol&&tick.symbol!==state.symbol)return;
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
     const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
+    const quoteValue=Number(tick.quote);
+    if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
     state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
     if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
@@ -1438,6 +1569,7 @@
     const pip=data.pip_size??h.pip_size??state.pipSize;state.pipSize=Number(pip)||state.pipSize;
     const digits=prices.map(q=>lastDigitFromQuote(q,state.pipSize)).filter(d=>d!==null);
     state.history=digits.slice(-1000);state.tickCount=state.history.length;
+    state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);renderPriceChart();
     state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
     renderDigits();renderStats();renderNeuralModules(null);updatePredictionUI(null);
     if(state.history.length){
@@ -1493,6 +1625,7 @@
         }
         if(state.pendingProposal)state.pendingProposal=null;
         if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
+        updateResetPLButton();
         return;
       }
       if(data.msg_type==='history'){onHistory(data);return;}
@@ -1531,6 +1664,7 @@
       }
       state.ws=null;clearConnectionTimers();setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
+      updateResetPLButton();
       addLog('Conexão encerrada. O bot tentará restabelecer o fluxo automaticamente.','warn');
       scheduleReconnect(closedMode);
     };
@@ -1605,6 +1739,7 @@
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
     state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
     addLog(`Entrada conforme previsão combinada: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos diagnósticos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · martingale ${step}/${MAX_MARTINGALE_LEVELS}.`);
@@ -1613,6 +1748,7 @@
   function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
+    updateResetPLButton();
     if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
       addLog('Compra cancelada: automação pausada ou motor neural sem sincronização.');return;
     }
@@ -1630,12 +1766,13 @@
     }
     state.session.lastStake=pending.amount;
     state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
+    updateResetPLButton();
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     send({buy:p.id,price:ask,req_id:nextId()});
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();addLog('A Deriv não confirmou a compra.','warn');return;}
+    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();updateResetPLButton();addLog('A Deriv não confirmou a compra.','warn');return;}
     state.session.trades+=1;state.activeContract=String(buy.contract_id);
     state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
@@ -1713,7 +1850,7 @@
       maybeRequestTrade(state.lastPrediction);
     }
   }
-  function pauseBot(reason){state.paused=true;state.auto=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
+  function pauseBot(reason){state.paused=true;state.auto=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
   function disconnectNow(){
     if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
     state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
@@ -1721,11 +1858,11 @@
     state.auto=false;releaseScreenWakeLock();$('autoTrade').checked=false;
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     setMode('off');status('Desconectado',false);$('disconnect').disabled=true;$('stopBot').disabled=true;
-    state.pendingProposal=null;state.activeContract=null;
+    state.pendingProposal=null;state.activeContract=null;updateResetPLButton();
   }
   function switchSymbol(){
     if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
-    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;state.learner=getLearner(state.symbol);state.history=[];state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
     $('brierRequirement').checked=state.requireBrierImprovement;
@@ -1754,6 +1891,58 @@
       state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS+' nível(is)'}`}, limite de perda da sessão e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
     }else{state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();addLog('Operação automática desativada.');}
   });
+  const marketNames={R_10:"Volatility 10 Index",R_25:"Volatility 25 Index",R_50:"Volatility 50 Index",R_75:"Volatility 75 Index",R_100:"Volatility 100 Index"};
+  function updateMarketName(){
+    const name=marketNames[state.symbol]||state.symbol;
+    if($("marketName"))$("marketName").textContent=name;
+  }
+  function updateMarketTabState(){
+    document.querySelectorAll(".market-tab").forEach(button=>{
+      const active=button.getAttribute("data-symbol")===state.symbol;
+      button.classList.toggle("active",active);
+      button.setAttribute("aria-pressed",active?"true":"false");
+    });
+  }
+  function updateResetPLButton(){
+    const button=$("resetSessionPL");
+    if(!button)return;
+    const busy=Boolean(state.activeContract||state.pendingProposal||state.pendingBuyMeta);
+    button.disabled=busy;
+    button.title=busy?"Aguarde a proposta ou o contrato atual terminar.":"Zerar somente o resultado acumulado desta sessão.";
+  }
+  function resetSessionProfit(){
+    if(state.activeContract||state.pendingProposal||state.pendingBuyMeta){
+      addLog("Aguarde a proposta, a confirmação da compra ou o contrato atual terminar antes de zerar o P/L.","warn");
+      return;
+    }
+    const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein. O nível atual do martingale também será mantido.\n\nA contagem do limite de perda baseado no P/L desta sessão começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente.";
+    if(!window.confirm(message))return;
+    const wasAuto=state.auto;
+    state.auto=false;state.paused=true;state.autoResumeAfterNeuralRecovery=false;
+    releaseScreenWakeLock();$("autoTrade").checked=false;
+    state.session.pl=0;
+    persistMartingaleState();
+    renderStats();
+    $("riskState").textContent="P/L da sessão zerado. O histórico financeiro e a conta Deriv permanecem intactos; revise o limite de perda antes de reativar o automático.";
+    addLog("P/L da sessão zerado manualmente. Saldo da Deriv e histórico do Professor Einstein preservados."+(wasAuto?" O automático foi pausado.":""));
+    updateResetPLButton();
+  }
+  $("resetSessionPL").addEventListener("click",resetSessionProfit);
+  updateMarketName();
+  updateMarketTabState();
+  updateResetPLButton();
+  renderPriceChart();
+  window.addEventListener("resize",renderPriceChart);
+  const marketSelector=$("symbol");
+  marketSelector.addEventListener("change",updateMarketName);
+  marketSelector.addEventListener("change",updateMarketTabState);
+  document.querySelectorAll(".market-tab").forEach(button=>button.addEventListener("click",()=>{
+    const selected=button.getAttribute("data-symbol");
+    if(!selected)return;
+    marketSelector.value=selected;
+    switchSymbol();
+    updateMarketTabState();
+  }));
   $('symbol').addEventListener('change',switchSymbol);
   $('stake').addEventListener('input',renderMartingaleStatus);
   $('martingaleMultiplier').addEventListener('change',applyMartingaleConfig);
