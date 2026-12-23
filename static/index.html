@@ -1495,6 +1495,7 @@
     $('wins').textContent=String(state.session.wins);$('losses').textContent=String(state.session.losses);
     $('sessionPL').textContent=state.session.pl.toFixed(2);
     $('sessionPL').style.color=state.session.pl>0?'var(--green)':state.session.pl<0?'var(--red)':'var(--text)';
+    updateResetPLButton();
     renderAccountBalance();renderMartingaleStatus();
   }
   function onTick(tick){
@@ -1679,6 +1680,7 @@
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
     state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
     addLog(`Entrada conforme previsão combinada: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos diagnósticos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · martingale ${step}/${MAX_MARTINGALE_LEVELS}.`);
@@ -1687,6 +1689,7 @@
   function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
+    updateResetPLButton();
     if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
       addLog('Compra cancelada: automação pausada ou motor neural sem sincronização.');return;
     }
@@ -1704,6 +1707,7 @@
     }
     state.session.lastStake=pending.amount;
     state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
+    updateResetPLButton();
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     send({buy:p.id,price:ask,req_id:nextId()});
@@ -1787,7 +1791,7 @@
       maybeRequestTrade(state.lastPrediction);
     }
   }
-  function pauseBot(reason){state.paused=true;state.auto=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
+  function pauseBot(reason){state.paused=true;state.auto=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog(reason,'warn');$('riskState').textContent='BOT PAUSADO: '+reason;}
   function disconnectNow(){
     if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
     state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
@@ -1795,11 +1799,11 @@
     state.auto=false;releaseScreenWakeLock();$('autoTrade').checked=false;
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     setMode('off');status('Desconectado',false);$('disconnect').disabled=true;$('stopBot').disabled=true;
-    state.pendingProposal=null;state.activeContract=null;
+    state.pendingProposal=null;state.activeContract=null;updateResetPLButton();
   }
   function switchSymbol(){
     if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
-    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;state.learner=getLearner(state.symbol);state.history=[];state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();state.learner=getLearner(state.symbol);state.history=[];state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
     $('brierRequirement').checked=state.requireBrierImprovement;
@@ -1836,7 +1840,7 @@
   function updateResetPLButton(){
     const button=$("resetSessionPL");
     if(!button)return;
-    const busy=Boolean(state.activeContract||state.pendingProposal);
+    const busy=Boolean(state.activeContract||state.pendingProposal||state.pendingBuyMeta);
     button.disabled=busy;
     button.title=busy?"Aguarde a proposta ou o contrato atual terminar.":"Zerar somente o resultado acumulado desta sessão.";
   }
