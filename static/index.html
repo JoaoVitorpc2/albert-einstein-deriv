@@ -1352,8 +1352,16 @@
       reason.textContent='Aguardando replay histórico e previsões resolvidas para estimar calibração e EV.';
       reason.className='notice warning';return;
     }
-    const calibration=report.calibration||{},reference=report.ev_reference||{};
-    const contribution=report.contribution||{},regime=report.regime||{};
+    const reference=report.ev_reference||{};
+    const historical=report.historical_replay||{};
+    const currentCalibration=report.calibration||{},replayCalibration=historical.calibration||{};
+    const calibration=Number(currentCalibration.samples||0)>0?currentCalibration:replayCalibration;
+    const currentContribution=report.contribution||{},replayContribution=historical.contribution||{};
+    const useReplayContribution=Number(currentContribution.reconstruction_samples||0)===0&&Number(replayContribution.reconstruction_samples||0)>0;
+    const contribution=useReplayContribution?replayContribution:currentContribution;
+    const currentRegime=report.regime||{},replayRegime=historical.regime||{};
+    const useReplayRegime=(currentRegime.status||'WARMUP')==='WARMUP'&&Number(replayRegime.samples||0)>0;
+    const regime=useReplayRegime?replayRegime:currentRegime;
     const uncertainty=report.uncertainty||{},economics=report.economics||{};
     const integrity=report.data_integrity||{},supervisor=report.supervisor||{};
     const pct=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
@@ -1361,15 +1369,16 @@
     const evReady=reference.ready===true;
     const best=(contribution.agents||[]).filter(x=>x.status==='INCREMENTAL_VALUE').length;
     const harmful=(contribution.agents||[]).filter(x=>x.status==='NEGATIVE_CONTRIBUTION').length;
+    const selectedSide=reference.target_decision==='EVEN'?'PAR':reference.target_decision==='ODD'?'ÍMPAR':'direção atual';
     const evText=evReady
-      ?'Evidência calibrada disponível · '+Number(reference.samples||0)+' previsões próximas · limite inferior Wilson 95%: '+pct(reference.lower_probability)+'. A compra ainda depende da proposta e de EV acima de 2% do preço.'
-      :'EV Gate bloqueado: '+String(reference.reason||'Amostra cronológica insuficiente.');
+      ?'Evidência calibrada para '+selectedSide+' · '+Number(reference.samples||0)+' previsões comparáveis · limite inferior Wilson/HAC: '+pct(reference.lower_probability)+'. A compra ainda depende da proposta e de EV acima de 2% do preço.'
+      :'EV Gate bloqueado: '+String(reference.reason||'Amostra cronológica insuficiente.')+'. Replay histórico nunca libera compras do modelo ativo.';
     status.textContent=supervisor.status==='EVIDENCE_READY_FOR_QUOTE_CHECK'?'EVIDÊNCIA PARA AVALIAR PROPOSTA':'SOMENTE DIAGNÓSTICO';
     panel.innerHTML=
-      '<div class="metric"><b>'+Number(calibration.samples||0)+'</b><small>Previsões calibradas · acerto '+pct(calibration.accuracy)+' · Brier '+num(calibration.brier,5)+'</small><small>ECE '+num(calibration.ece,4)+' · log loss '+num(calibration.log_loss,4)+'</small></div>'+
+      '<div class="metric"><b>'+Number(calibration.samples||0)+'</b><small>Previsões calibradas · acerto '+pct(calibration.accuracy)+' · Brier '+num(calibration.brier,5)+'</small><small>ECE '+num(calibration.ece,4)+' · log loss '+num(calibration.log_loss,4)+'</small><small>Fonte: '+(Number(currentCalibration.samples||0)>0?'MODELO ATIVO':'REPLAY OOS · DIAGNÓSTICO')+'</small></div>'+
       '<div class="metric"><b>'+(evReady?pct(reference.lower_probability):'BLOQUEADO')+'</b><small>Limite inferior da probabilidade · '+Number(reference.samples||0)+' comparáveis</small><small>EV usa payout e ask reais da proposta</small></div>'+
-      '<div class="metric"><b>'+Number(contribution.samples||0)+'</b><small>Previsões com ablação · '+best+' agentes com valor incremental · '+harmful+' com contribuição negativa</small><small>Reconstrução: '+escapeHtml(String(contribution.reconstruction_status||'NÃO DISPONÍVEL'))+' · erro máx. '+num(contribution.reconstruction_max_abs_error,7)+'</small></div>'+
-      '<div class="metric"><b>'+escapeHtml(String(regime.status||'WARMUP'))+'</b><small>Drift Brier: '+num(regime.delta,4)+'</small><small>IC HAC 95%: '+num(regime.hac_lower_95,4)+' a '+num(regime.hac_upper_95,4)+'</small></div>'+
+      '<div class="metric"><b>'+Number(contribution.samples||0)+'</b><small>Previsões com ablação · '+best+' agentes com valor incremental · '+harmful+' com contribuição negativa</small><small>Reconstrução: '+escapeHtml(String(contribution.reconstruction_status||'NÃO DISPONÍVEL'))+' · erro máx. '+num(contribution.reconstruction_max_abs_error,7)+'</small><small>Fonte: '+(useReplayContribution?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
+      '<div class="metric"><b>'+escapeHtml(String(regime.status||'WARMUP'))+'</b><small>Drift Brier: '+num(regime.delta,4)+'</small><small>IC HAC 95%: '+num(regime.hac_lower_95,4)+' a '+num(regime.hac_upper_95,4)+'</small><small>Fonte: '+(useReplayRegime?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
       '<div class="metric"><b>'+escapeHtml(String(uncertainty.status||'INSUFFICIENT_DATA'))+'</b><small>Dispersão: '+num(uncertainty.probability_stddev,4)+'</small><small>Concordância: '+pct(uncertainty.vote_agreement)+' · agentes: '+Number(uncertainty.agents||0)+'</small></div>'+
       '<div class="metric"><b>'+Number(economics.trades||0)+' contratos</b><small>P/L: '+num(economics.net_profit,2)+' · ROI: '+pct(economics.return_on_stake)+'</small><small>Conferência EV: '+Number(integrity.ev_recalculations||0)+' · Deriv conciliada: NÃO</small></div>';
     reason.textContent=evText+' Integridade: '+String(integrity.status||'AGUARDANDO')+
