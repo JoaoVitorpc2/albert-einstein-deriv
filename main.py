@@ -3381,8 +3381,11 @@ async def create_demo_otp(payload: OTPRequest) -> JSONResponse:
     )
 
 
+# As rotas neurais executam cálculo/modelagem e I/O de banco sincronamente.
+# Mantê-las como def faz o FastAPI despachá-las no thread pool, sem bloquear
+# o event loop que atende /api/health e as demais conexões durante um replay pesado.
 @app.post("/api/neural/seed")
-async def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
+def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
     """Inicializa ou restaura o contexto sem apagar pesos e metricas existentes."""
     with NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
@@ -3409,7 +3412,7 @@ async def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/tick")
-async def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
+def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
     """Recebe um novo digito, atualiza o modelo e persiste previsao/resultado."""
     request_started = time.perf_counter()
     with NEURAL.lock:
@@ -3446,7 +3449,7 @@ async def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/tick_batch")
-async def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
+def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
     """Processa um lote ordenado de ticks numa única ida e volta HTTP."""
     request_started = time.perf_counter()
     with NEURAL.lock:
@@ -3506,14 +3509,14 @@ async def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/state")
-async def neural_state(payload: NeuralStateRequest) -> JSONResponse:
+def neural_state(payload: NeuralStateRequest) -> JSONResponse:
     with NEURAL.lock:
         result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/neural/settings")
-async def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
+def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
     with NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
         session.require_brier_improvement = bool(payload.require_brier_improvement)
@@ -3536,7 +3539,7 @@ async def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/forecasts")
-async def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
+def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
     with NEURAL.lock:
         forecasts, total = NEURAL.recent_forecasts(payload.client_id, payload.symbol, payload.limit)
         return JSONResponse(
@@ -3552,7 +3555,7 @@ async def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/trade_result")
-async def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
+def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
     """Registra o P/L recebido pelo navegador no evento de liquidação Deriv; não consulta PAT ou conta."""
     try:
         result = NEURAL.record_trade_outcome(
@@ -3567,7 +3570,7 @@ async def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/audit")
-async def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
+def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
     """Consulta a auditoria do Professor Einstein e a memoria de experiencias."""
     with NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
@@ -3578,7 +3581,7 @@ async def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/reset")
-async def neural_reset(payload: NeuralResetRequest) -> JSONResponse:
+def neural_reset(payload: NeuralResetRequest) -> JSONResponse:
     with NEURAL.lock:
         NEURAL.reset(payload.client_id, payload.symbol, payload.reset_weights)
         NEURAL.save_if_needed(force=True)
