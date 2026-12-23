@@ -2204,8 +2204,24 @@ class NeuralSession:
             time_machine_ok, time_machine_reason = _time_machine_trade_gate(
                 self.time_machine_report
             )
-            # A Máquina do Tempo não participa da autorização. Permanecem ativos
-            # o aquecimento neural, a integridade matemática e o quorum direcional.
+            agent_predictions = (
+                ensemble.get("professor", {}).get("agent_predictions", [])
+                if isinstance(ensemble.get("professor"), dict) else []
+            )
+            intelligence = build_intelligence_report(
+                list(self.ensemble_rolling),
+                self.auditor.trade_history,
+                current_probability=ensemble.get("decision_probability"),
+                current_agents=agent_predictions,
+                current_decision=str(ensemble.get("decision", "WAIT")),
+                p_even=ensemble.get("p_even"),
+            )
+            ev_reference = intelligence.get("ev_reference", {})
+            ev_evidence_ready = bool(
+                isinstance(ev_reference, dict) and ev_reference.get("ready") is True
+            )
+            # A Máquina do Tempo não decide direção. O EV Gate só pode ser
+            # avaliado depois de existir histórico prequential comparável.
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
@@ -2214,6 +2230,7 @@ class NeuralSession:
                 and self.ensemble_n >= MIN_TRADE_EVALUATIONS
                 and time_machine_ok
                 and brier_pass
+                and ev_evidence_ready
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
             base_trade_reason = _trade_block_reason(
@@ -2232,6 +2249,15 @@ class NeuralSession:
                 time_machine_reason=time_machine_reason,
                 brier_pass=brier_pass,
             )
+            other_trade_requirements_pass = bool(
+                math_ok and self.tick_gaps == 0 and ensemble["full_ensemble"]
+                and all_models_ready and self.ensemble_n >= MIN_TRADE_EVALUATIONS
+                and brier_pass and ensemble["decision"] in ("EVEN", "ODD")
+            )
+            if other_trade_requirements_pass and not ev_evidence_ready:
+                base_trade_reason = "EV Gate: " + str(
+                    ev_reference.get("reason", "calibração cronológica insuficiente.")
+                )
             response = {
                 "ok": True,
                 "symbol": self.symbol,
@@ -2255,6 +2281,7 @@ class NeuralSession:
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
+                "intelligence": intelligence,
                 "architecture_version": ARCHITECTURE_VERSION,
                 "architecture_migrated": self.architecture_migrated,
                 "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
@@ -2274,13 +2301,13 @@ class NeuralSession:
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A Máquina do Tempo é apenas diagnóstica e não bloqueia entradas. "
-                    "A direção DEMO continua seguindo o consenso de pelo menos 4/6 agentes; "
-                    "isso não indica vantagem nem garante lucro."
+                    "A direção continua seguindo o quorum principal 4/6. O EV Gate exige "
+                    "calibração prequential histórica e proposta econômica favorável; "
+                    "nenhum módulo novo é considerado melhoria sem teste cronológico independente e DEMO."
                 ),
                 "trade_block_reason": (
                     base_trade_reason if not eligible else
-                    "Seis redes aquecidas e votação 4/6 válida. A Máquina do Tempo não bloqueia a execução DEMO."
+                    "Quorum 4/6 e evidência calibrada válidos; a proposta ainda precisa superar o EV Gate."
                 ),
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
