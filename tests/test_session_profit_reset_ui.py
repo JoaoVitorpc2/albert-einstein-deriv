@@ -31,6 +31,9 @@ class SessionProfitResetUiTests(unittest.TestCase):
         self.assertIn("state.activeContract||state.pendingProposal", reset_function)
         self.assertIn("window.confirm(message)", reset_function)
 
+    def test_reset_control_locks_for_pending_buy_confirmation(self):
+        self.assertIn("state.activeContract||state.pendingProposal||state.pendingBuyMeta", self.html)
+
     def test_deriv_inspired_layout_keeps_albert_einstein_brand(self):
         self.assertIn("ALBERT EINSTEIN AI", self.html)
         self.assertIn('class="primary-nav"', self.html)
