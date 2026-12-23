@@ -372,14 +372,14 @@
           <div class="buttons"><button class="secondary" id="loadAccounts">Carregar contas demo</button></div>
           <div class="field" style="margin-top:9px"><label for="account">Conta demonstração</label><select id="account" disabled><option value="">Carregue suas contas primeiro</option></select></div>
           <div class="buttons"><button class="green" id="connectDemo" disabled>Conectar à demo</button><button class="secondary" id="cancelDemo">Cancelar</button></div>
-          <p class="hint">A conta real é rejeitada pelo servidor. O token é usado apenas para solicitar uma conexão temporária e não é gravado pelo aplicativo.</p>
+          <p class="hint">Somente contas DEMO são aceitas. O PAT é enviado por HTTPS e armazenado criptografado no servidor para que o worker possa reconectar. Ele não é salvo no GitHub nem no armazenamento local do celular.</p>
         </div>
         <div class="notice warning">Este projeto está bloqueado para contas reais. Teste em demonstração antes de considerar qualquer uso financeiro.</div>
       </section>
 
       <section class="card">
         <h2>Controle de operações</h2>
-        <div class="switchrow"><input type="checkbox" id="autoTrade"><div><strong>Operar automaticamente na DEMO</strong><span>Começa desligado. Só funciona após conectar uma conta demo.</span></div></div>
+        <div class="switchrow"><input type="checkbox" id="autoTrade"><div><strong>Operar automaticamente na DEMO</strong><span>O worker continua no servidor mesmo com o celular desligado. Começa pausado e exige ativação manual.</span></div></div>
         <div class="buttons"><button class="stop" id="stopBot" disabled>Parar bot</button><button class="secondary" id="disconnect" disabled>Desconectar</button></div>
         <div class="metrics" style="margin-top:12px">
           <div class="metric"><b id="wins">0</b><small>Vitórias demo</small></div>
@@ -427,7 +427,7 @@
   // A Deriv limita proposal/buy/proposal_open_contract a 80 chamadas/min.
   // Cada operação usa três chamadas limitadas; 2,5 s mantém margem de segurança.
   const state = {
-    ws:null, mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
+    ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null, mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
@@ -450,6 +450,9 @@
   try { store=Object.assign(store,JSON.parse(localStorage.getItem(STORE_KEY)||'{}')); } catch(_) {}
   if(!store.learners) store.learners={};
   const NEURAL_CLIENT_KEY='derivEvenOddNeuralClient_v2';
+  const SERVER_RUNNER_KEY='albertEinsteinServerRunner_v1';
+  let serverRunnerPollTimer=null;
+  let serverRunnerLastNeuralRefresh=0;
   const BRIER_POLICY_KEY='derivEvenOddBrierPolicy_v2';
   try{
     const savedDigitWindow=Number(localStorage.getItem(DIGIT_STATS_WINDOW_KEY));
@@ -2046,6 +2049,7 @@
     };
   }
   async function connectPublic(){
+    if(state.cloudRunner){addLog('O worker já recebe os ticks no servidor. Desconecte-o antes de iniciar uma conexão de análise no navegador.','warn');return;}
     if(state.ws)disconnectNow();
     connectSocket(PUBLIC_WS,'public');
   }
@@ -2074,21 +2078,138 @@
   }
   async function connectDemo(){
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim(),accountId=$('account').value;
-    if(!token||!appId||!accountId){addLog('Preencha as credenciais e selecione uma conta demo.','warn');return;}
-    $('connectDemo').disabled=true;$('connectDemo').textContent='Conectando…';
+    if(!token||!appId||!accountId){addLog('Preencha o App ID, o PAT e selecione uma conta demo.','warn');return;}
+    if(state.cloudRunner){addLog('Já existe um worker DEMO associado a este painel. Desconecte a sessão atual primeiro.','warn');return;}
+    if(!applyMartingaleConfig())return;
+    const stake=getBaseStake(),maxLoss=Math.abs(Number($('maxLoss').value));
+    if(!Number.isFinite(stake)||stake<0.35||!Number.isFinite(maxLoss)||maxLoss<0.35){
+      addLog('Confira a stake base e o limite de perda antes de iniciar.','warn');return;
+    }
+    $('connectDemo').disabled=true;$('connectDemo').textContent='Preparando worker…';
     try{
-      const data=await apiPost('/api/otp',{token,app_id:appId,account_id:accountId});
-      if(data.mode!=='demo'||!String(data.url).includes('/ws/demo?'))throw new Error('O servidor não autorizou essa conta.');
-      // Keep the PAT in memory only, so a reconnect can request a fresh one-time OTP.
-      // It is never written to localStorage, sessionStorage, logs, or the server filesystem.
-      state.demoAuth={token,appId,accountId};
-      state.demoAccountId=accountId;
-      await loadMartingaleState(accountId,state.symbol);
-      $('apiToken').value='';
-      state.demoUrl=data.url;connectSocket(data.url,'demo');$('demoBox').classList.add('hidden');
+      const maxLevels=MAX_MARTINGALE_LEVELS===Infinity?null:MAX_MARTINGALE_LEVELS;
+      const data=await apiPost('/api/runner/start',{
+        token,app_id:appId,account_id:accountId,client_id:state.neuralClientId,
+        symbol:state.symbol,stake,max_loss:maxLoss,
+        martingale_multiplier:MARTINGALE_MULTIPLIER,
+        max_martingale_levels:maxLevels,
+        require_brier_improvement:state.requireBrierImprovement
+      });
+      if(data.mode!=='demo'||!data.runner_id||!data.control_token)throw new Error('O servidor não confirmou a criação da sessão DEMO.');
+      state.cloudRunner={runnerId:data.runner_id,controlToken:data.control_token};
+      try{localStorage.setItem(SERVER_RUNNER_KEY,JSON.stringify(state.cloudRunner));}
+      catch(_){throw new Error('Não foi possível guardar a chave local de controle do worker. Nenhum PAT foi salvo no aparelho.');}
+      state.demoAccountId=accountId;state.mode='demo';state.auto=false;state.paused=true;
+      state.demoAuth=null;state.demoUrl=null;state.activeContract=null;state.pendingProposal=null;
+      state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
+      if(state.ws){try{state.ws.close();}catch(_){}state.ws=null;}
+      clearConnectionTimers();state.manualDisconnect=false;
+      $('apiToken').value='';$('demoBox').classList.add('hidden');
+      $('autoTrade').checked=false;$('symbol').disabled=true;
+      document.querySelectorAll('.market-tab').forEach(button=>button.disabled=true);
+      $('disconnect').disabled=false;$('stopBot').disabled=false;
+      status('Worker DEMO conectando…',false);
+      $('riskState').textContent='Worker em nuvem criado e pausado. Ative o automático somente depois de confirmar que a conexão DEMO está estável.';
+      addLog('Sessão DEMO transferida para o servidor. O celular pode ser fechado depois que o worker aparecer como conectado.');
+      startServerRunnerPolling();
     }catch(e){addLog(e.message,'warn');}
-    finally{$('connectDemo').disabled=false;$('connectDemo').textContent='Conectar à demo';}
+    finally{$('connectDemo').disabled=false;$('connectDemo').textContent='Conectar à demo no servidor';}
   }
+
+  function runnerCredentials(){
+    return state.cloudRunner?{runner_id:state.cloudRunner.runnerId,control_token:state.cloudRunner.controlToken}:null;
+  }
+  async function controlServerRunner(action){
+    const credentials=runnerCredentials();
+    if(!credentials)throw new Error('Nenhuma sessão de worker está associada a este painel.');
+    return await apiPost('/api/runner/control',{...credentials,action});
+  }
+  function applyServerRunnerStatus(payload){
+    if(!payload||!payload.ok)return;
+    const session=payload.session||{};
+    state.demoAccountId=payload.account_id||state.demoAccountId;
+    state.mode=payload.status==='STOPPED'?'off':'demo';
+    state.auto=payload.desired_state==='RUNNING';
+    state.paused=!state.auto;
+    state.session={
+      trades:Number(session.trades||0),wins:Number(session.wins||0),losses:Number(session.losses||0),
+      pl:Number(session.pl||0),lossStreak:Number(session.lossStreak||0),
+      martingaleStep:Number(session.martingaleStep||0),lastStake:Number(session.lastStake||0)
+    };
+    state.activeContract=payload.active_contract||session.activeContract||null;
+    const balance=Number(payload.balance);
+    if(payload.balance!==null&&payload.balance!==undefined&&Number.isFinite(balance))state.balance=balance;
+    state.currency=payload.currency||state.currency;
+    $('autoTrade').checked=state.auto;
+    $('symbol').disabled=payload.status!=='STOPPED';
+    document.querySelectorAll('.market-tab').forEach(button=>button.disabled=payload.status!=='STOPPED');
+    $('disconnect').disabled=payload.status==='STOPPED';
+    $('stopBot').disabled=payload.status==='STOPPED';
+    renderStats();renderAccountBalance();renderMartingaleStatus();updateResetPLButton();
+    let statusLabel='CONECTADO · PAUSADO';
+    if(payload.status==='MANUAL_REVIEW')statusLabel='REVISÃO MANUAL';
+    else if(payload.status==='NEEDS_AUTH')statusLabel='AUTENTICAÇÃO NECESSÁRIA';
+    else if(payload.status==='RECONNECTING')statusLabel='RECONECTANDO';
+    else if(payload.status==='CONNECTING')statusLabel='CONECTANDO';
+    else if(payload.status==='CONTRACT_OPEN')statusLabel='CONTRATO ABERTO';
+    else if(payload.status==='BUYING')statusLabel='ENVIANDO COMPRA';
+    else if(payload.desired_state==='RUNNING')statusLabel='AUTOMÁTICO DEMO ATIVO';
+    else if(payload.status==='STOPPED')statusLabel='DESCONECTADO';
+    const online=payload.worker_online===true;
+    status(statusLabel,online&&payload.status!=='MANUAL_REVIEW'&&payload.status!=='NEEDS_AUTH');
+    $('riskState').textContent='Servidor: '+statusLabel+(online?' · worker online':' · aguardando worker')+(payload.last_error?' · '+payload.last_error:'');
+    if(payload.last_error&&payload.last_error!==state.lastRunnerError){
+      state.lastRunnerError=payload.last_error;addLog(payload.last_error,'warn');
+    }
+    if(payload.status==='STOPPED'){
+      if(serverRunnerPollTimer){clearInterval(serverRunnerPollTimer);serverRunnerPollTimer=null;}
+      state.cloudRunner=null;
+      try{localStorage.removeItem(SERVER_RUNNER_KEY);}catch(_){}
+      $('symbol').disabled=false;
+      document.querySelectorAll('.market-tab').forEach(button=>button.disabled=false);
+      addLog('Worker DEMO desconectado no servidor.');
+    }
+  }
+  async function pollServerRunner(forceNeural=false){
+    if(!state.cloudRunner||state.serverRunnerPolling)return;
+    state.serverRunnerPolling=true;
+    try{
+      const payload=await apiPost('/api/runner/status',runnerCredentials());
+      applyServerRunnerStatus(payload);
+      const now=Date.now();
+      if(state.cloudRunner&&(forceNeural||now-serverRunnerLastNeuralRefresh>15000)){
+        const snapshot=await apiPost('/api/neural/state',{client_id:state.neuralClientId,symbol:state.symbol});
+        applyNeuralSnapshot(snapshot);
+        serverRunnerLastNeuralRefresh=now;
+      }
+    }catch(e){
+      if(state.cloudRunner){
+        status('PAINEL SEM RESPOSTA DO SERVIDOR',false);
+        if(!state.runnerPollError||Date.now()-state.runnerPollError>30000){
+          addLog('Não foi possível atualizar o status do worker: '+e.message,'warn');
+          state.runnerPollError=Date.now();
+        }
+      }
+    }finally{state.serverRunnerPolling=false;}
+  }
+  function startServerRunnerPolling(){
+    if(serverRunnerPollTimer)clearInterval(serverRunnerPollTimer);
+    pollServerRunner(true);
+    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),5000);
+  }
+  async function restoreServerRunner(){
+    let saved=null;
+    try{saved=JSON.parse(localStorage.getItem(SERVER_RUNNER_KEY)||'null');}catch(_){}
+    if(!saved||!saved.runnerId||!saved.controlToken)return;
+    state.cloudRunner={runnerId:String(saved.runnerId),controlToken:String(saved.controlToken)};
+    state.mode='demo';
+    $('symbol').disabled=true;
+    document.querySelectorAll('.market-tab').forEach(button=>button.disabled=true);
+    $('disconnect').disabled=false;$('stopBot').disabled=false;
+    addLog('Chave local encontrada. Reconectando o painel ao status do worker no servidor.');
+    startServerRunnerPolling();
+  }
+
   function maybeRequestTrade(pred){
     if(state.neuralBlocked||state.martingalePersistenceBlocked||!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'||state.tradeOutbox.length||state.pendingSettlement||state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
@@ -2246,6 +2367,10 @@
   }
   function pauseBot(reason){state.paused=true;state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog("BOT PAUSADO POR PROTEÇÃO: "+reason,"warn");$('riskState').textContent="BOT PAUSADO POR PROTEÇÃO: "+reason;}
   function disconnectNow(){
+    if(state.cloudRunner){
+      controlServerRunner('disconnect').then(()=>{state.auto=false;state.paused=true;$('autoTrade').checked=false;addLog('Desconexão solicitada ao worker. Se houver contrato aberto, ele será acompanhado até a liquidação.');pollServerRunner(true);}).catch(e=>addLog(e.message,'warn'));
+      return;
+    }
     if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
     state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
     state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.autoResumeAfterNeuralRecovery=false;
@@ -2255,6 +2380,7 @@
     state.pendingProposal=null;state.activeContract=null;updateResetPLButton();
   }
   async function switchSymbol(){
+    if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
     if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
     state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
@@ -2277,6 +2403,7 @@
   $('retryTradeResults').addEventListener('click',retryBlockedTradeResults);
   window.addEventListener('online',()=>{scheduleTradeOutboxRetry(0);superviseDemoConnectionOnReturn();});
   function superviseDemoConnectionOnReturn(){
+    if(state.cloudRunner){pollServerRunner(true);return;}
     if(document.visibilityState!=="visible"||!state.auto||state.paused||state.manualDisconnect||!state.demoAuth)return;
     requestScreenWakeLock();
     const socketState=state.ws?state.ws.readyState:WebSocket.CLOSED;
@@ -2305,15 +2432,24 @@
   document.addEventListener("visibilitychange",()=>{
     if(document.visibilityState==="hidden"){
       saveStore();persistMartingaleState();
-      if(state.auto&&!state.paused)addLog("Painel em segundo plano. O Android pode suspender conexões; mantenha o app visível e a tela ativa durante a operação.","warn");
+      if(state.cloudRunner)addLog("Painel em segundo plano; a execução permanece no worker do servidor, independente da tela do celular.");
+      else if(state.auto&&!state.paused)addLog("Painel em segundo plano. O Android pode suspender conexões; mantenha o app visível e a tela ativa durante a operação.","warn");
     }else{
       scheduleTradeOutboxRetry(0);
       superviseDemoConnectionOnReturn();
     }
   });
   window.addEventListener('focus',()=>scheduleTradeOutboxRetry(0));
-  $('stopBot').addEventListener('click',()=>{state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.paused=true;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';});
+  $('stopBot').addEventListener('click',()=>{
+    if(state.cloudRunner){controlServerRunner('pause').then(()=>{state.auto=false;state.paused=true;$('autoTrade').checked=false;addLog('Comando de pausa enviado ao worker. Contrato já aberto será acompanhado até o fim.');pollServerRunner(true);}).catch(e=>addLog(e.message,'warn'));return;}
+    state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.paused=true;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';
+  });
   $('autoTrade').addEventListener('change',(e)=>{
+    if(state.cloudRunner){
+      const action=e.target.checked?'start':'pause';
+      controlServerRunner(action).then(data=>{state.auto=action==='start';state.paused=!state.auto;addLog(data.message||'Comando enviado ao worker.');pollServerRunner(true);}).catch(error=>{e.target.checked=!e.target.checked;addLog(error.message,'warn');});
+      return;
+    }
     if(e.target.checked){
       if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
       if(!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'){e.target.checked=false;state.auto=false;addLog('A fila financeira ainda não tem armazenamento disponível. Resolva o armazenamento antes de ativar operações.','warn');return;}
@@ -2393,6 +2529,7 @@
   state.savedForecasts=localForecastsAtStart.items;state.forecastTotal=localForecastsAtStart.total;
   renderSavedForecasts(state.savedForecasts,state.forecastTotal,null);
   restoreSavedNeuralData();
+  restoreServerRunner();
 })();
 </script>
 </body>
