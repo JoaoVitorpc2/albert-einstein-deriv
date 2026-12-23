@@ -200,10 +200,22 @@ def expected_value_reference(
             "samples": 0, "minimum_samples": int(minimum_samples),
             "lower_probability": None, "point_probability": None,
         }
-    records = [_decision_row(row) for row in rows if isinstance(row, dict)]
-    records = [row for row in records if row is not None]
-    records.sort(key=lambda row: abs(row["probability"] - float(predicted_probability)))
-    selected = records[:max(1, min(500, int(neighbors)))]
+    records = []
+    for chronological_index, source_row in enumerate(rows):
+        if not isinstance(source_row, dict):
+            continue
+        resolved = _decision_row(source_row)
+        if resolved is not None:
+            records.append((chronological_index, resolved))
+    # Seleciona os vizinhos pela confiança prevista, mas restaura a ordem
+    # temporal antes do HAC. HAC sobre registros ordenados por distância de
+    # probabilidade destruiria a autocorrelação que a correção deve medir.
+    ranked = sorted(
+        records,
+        key=lambda item: abs(item[1]["probability"] - float(predicted_probability)),
+    )
+    selected_ranked = ranked[:max(1, min(500, int(neighbors)))]
+    selected = [item[1] for item in sorted(selected_ranked, key=lambda item: item[0])]
     n = len(selected)
     if n < int(minimum_samples):
         return {
