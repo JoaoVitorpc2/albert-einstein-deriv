@@ -2127,6 +2127,23 @@
   function applyServerRunnerStatus(payload){
     if(!payload||!payload.ok)return;
     const session=payload.session||{};
+    const remoteSettings=payload.settings||{};
+    if(remoteSettings.stake!==undefined)$('stake').value=Number(remoteSettings.stake).toFixed(2);
+    if(remoteSettings.max_loss!==undefined)$('maxLoss').value=Number(remoteSettings.max_loss).toFixed(2);
+    if(remoteSettings.martingale_multiplier!==undefined){
+      MARTINGALE_MULTIPLIER=Number(remoteSettings.martingale_multiplier);
+      $('martingaleMultiplier').value=MARTINGALE_MULTIPLIER.toFixed(2);
+    }
+    if(remoteSettings.max_martingale_levels!==undefined){
+      MAX_MARTINGALE_LEVELS=remoteSettings.max_martingale_levels===null?Infinity:Number(remoteSettings.max_martingale_levels);
+      $('maxMartingaleLevels').value=MAX_MARTINGALE_LEVELS===Infinity?'unlimited':String(MAX_MARTINGALE_LEVELS);
+    }
+    if(remoteSettings.require_brier_improvement!==undefined){
+      state.requireBrierImprovement=Boolean(remoteSettings.require_brier_improvement);
+      $('brierRequirement').checked=state.requireBrierImprovement;
+    }
+    const runnerSettingsLocked=payload.status!=='STOPPED';
+    ['stake','maxLoss','martingaleMultiplier','maxMartingaleLevels','brierRequirement'].forEach(id=>$(id).disabled=runnerSettingsLocked);
     state.demoAccountId=payload.account_id||state.demoAccountId;
     state.mode=payload.status==='STOPPED'?'off':'demo';
     state.auto=payload.desired_state==='RUNNING';
@@ -2479,6 +2496,10 @@
     button.title=busy?"Aguarde a proposta ou o contrato atual terminar.":"Zerar somente o resultado acumulado desta sessão.";
   }
   function resetSessionProfit(){
+    if(state.cloudRunner){
+      addLog('Para evitar divergência, o P/L remoto não pode ser zerado pelo controle local. Desconecte o worker primeiro.','warn');
+      return;
+    }
     if(state.activeContract||state.pendingProposal||state.pendingBuyMeta){
       addLog("Aguarde a proposta, a confirmação da compra ou o contrato atual terminar antes de zerar o P/L.","warn");
       return;
