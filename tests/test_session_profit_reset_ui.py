@@ -13,7 +13,7 @@ class SessionProfitResetUiTests(unittest.TestCase):
 
     def test_reset_only_zeros_session_pl_and_persists_it(self):
         start = self.html.index("function resetSessionProfit(){")
-        end = self.html.index("function ", start + len("function resetSessionProfit(){"))
+        end = self.html.index('  $("resetSessionPL").addEventListener', start)
         reset_function = self.html[start:end]
         self.assertIn("state.session.pl=0;", reset_function)
         self.assertIn("persistMartingaleState();", reset_function)
@@ -22,10 +22,11 @@ class SessionProfitResetUiTests(unittest.TestCase):
         self.assertNotIn("state.session.trades=", reset_function)
         self.assertNotIn("state.session.wins=", reset_function)
         self.assertNotIn("state.session.losses=", reset_function)
+        self.assertNotIn("state.session.martingaleStep=", reset_function)
 
     def test_reset_is_guarded_while_a_contract_or_proposal_is_open(self):
         start = self.html.index("function resetSessionProfit(){")
-        end = self.html.index("function ", start + len("function resetSessionProfit(){"))
+        end = self.html.index('  $("resetSessionPL").addEventListener', start)
         reset_function = self.html[start:end]
         self.assertIn("state.activeContract||state.pendingProposal", reset_function)
         self.assertIn("window.confirm(message)", reset_function)
