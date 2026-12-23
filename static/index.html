@@ -2287,6 +2287,19 @@
     if(ageTicks>5){addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    const evReference=pending.evReference;
+    const evLower=Number(evReference?.lower_probability);
+    if(evReference?.ready!==true||!Number.isFinite(evLower)||evLower<0||evLower>1){
+      addLog('EV Gate bloqueou a compra: não existe calibração cronológica independente suficiente para esta previsão.','warn');return;
+    }
+    const evConservative=evLower*payout-ask;
+    const evRequiredMargin=ask*0.02;
+    if(!Number.isFinite(evConservative)||evConservative<=evRequiredMargin){
+      addLog(`EV Gate bloqueou a compra: EV conservador ${evConservative.toFixed(4)}; margem mínima ${evRequiredMargin.toFixed(4)}. Nenhum contrato foi comprado.`,'warn');return;
+    }
+    pending.evLowerProbability=evLower;
+    pending.evConservative=evConservative;
+    pending.evRequiredMargin=evRequiredMargin;
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
     }
