@@ -824,7 +824,44 @@ async def main() -> None:
                 runner.active_contract = str((session.get("state") or {}).get("activeContract") or "") or None
                 runner.pending_meta = (session.get("state") or {}).get("activeContractMeta")
                 runner.session["state"] = runner.state_defaults()
-                await runner.connect_and_run()
+
+                async def drain_on_shutdown() -> None:
+                    await stop_event.wait()
+                    runner.desired_state = "PAUSED"
+                    try:
+                        await runner.update(
+                            "PAUSED",
+                            error="Worker reiniciando; novas entradas pausadas durante o encerramento.",
+                            desired_state="PAUSED",
+                        )
+                    except Exception as exc:
+                        log.warning("Não foi possível registrar a pausa de encerramento: %s", str(exc)[:160])
+                    # Contratos de um tick normalmente liquidam rapidamente. Damos
+                    # uma janela curta para registrar o resultado antes de encerrar.
+                    deadline = time.monotonic() + 20.0
+                    while runner.active_contract and time.monotonic() < deadline:
+                        await asyncio.sleep(0.25)
+                    runner.shutdown_requested = True
+                    if runner.connection:
+                        await runner.connection.close()
+                        runner.connection = None
+
+                runner_task = asyncio.create_task(runner.connect_and_run())
+                shutdown_task = asyncio.create_task(drain_on_shutdown())
+                done, _pending = await asyncio.wait(
+                    {runner_task, shutdown_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if shutdown_task in done:
+                    try:
+                        await asyncio.wait_for(runner_task, timeout=10.0)
+                    except asyncio.TimeoutError:
+                        runner_task.cancel()
+                        await asyncio.gather(runner_task, return_exceptions=True)
+                else:
+                    shutdown_task.cancel()
+                    await asyncio.gather(shutdown_task, return_exceptions=True)
+                    await runner_task
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
