@@ -81,6 +81,22 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertAlmostEqual(blocked["expected_value"], -0.10)
         self.assertFalse(blocked["passed"])
 
+    def test_ev_reference_uses_more_conservative_wilson_hac_lower_bound(self):
+        rows = [_row(0.8, True) for _ in range(42)] + [_row(0.8, False) for _ in range(8)]
+        reference = expected_value_reference(rows, 0.8)
+        self.assertTrue(reference["ready"])
+        self.assertIn("hac_standard_error", reference)
+        self.assertLessEqual(reference["lower_probability"], reference["wilson_lower_probability"])
+        self.assertLessEqual(reference["lower_probability"], reference["hac_lower_probability"])
+        self.assertGreaterEqual(reference["lower_probability"], 0.0)
+
+    def test_uncertainty_entropy_includes_certain_zero_and_one_probabilities(self):
+        report = uncertainty_report([
+            {"group": "core", "p_even": 0.0},
+            {"group": "core", "p_even": 0.5},
+        ], decision="WAIT", p_even=0.5)
+        self.assertAlmostEqual(report["mean_binary_entropy"], 0.5, places=5)
+
     def test_ev_gate_fails_closed_without_calibration(self):
         result = expected_value_gate(
             {"ready": False, "reason": "calibração insuficiente"},
