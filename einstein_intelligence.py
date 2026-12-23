@@ -443,18 +443,22 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
         return output
 
     sample_count = len(full_losses)
+    reconstruction_status = (
+        "MATCHED" if reconstruction_errors and max(reconstruction_errors) <= 1e-6
+        else "CHECK_REQUIRED" if reconstruction_errors else "NOT_AVAILABLE"
+    )
+    overall_status = "MEASURED" if sample_count else "INSUFFICIENT_DATA"
+    if reconstruction_status == "CHECK_REQUIRED":
+        overall_status = "RECONSTRUCTION_CHECK_REQUIRED"
     return {
-        "status": "MEASURED" if sample_count else "INSUFFICIENT_DATA",
+        "status": overall_status,
         "samples": sample_count,
         "minimum_samples_for_evidence": int(minimum_samples),
         "full_reference_brier": _mean(full_losses),
         "reconstruction_samples": len(reconstruction_errors),
         "reconstruction_mae": _mean(reconstruction_errors),
         "reconstruction_max_abs_error": max(reconstruction_errors) if reconstruction_errors else None,
-        "reconstruction_status": (
-            "MATCHED" if reconstruction_errors and max(reconstruction_errors) <= 1e-6
-            else "CHECK_REQUIRED" if reconstruction_errors else "NOT_AVAILABLE"
-        ),
+        "reconstruction_status": reconstruction_status,
         "agents": summarize(agent_deltas),
         "groups": summarize(group_deltas),
         "method": "leave-one-agent/group-out; equal-weight members inside the existing 60/20/20 groups; Newey-West HAC intervals",
