@@ -36,10 +36,30 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(main._time_machine_trade_gate(too_few_decisions)[0])
         weak_brier = dict(report, test_brier=0.25)
         self.assertFalse(main._time_machine_trade_gate(weak_brier)[0])
-        weak_wilson = dict(report, wilson_lower_95=0.50)
-        self.assertFalse(main._time_machine_trade_gate(weak_wilson)[0])
+        low_wilson = dict(report, wilson_lower_95=0.0)
+        self.assertTrue(main._time_machine_trade_gate(low_wilson)[0])
+        missing_wilson = dict(report)
+        missing_wilson.pop("wilson_lower_95")
+        self.assertTrue(main._time_machine_trade_gate(missing_wilson)[0])
 
-    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model(self):
+    def test_time_machine_approval_does_not_depend_on_wilson_diagnostic(self):
+        digits = [
+            (index % 2) * 2 + (0 if index % 2 == 0 else 1)
+            for index in range(600)
+        ]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        report = session.seed(digits)["time_machine"]
+        self.assertTrue(report["passed"])
+        self.assertIn("wilson_lower_95", report)
+        self.assertIsNotNone(report["wilson_lower_95"])
+
+        low_diagnostic = dict(report, wilson_lower_95=0.0)
+        self.assertTrue(main._time_machine_trade_gate(low_diagnostic)[0])
+        no_diagnostic = dict(report)
+        no_diagnostic.pop("wilson_lower_95")
+        self.assertTrue(main._time_machine_trade_gate(no_diagnostic)[0])
+
+    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model):
         digits = [
             (index % 2) * 2 + (0 if index % 2 == 0 else 1)
             for index in range(600)
