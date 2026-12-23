@@ -3546,6 +3546,25 @@ class NeuralRegistry:
                 current_decision=str(last_ensemble.get("decision", "WAIT")),
                 p_even=last_ensemble.get("p_even"),
             )
+            replay_intelligence = (
+                session.time_machine_report.get("intelligence")
+                if isinstance(session.time_machine_report, dict)
+                and isinstance(session.time_machine_report.get("intelligence"), dict)
+                else None
+            )
+            if replay_intelligence is not None:
+                # O relatório do replay serve para diagnóstico imediato, mas
+                # nunca é utilizado como evidência do EV Gate do modelo ativo.
+                intelligence["historical_replay"] = {
+                    "validation_scope": session.time_machine_report.get(
+                        "validation_scope", "historical_diagnostic_only"
+                    ),
+                    "calibration": replay_intelligence.get("calibration", {}),
+                    "contribution": replay_intelligence.get("contribution", {}),
+                    "regime": replay_intelligence.get("regime", {}),
+                    "uncertainty": replay_intelligence.get("uncertainty", {}),
+                    "status": replay_intelligence.get("status", "INSUFFICIENT_DATA"),
+                }
             digit_analyst_report = session.digit_analyst.analyze(history, tick_gaps=session.tick_gaps)
             if previous is not None:
                 previous = {
