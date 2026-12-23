@@ -190,6 +190,7 @@ def expected_value_reference(
     rows: list[dict[str, Any]],
     predicted_probability: float | None,
     *,
+    predicted_decision: str | None = None,
     neighbors: int = DEFAULT_CALIBRATION_NEIGHBORS,
     minimum_samples: int = DEFAULT_CALIBRATION_MIN_SAMPLES,
 ) -> dict[str, Any]:
@@ -200,12 +201,20 @@ def expected_value_reference(
             "samples": 0, "minimum_samples": int(minimum_samples),
             "lower_probability": None, "point_probability": None,
         }
+    if predicted_decision is not None and predicted_decision not in ("EVEN", "ODD"):
+        return {
+            "ready": False, "reason": "Direção prevista ausente ou inválida.",
+            "samples": 0, "minimum_samples": int(minimum_samples),
+            "lower_probability": None, "point_probability": None,
+        }
     records = []
     for chronological_index, source_row in enumerate(rows):
         if not isinstance(source_row, dict):
             continue
         resolved = _decision_row(source_row)
-        if resolved is not None:
+        if resolved is not None and (
+            predicted_decision is None or resolved["decision"] == predicted_decision
+        ):
             records.append((chronological_index, resolved))
     # Seleciona os vizinhos pela confiança prevista, mas restaura a ordem
     # temporal antes do HAC. HAC sobre registros ordenados por distância de
@@ -251,6 +260,7 @@ def expected_value_reference(
         "minimum_samples": int(minimum_samples),
         "neighbors": n,
         "target_probability": float(predicted_probability),
+        "target_decision": predicted_decision,
         "mean_neighbor_probability": statistics.fmean(row["probability"] for row in selected),
         "point_probability": point,
         "lower_probability": lower_probability,
@@ -575,7 +585,9 @@ def build_intelligence_report(
 ) -> dict[str, Any]:
     trade_rows = trades or []
     calibration = calibration_report(rows)
-    reference = expected_value_reference(rows, current_probability)
+    reference = expected_value_reference(
+        rows, current_probability, predicted_decision=current_decision
+    )
     contributions = contribution_report(rows)
     regime = regime_report(rows)
     uncertainty = uncertainty_report(current_agents or [], decision=current_decision, p_even=p_even)
