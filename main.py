@@ -64,7 +64,7 @@ MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 5
-TRADE_POLICY_VERSION = 6
+TRADE_POLICY_VERSION = 7
 ROLLING_SIZE = 250
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
@@ -74,7 +74,6 @@ MAX_TICKS_PER_SEED = 1000
 MAX_TICK_BATCH = 30
 MIN_HISTORY_CONTEXT = 25
 COUNCIL_FEATURE_COUNT = len(WINDOWS) + 2
-TIME_MACHINE_MIN_TEST = 250
 TIME_MACHINE_MIN_TRAIN_FEEDBACK = 100
 TIME_MACHINE_REPLAY_TICKS = 600
 
@@ -985,19 +984,6 @@ class CouncilMeta:
             raise ArithmeticError("Regularizacao do Conselho Einstein invalida.")
 
 
-def _wilson_lower(successes: int, trials: int, z: float = 1.96) -> float | None:
-    """Limite inferior bilateral de Wilson para proporcao, sem aproximacao normal simples."""
-    if trials <= 0 or successes < 0 or successes > trials:
-        return None
-    n = float(trials)
-    p = successes / n
-    z2 = z * z
-    denominator = 1.0 + z2 / n
-    center = p + z2 / (2.0 * n)
-    margin = z * math.sqrt((p * (1.0 - p) / n) + (z2 / (4.0 * n * n)))
-    return max(0.0, (center - margin) / denominator)
-
-
 class ContextualBandit:
     """Bandido contextual linear com feedback contrafactual completo.
 
@@ -1190,16 +1176,20 @@ class NeuralSession:
         full_history = digits[-MAX_TICKS_PER_SEED:]
         replay_digits = full_history[-TIME_MACHINE_REPLAY_TICKS:]
         total = len(replay_digits)
-        # OOS tem pelo menos 250 alvos e o periodo de treino tem pelo menos
-        # 100 resultados futuros; ambos sao separados por tempo, nunca aleatoriamente.
-        can_validate = total >= TIME_MACHINE_MIN_TRAIN_FEEDBACK + TIME_MACHINE_MIN_TEST + MIN_HISTORY_CONTEXT
-        split = min(max(MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK, int(total * 0.55)), total - TIME_MACHINE_MIN_TEST) if can_validate else total
+        # O replay separa treino e teste cronologicamente. A quantidade de
+        # previsoes de teste depende apenas do historico disponivel: nao existe
+        # minimo de 250 resultados nem bloqueio operacional ligado ao replay.
+        can_validate = total > MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK
+        split = min(
+            max(MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK, int(total * 0.55)),
+            total - 1,
+        ) if can_validate else total
         shadow = NeuralSession(
             f"{self.client_id}-time-machine", self.symbol,
             enable_shadow=False, enable_live_time_machine_monitor=False,
         )
         oos_rows: list[dict[str, Any]] = []
-        agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0, "brier": 0.0} for w in WINDOWS}
+        agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0} for w in WINDOWS}
         for index, digit in enumerate(replay_digits):
             if index == split:
                 # A janela OOS do analista comeca no primeiro alvo do bloco de teste.
@@ -1227,7 +1217,6 @@ class NeuralSession:
                 row = {
                     "actual": actual,
                     "p_even": p_even,
-                    "brier": (p_even - target) ** 2,
                     "direction_hit": int((p_even >= 0.5) == (target == 1)),
                     "decision": prediction,
                     "decision_hit": int(prediction == actual) if prediction in ("EVEN", "ODD") else None,
@@ -1246,61 +1235,52 @@ class NeuralSession:
                     stats = agent_stats[window]
                     stats["n"] += 1
                     stats["hits"] += int((probability >= 0.5) == (target == 1))
-                    stats["brier"] += (probability - target) ** 2
 
         if not can_validate:
             # Sem bloco de teste independente, nenhuma influência estatística é promovida.
             shadow.digit_analyst.reset_validation_window()
         digit_analyst_oos = shadow.digit_analyst.performance_snapshot()
         test_n = len(oos_rows)
-        brier = _mean([float(r["brier"]) for r in oos_rows]) if oos_rows else None
         directional_accuracy = _mean([float(r["direction_hit"]) for r in oos_rows]) if oos_rows else None
         decisive = [r for r in oos_rows if r["decision"] in ("EVEN", "ODD")]
         decisive_n = len(decisive)
         decisive_hits = sum(int(r["decision_hit"] or 0) for r in decisive)
         decisive_accuracy = decisive_hits / decisive_n if decisive_n else None
-        lower = _wilson_lower(decisive_hits, decisive_n)
         if not can_validate:
-            reason = f"Historico insuficiente: sao necessarios pelo menos {TIME_MACHINE_MIN_TRAIN_FEEDBACK + TIME_MACHINE_MIN_TEST + MIN_HISTORY_CONTEXT} ticks para treino e teste temporal independentes."
-        elif test_n < TIME_MACHINE_MIN_TEST:
-            reason = f"Teste temporal incompleto: {test_n}/{TIME_MACHINE_MIN_TEST} previsoes avaliadas."
-        elif decisive_n < 100:
-            reason = f"Amostra decisiva insuficiente: {decisive_n}/100 previsoes com maioria 4/6."
-        elif brier is None or brier >= 0.25:
-            reason = "Brier fora da amostra nao ficou abaixo de 0,25000; a maquina do tempo nao encontrou evidencias de previsao superior ao referencial."
-        elif lower is None or lower <= 0.50:
-            reason = "O limite inferior de Wilson 95% da taxa de acerto decisiva nao superou 50%; vantagem nao demonstrada."
+            reason = (
+                "Histórico curto para separar treino e teste temporal; são necessários "
+                f"mais de {MIN_HISTORY_CONTEXT + TIME_MACHINE_MIN_TRAIN_FEEDBACK} ticks. "
+                "Isso não bloqueia as previsões nem as entradas DEMO."
+            )
+        elif not oos_rows:
+            reason = "Replay temporal concluído sem previsões OOS suficientes para exibir métricas."
         else:
-            reason = "Teste walk-forward aprovado: Brier e Wilson superaram os criterios estatisticos, com previsoes OOS e decisivas suficientes. Isso nao garante resultado futuro."
-        passed = bool(
-            can_validate and test_n >= TIME_MACHINE_MIN_TEST and decisive_n >= 100
-            and brier is not None and brier < 0.25
-            and lower is not None and lower > 0.50
-        )
+            reason = (
+                f"Replay temporal concluído com {test_n} previsões fora da amostra e "
+                f"{decisive_n} decisões 4/6. A Máquina do Tempo é diagnóstica e não bloqueia entradas."
+            )
+        # 'passed' indica apenas que o replay diagnóstico foi executado, não
+        # uma aprovação estatística nem uma autorização de negociação.
+        passed = bool(can_validate and test_n > 0)
         per_agent = {}
         for window, stats in agent_stats.items():
             n = int(stats["n"])
             per_agent[str(window)] = {
                 "samples": n,
                 "accuracy": stats["hits"] / n if n else None,
-                "brier": stats["brier"] / n if n else None,
             }
         report = {
-            "status": "PASSED" if passed else "NOT_PASSED",
+            "status": "ANALYZED" if passed else "PARTIAL",
             "passed": passed,
             "method": "walk_forward_prequential",
             "historical_ticks": len(full_history),
             "replay_ticks": total,
-            "training_ticks": split,
+            "training_ticks": split if can_validate else total,
             "test_forecasts": test_n,
             "test_accuracy": directional_accuracy,
-            "test_brier": brier,
             "decisive_forecasts": decisive_n,
             "decisive_hits": decisive_hits,
             "decisive_accuracy": decisive_accuracy,
-            "wilson_lower_95": lower,
-            "minimum_test_forecasts": TIME_MACHINE_MIN_TEST,
-            "minimum_decisive_forecasts": 100,
             "agents": per_agent,
             "digit_analyst": digit_analyst_oos,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
@@ -1326,64 +1306,54 @@ class NeuralSession:
         return report
 
     def _refresh_live_validation(self) -> None:
-        """Atualiza a análise após cada resultado, desde a primeira previsão resolvida."""
-        rows = list(self.ensemble_rolling)[-TIME_MACHINE_MIN_TEST:]
+        """Atualiza métricas descritivas desde o primeiro resultado resolvido."""
+        rows = list(self.ensemble_rolling)
         if not rows:
             return
-        brier_values = [float(row["brier"]) for row in rows if _is_finite_number(row.get("brier"))]
-        probability_rows = [row for row in rows if _is_finite_number(row.get("p_even")) and row.get("actual_parity") in ("EVEN", "ODD")]
+        probability_rows = [
+            row for row in rows
+            if _is_finite_number(row.get("p_even"))
+            and row.get("actual_parity") in ("EVEN", "ODD")
+        ]
         decisive = [
             row for row in rows
-            if row.get("decision") in ("EVEN", "ODD") and _is_finite_number(row.get("decision_hit"))
+            if row.get("decision") in ("EVEN", "ODD")
+            and _is_finite_number(row.get("decision_hit"))
         ]
         actual_hits = [
             1.0 if ((float(row["p_even"]) >= 0.5) == (row["actual_parity"] == "EVEN")) else 0.0
             for row in probability_rows
         ]
-        test_brier = (
-            _mean(brier_values)
-            if brier_values and len(brier_values) == len(probability_rows)
-            else None
-        )
         test_accuracy = _mean(actual_hits) if actual_hits else None
         decisive_n = len(decisive)
         decisive_hits = sum(int(float(row["decision_hit"])) for row in decisive)
         decisive_accuracy = decisive_hits / decisive_n if decisive_n else None
-        lower = _wilson_lower(decisive_hits, decisive_n)
         test_n = len(probability_rows)
-        if test_n < TIME_MACHINE_MIN_TEST:
-            reason = f"Análise ao vivo em andamento: {test_n}/{TIME_MACHINE_MIN_TEST} previsões fora da amostra avaliadas."
-        elif decisive_n < 100:
-            reason = f"Monitoramento ao vivo: amostra decisiva insuficiente ({decisive_n}/100)."
-        elif test_brier is None or test_brier >= 0.25:
-            reason = "Monitoramento ao vivo reprovado: Brier das previsões fora da amostra precisa ficar abaixo de 0,25000."
-        elif lower is None or lower <= 0.50:
-            reason = "Monitoramento ao vivo reprovado: limite inferior de Wilson 95% precisa superar 50% nas decisões 4/6."
-        else:
-            reason = "Monitoramento ao vivo aprovado: Brier e Wilson superaram os critérios estatísticos. Isso não garante o próximo resultado."
-        live_passed = bool(
-            test_n >= TIME_MACHINE_MIN_TEST
-            and decisive_n >= 100
-            and test_brier is not None and test_brier < 0.25
-            and lower is not None and lower > 0.50
+        reason = (
+            f"Monitoramento ativo: {test_n} previsões resolvidas e {decisive_n} decisões 4/6. "
+            "A Máquina do Tempo é apenas diagnóstica e não bloqueia entradas."
         )
-        previous = self.time_machine_report or {}
+        previous = {
+            key: value
+            for key, value in (self.time_machine_report or {}).items()
+            if key not in {
+                "test_brier", "wilson_lower_95",
+                "minimum_test_forecasts", "minimum_decisive_forecasts",
+            }
+        }
         self.time_machine_report = {
             **previous,
-            "status": "PASSED" if live_passed else "NOT_PASSED",
-            "passed": live_passed,
+            "status": "MONITORING",
+            # 'passed' significa que o monitor está ativo, não aprovação estatística.
+            "passed": True,
             "validates_active_model": True,
             "validation_scope": "live_prequential_active_model",
             "method": "live_prequential_monitor",
-            "minimum_test_forecasts": TIME_MACHINE_MIN_TEST,
-            "minimum_decisive_forecasts": 100,
             "test_forecasts": test_n,
             "test_accuracy": test_accuracy,
-            "test_brier": test_brier,
             "decisive_forecasts": decisive_n,
             "decisive_hits": decisive_hits,
             "decisive_accuracy": decisive_accuracy,
-            "wilson_lower_95": lower,
             "reason": reason,
             "monitor_updated_at": time.time(),
         }
@@ -2178,13 +2148,13 @@ class NeuralSession:
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A direção DEMO vem da previsão dos agentes: pelo menos 4/6 votos para PAR ou ÍMPAR. Probabilidades combinadas e Máquina do Tempo são diagnósticos; isso não indica vantagem nem garante lucro."
-                    if not time_machine_ok else
-                    "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros. A previsão direcional continua seguindo a regra dos agentes 4/6."
+                    "A Máquina do Tempo é apenas diagnóstica e não bloqueia entradas. "
+                    "A direção DEMO continua seguindo o consenso de pelo menos 4/6 agentes; "
+                    "isso não indica vantagem nem garante lucro."
                 ),
                 "trade_block_reason": (
                     base_trade_reason if not eligible else
-                    "Máquina do Tempo aprovada para o modelo ativo, seis redes aquecidas e votação 4/6 válida. A execução DEMO seguirá o sinal publicado."
+                    "Seis redes aquecidas e votação 4/6 válida. A Máquina do Tempo não bloqueia a execução DEMO."
                 ),
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
@@ -2447,42 +2417,8 @@ class NeuralSession:
 
 
 def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
-    """Autoriza apenas evidencia OOS suficiente e vinculada ao modelo ativo."""
-    if not isinstance(report, dict):
-        return False, "Máquina do Tempo ainda não concluiu uma validação fora da amostra."
-    if report.get("validates_active_model") is not True:
-        if report.get("passed") is True:
-            return (
-                False,
-                "O replay histórico foi aprovado, mas avaliou uma sessão diferente dos pesos ativos. "
-                f"A análise ao vivo começa imediatamente; são necessárias {TIME_MACHINE_MIN_TEST} novas previsões ao vivo fora da amostra para aprovação.",
-            )
-        return (
-            False,
-            "A análise dos pesos ativos começa imediatamente após a sincronização. "
-            f"A aprovação estatística exige {TIME_MACHINE_MIN_TEST} previsões ao vivo fora da amostra.",
-        )
-    if report.get("passed") is not True:
-        reason = str(report.get("reason") or "Os critérios estatísticos ainda não foram atendidos.")
-        return False, f"Máquina do Tempo sem aprovação: {reason}"
-    if report.get("method") not in ("walk_forward_prequential", "live_prequential_monitor"):
-        return False, "Método de validação da Máquina do Tempo não reconhecido; entradas bloqueadas."
-    try:
-        test_n = int(report.get("test_forecasts", 0))
-        decisive_n = int(report.get("decisive_forecasts", 0))
-        test_brier = float(report.get("test_brier"))
-        wilson_lower = float(report.get("wilson_lower_95"))
-    except (TypeError, ValueError, OverflowError):
-        return False, "Relatório da Máquina do Tempo incompleto ou inválido; entradas bloqueadas."
-    if test_n < TIME_MACHINE_MIN_TEST:
-        return False, f"Validação OOS incompleta: {test_n}/{TIME_MACHINE_MIN_TEST} previsões."
-    if decisive_n < 100:
-        return False, f"Amostra decisiva insuficiente: {decisive_n}/100 previsões com voto 4/6."
-    if not math.isfinite(test_brier) or test_brier >= 0.25:
-        return False, "Brier fora da amostra precisa ser inferior a 0,25000."
-    if not math.isfinite(wilson_lower) or wilson_lower <= 0.50:
-        return False, "O limite inferior de Wilson 95% precisa superar 50% nas decisões 4/6."
-    return True, "Máquina do Tempo aprovada para o modelo ativo."
+    """Mantem a Máquina do Tempo fora da autorização de entradas."""
+    return True, "Máquina do Tempo em modo diagnóstico; não bloqueia entradas DEMO."
 
 
 def _trade_block_reason(
