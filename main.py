@@ -2068,8 +2068,8 @@ class NeuralSession:
             all_models_ready = all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS)
             confidence = float(ensemble["confidence"])
             math_ok = self._math_guard(modules, ensemble)
-            # Filtro conservador: amostra minima, as seis janelas ativas,
-            # sem lacunas e resultado fora da amostra melhor que a referencia 50/50.
+            # A autorização operacional usa aquecimento neural, integridade,
+            # quorum e, apenas se configurado à parte, o filtro Brier adicional.
             brier_pass = (
                 not self.require_brier_improvement
                 or (recent_brier is not None and recent_brier < 0.25)
@@ -2077,9 +2077,8 @@ class NeuralSession:
             time_machine_ok, time_machine_reason = _time_machine_trade_gate(
                 self.time_machine_report
             )
-            # A validacao precisa pertencer aos pesos que realmente estao operando.
-            # Sem aprovacao OOS, aquecimento minimo ou integridade, previsoes seguem
-            # visiveis, mas nenhuma entrada automatica e autorizada.
+            # A Máquina do Tempo não participa da autorização. Permanecem ativos
+            # o aquecimento neural, a integridade matemática e o quorum direcional.
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
@@ -2366,6 +2365,31 @@ class NeuralSession:
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.auditor = ProfessorEinstein()
         tm_report = data.get("time_machine_report")
+        if isinstance(tm_report, dict):
+            # Remove métricas e critérios antigos que já não pertencem à Máquina do Tempo.
+            tm_report = {
+                key: value for key, value in tm_report.items()
+                if key not in {
+                    "test_brier", "wilson_lower_95",
+                    "minimum_test_forecasts", "minimum_decisive_forecasts",
+                }
+            }
+            saved_test_n = max(0, int(tm_report.get("test_forecasts", 0) or 0))
+            if isinstance(tm_report.get("agents"), dict):
+                tm_report["agents"] = {
+                    name: {key: value for key, value in stats.items() if key != "brier"}
+                    if isinstance(stats, dict) else stats
+                    for name, stats in tm_report["agents"].items()
+                }
+            tm_report["passed"] = saved_test_n > 0
+            if tm_report.get("method") == "live_prequential_monitor":
+                tm_report["status"] = "MONITORING" if saved_test_n else "PARTIAL"
+            else:
+                tm_report["status"] = "ANALYZED" if saved_test_n else "PARTIAL"
+            tm_report["reason"] = (
+                "Relatório anterior migrado para modo diagnóstico. "
+                "Brier e Wilson não são critérios da Máquina do Tempo, que não bloqueia entradas."
+            )
         session.time_machine_report = tm_report if isinstance(tm_report, dict) else None
         session.last_seq = max(0, int(data.get("last_seq", 0)))
         session.ensemble_n = max(0, int(data.get("ensemble_n", 0))) if compatible else 0
@@ -2398,9 +2422,8 @@ class NeuralSession:
         session.math_errors = max(0, int(data.get("math_errors", 0)))
         stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
         if stored_trade_policy < TRADE_POLICY_VERSION:
-            # A política nova endurece a autorização pela Máquina do Tempo,
-            # mas preserva uma preferência Brier que o usuário configurou
-            # explicitamente. Estados antigos sem escolha explícita continuam opcionais.
+            # A política nova torna a Máquina do Tempo apenas diagnóstica,
+            # preservando uma preferência Brier separada se o usuário a configurou.
             explicit_brier_policy = bool(data.get("brier_policy_initialized", False))
             session.require_brier_improvement = (
                 bool(data.get("require_brier_improvement", False))
@@ -2451,7 +2474,7 @@ def _trade_block_reason(
             f"São necessários pelo menos {votes_required}/6 votos para publicar uma direção."
         )
     side = "PAR" if decision == "EVEN" else "ÍMPAR"
-    return f"Previsão combinada disponível: {side}; todos os critérios estatísticos e técnicos foram aprovados para DEMO."
+    return f"Previsão combinada disponível: {side}; os critérios técnicos e o quorum foram atendidos para DEMO."
 
 
 # =============================================================================
