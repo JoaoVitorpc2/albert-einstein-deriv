@@ -90,6 +90,17 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertLessEqual(reference["lower_probability"], reference["hac_lower_probability"])
         self.assertGreaterEqual(reference["lower_probability"], 0.0)
 
+    def test_hac_calibration_preserves_chronological_order_after_neighbor_selection(self):
+        from einstein_intelligence import mean_confidence_interval
+
+        rows = [_row(0.79, bool(index % 2)) for index in range(25)]
+        rows += [_row(0.80, True) for _ in range(25)]
+        chronological_successes = [float(row["actual_parity"] == "EVEN") for row in rows]
+        expected_se = mean_confidence_interval(chronological_successes)["standard_error"]
+        reference = expected_value_reference(rows, 0.80, neighbors=50, minimum_samples=30)
+        self.assertTrue(reference["ready"])
+        self.assertAlmostEqual(reference["hac_standard_error"], expected_se, places=12)
+
     def test_uncertainty_entropy_includes_certain_zero_and_one_probabilities(self):
         report = uncertainty_report([
             {"group": "core", "p_even": 0.0},
