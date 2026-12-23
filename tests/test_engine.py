@@ -36,6 +36,9 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertGreaterEqual(report["training_ticks"], 350)
         self.assertGreaterEqual(report["test_forecasts"], 250)
         self.assertTrue(report["passed"])
+        self.assertIn("digit_analyst", report)
+        self.assertEqual(report["digit_analyst"]["samples"], 250)
+        self.assertEqual(report["digit_analyst"]["minimum_samples"], 250)
         self.assertEqual(len(session.history), 600)
         self.assertIsNone(session.ensemble_pending)
         self.assertIsNone(session.council.pending)
@@ -59,6 +62,8 @@ class EinsteinEngineTests(unittest.TestCase):
         restored = main.NeuralSession.from_state_dict(session.state_dict())
         self.assertEqual(restored.council.n, session.council.n)
         self.assertEqual(restored.time_machine_report["method"], "walk_forward_prequential")
+        self.assertEqual(restored.digit_analyst.total_evaluated, session.digit_analyst.total_evaluated)
+        self.assertEqual(list(restored.digit_analyst.transition_pairs), list(session.digit_analyst.transition_pairs))
         self.assertEqual(len(restored.history), len(session.history))
 
     def test_shadow_agents_are_diagnostic_and_do_not_change_main_vote_rule(self):
@@ -68,6 +73,9 @@ class EinsteinEngineTests(unittest.TestCase):
         for seq in range(1, 270):
             result = session.process_tick(seq, rng.randrange(10))
         shadow = result["ensemble"]["shadow"]
+        self.assertIn("digit_analyst", result)
+        self.assertEqual(result["digit_analyst"]["history_samples"], 269)
+        self.assertEqual(result["digit_analyst"]["learning"]["samples"], 259)
         self.assertEqual(shadow["direction"]["active"], 6)
         self.assertEqual(shadow["counter"]["active"], 6)
         self.assertEqual(
@@ -141,6 +149,9 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(result["decision"], "EVEN")
         self.assertEqual(result["shadow_active"], 12)
         self.assertEqual(len(result["rl_context"]), main.ContextualBandit.CONTEXT_SIZE)
+        self.assertIn("digit_analyst", result)
+        self.assertEqual(result["votes_even"], 4)
+        self.assertEqual(result["votes_odd"], 2)
 
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)
@@ -166,6 +177,37 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(session.ensemble_n, before)
 
 
+    def test_sequence_gap_discards_all_pending_feedback_and_does_not_invent_transition(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        rng = random.Random(231)
+        for seq in range(1, 280):
+            session.process_tick(seq, rng.randrange(10))
+
+        before = {
+            "ensemble": session.ensemble_n,
+            "analyst": session.digit_analyst.total_evaluated,
+            "transitions": len(session.digit_analyst.transition_pairs),
+            "core": session.models[10].n,
+            "direction": session.shadow_models["direction"][10].n,
+            "counter": session.shadow_models["counter"][10].n,
+            "council": session.council.n,
+        }
+        gap_result = session.process_tick(281, rng.randrange(10))
+
+        self.assertEqual(session.ensemble_n, before["ensemble"])
+        self.assertEqual(session.digit_analyst.total_evaluated, before["analyst"])
+        self.assertEqual(len(session.digit_analyst.transition_pairs), before["transitions"])
+        self.assertEqual(session.models[10].n, before["core"])
+        self.assertEqual(session.shadow_models["direction"][10].n, before["direction"])
+        self.assertEqual(session.shadow_models["counter"][10].n, before["counter"])
+        self.assertEqual(session.council.n, before["council"])
+        self.assertGreater(gap_result["tick_gaps"], 0)
+        self.assertFalse(gap_result["eligible_for_demo_trade"])
+
+        session.process_tick(282, rng.randrange(10))
+        self.assertEqual(len(session.digit_analyst.transition_pairs), before["transitions"] + 1)
+
+
     def test_registry_restores_neural_weights_after_database_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "neural.sqlite3"
@@ -184,6 +226,7 @@ class EinsteinEngineTests(unittest.TestCase):
             expected_direction = session.shadow_models["direction"][10].to_dict()
             expected_counter = session.shadow_models["counter"][10].to_dict()
             expected_bandit = session.contextual_bandit.to_dict()
+            expected_digit_analyst = session.digit_analyst.to_dict()
             first.db.close()
 
             second = main.NeuralRegistry(
@@ -203,6 +246,7 @@ class EinsteinEngineTests(unittest.TestCase):
                 expected_counter,
             )
             self.assertEqual(restored.contextual_bandit.to_dict(), expected_bandit)
+            self.assertEqual(restored.digit_analyst.to_dict(), expected_digit_analyst)
             self.assertEqual(list(restored.history), list(session.history))
             self.assertTrue(second.model_state_saved)
             second.db.close()

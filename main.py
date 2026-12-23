@@ -45,6 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from einstein_auditor import ProfessorEinstein
+from digit_analyst import DigitStatisticalAnalyst
 
 
 # =============================================================================
@@ -1111,6 +1112,7 @@ class NeuralSession:
         self.council = CouncilMeta()
         self.contextual_bandit = ContextualBandit()
         self.auditor = ProfessorEinstein()
+        self.digit_analyst = DigitStatisticalAnalyst()
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
         self.ensemble_n = 0
@@ -1159,9 +1161,11 @@ class NeuralSession:
         self.tick_gaps = 0
         self.resync_count += 1
         self.last_response = None
+        self.digit_analyst.synchronize_history(clean_digits)
         self.updated_at = time.time()
         return {
             "resumed": had_previous_state,
+            "digit_analyst": self.digit_analyst.analyze(clean_digits, tick_gaps=self.tick_gaps),
             "interrupted_forecast_id": interrupted_forecast_id,
             "time_machine": tm,
             "training_ms": round((time.perf_counter() - replay_started) * 1000.0, 2),
@@ -1181,6 +1185,9 @@ class NeuralSession:
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0, "brier": 0.0} for w in WINDOWS}
         for index, digit in enumerate(replay_digits):
             if index == split:
+                # A janela OOS do analista comeca no primeiro alvo do bloco de teste.
+                # A previsao pendente do tick anterior e mantida para avaliar esse alvo.
+                shadow.digit_analyst.reset_validation_window()
                 # Mantem pesos e contadores de treinamento, mas zera todas as
                 # metricas que serao usadas exclusivamente para avaliar o teste.
                 shadow.ensemble_n = 0
@@ -1224,6 +1231,10 @@ class NeuralSession:
                     stats["hits"] += int((probability >= 0.5) == (target == 1))
                     stats["brier"] += (probability - target) ** 2
 
+        if not can_validate:
+            # Sem bloco de teste independente, nenhuma influência estatística é promovida.
+            shadow.digit_analyst.reset_validation_window()
+        digit_analyst_oos = shadow.digit_analyst.performance_snapshot()
         test_n = len(oos_rows)
         brier = _mean([float(r["brier"]) for r in oos_rows]) if oos_rows else None
         directional_accuracy = _mean([float(r["direction_hit"]) for r in oos_rows]) if oos_rows else None
@@ -1273,6 +1284,7 @@ class NeuralSession:
             "minimum_test_forecasts": TIME_MACHINE_MIN_TEST,
             "minimum_decisive_forecasts": 100,
             "agents": per_agent,
+            "digit_analyst": digit_analyst_oos,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "adopted_as_initial_training": bool(adopt and total >= MIN_HISTORY_CONTEXT),
             "reason": reason,
@@ -1284,6 +1296,7 @@ class NeuralSession:
             self.history = deque(full_history, maxlen=MAX_TICKS_PER_SEED)
             self.models = shadow.models
             self.council = shadow.council
+            self.digit_analyst = shadow.digit_analyst
             self.ensemble_n = shadow.ensemble_n
             self.ensemble_correct = shadow.ensemble_correct
             self.ensemble_rolling = shadow.ensemble_rolling
@@ -1600,6 +1613,7 @@ class NeuralSession:
                 "vote_agreement": 0.0, "decision_probability": None,
                 "council_p_even": 0.5, "council_weight": 0.0,
                 "bandit": self.contextual_bandit.metrics(),
+                "digit_analyst": self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
             }
 
         report = self.correlation_report()
@@ -1708,6 +1722,12 @@ class NeuralSession:
             raise ArithmeticError("Probabilidade do Professor Einstein invalida.")
         active_model = self.auditor.active_model
         p_even = challenger_p_even if active_model == "challenger" else baseline_p_even
+        # O analista estatístico só ajusta a probabilidade após validação
+        # prequential independente; o quorum direcional 4/6 permanece intacto.
+        digit_analysis = self.digit_analyst.stage_forecast(
+            p_even, list(self.history), tick_gaps=self.tick_gaps
+        )
+        p_even = float(digit_analysis["forecast"]["combined_p_even"])
         p_odd = 1.0 - p_even
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
@@ -1803,6 +1823,7 @@ class NeuralSession:
                 "veto_reason": rl_veto_reason,
             },
             "rl_context": rl_context,
+            "digit_analyst": digit_analysis,
         }
 
     def correlation_report(self) -> dict[str, Any]:
@@ -1820,6 +1841,8 @@ class NeuralSession:
         return self._correlation_cache
 
     def _record_previous_outcome(self, digit: int) -> dict[str, Any] | None:
+        # O rótulo do analista só é revelado depois da previsão do tick anterior.
+        self.digit_analyst.resolve(int(digit))
         target = 1 if digit % 2 == 0 else 0
         resolved_forecast: dict[str, Any] | None = None
         for model in self.models.values():
@@ -1930,16 +1953,23 @@ class NeuralSession:
                 duplicate["duplicate"] = True
                 return duplicate
             raise ValueError("Tick fora de ordem. Reenvie o historico para sincronizar o modelo.")
-        if self.last_seq and seq != self.last_seq + 1:
+        sequence_gap = bool(self.last_seq and seq != self.last_seq + 1)
+        if sequence_gap:
             self.tick_gaps += abs(seq - self.last_seq - 1)
-            # Sem ticks intermediarios, a sequencia de treino perde integridade.
+            # Nunca pontuar uma previsão contra um tick que não é seu sucessor.
+            self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
+            for group in self.shadow_models.values():
+                for model in group.values():
+                    model.pending = None
+            self.council.pending = None
             self.ensemble_pending = None
 
         try:
             resolved_forecast = self._record_previous_outcome(digit)
             self._refresh_live_validation()
+            self.digit_analyst.observe_digit(int(digit), continuity=not sequence_gap)
             self.history.append(digit)
             modules = self._module_predictions()
             shadow = self._shadow_predictions()
@@ -1968,6 +1998,17 @@ class NeuralSession:
                     "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
                     "challenger_p_even": teacher_detail.get("challenger_p_even", ensemble["p_even"]),
                     "agent_weights": teacher_detail.get("agent_weights", {}),
+                    "digit_analyst": {
+                        "forecast": ensemble.get("digit_analyst", {}).get("forecast", {}),
+                        "learning": {
+                            key: ensemble.get("digit_analyst", {}).get("learning", {}).get(key)
+                            for key in (
+                                "status", "samples", "minimum_samples",
+                                "mean_brier_improvement", "lower_95", "upper_95",
+                                "influence_active", "active_blend_weight",
+                            )
+                        },
+                    },
                 }
                 new_forecast = {
                     "forecast_id": forecast_id,
@@ -1987,6 +2028,7 @@ class NeuralSession:
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
                     "audit": audit_snapshot,
+                    "digit_analyst": (ensemble.get("digit_analyst", {}).get("forecast", {}) if isinstance(ensemble.get("digit_analyst"), dict) else {}),
                     "status": "PENDING",
                     "actual_digit": None,
                     "actual_parity": None,
@@ -2034,6 +2076,7 @@ class NeuralSession:
             # sinteticos nao demonstram vantagem estatistica fora da amostra.
             eligible = bool(
                 math_ok
+                and self.tick_gaps == 0
                 and ensemble["full_ensemble"]
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
@@ -2070,6 +2113,7 @@ class NeuralSession:
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
                 "professor": self.auditor.snapshot(),
+                "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
                 "architecture_version": ARCHITECTURE_VERSION,
@@ -2106,6 +2150,7 @@ class NeuralSession:
             self.math_errors += 1
             # Falha matematica sempre bloqueia recomendacao; nao tenta inventar sinal.
             self.ensemble_pending = None
+            self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
             for group in self.shadow_models.values():
@@ -2158,6 +2203,7 @@ class NeuralSession:
             "council": self.council.to_dict(),
             "contextual_bandit": self.contextual_bandit.to_dict(),
             "professor_einstein": self.auditor.to_dict(),
+            "digit_statistical_analyst": self.digit_analyst.to_dict(),
             "time_machine_report": self.time_machine_report,
             "last_seq": self.last_seq,
             "ensemble_n": self.ensemble_n,
@@ -2185,6 +2231,16 @@ class NeuralSession:
         if not isinstance(history, list) or any(not isinstance(x, int) or isinstance(x, bool) or not 0 <= x <= 9 for x in history):
             raise ArithmeticError("Historico persistido invalido.")
         session.history.extend(history[-MAX_TICKS_PER_SEED:])
+        saved_analyst = data.get("digit_statistical_analyst")
+        analyst_loaded = False
+        if isinstance(saved_analyst, dict):
+            try:
+                session.digit_analyst.load_dict(saved_analyst)
+                analyst_loaded = True
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                session.digit_analyst = DigitStatisticalAnalyst()
+        if not analyst_loaded:
+            session.digit_analyst.synchronize_history(list(session.history))
 
         saved_models = data.get("models", {})
         compatible = int(data.get("architecture_version", 0)) == ARCHITECTURE_VERSION
@@ -3184,9 +3240,11 @@ class NeuralRegistry:
                         else None
                     ),
                 }
+            digit_analyst_report = session.digit_analyst.analyze(history, tick_gaps=session.tick_gaps)
             if previous is not None:
                 previous = {
                     **previous,
+                    "digit_analyst": digit_analyst_report,
                     "ensemble": last_ensemble,
                     "eligible_for_demo_trade": False,
                     "trade_block_reason": "Estado restaurado: aguardando a próxima previsão combinada válida.",
@@ -3220,6 +3278,7 @@ class NeuralRegistry:
                 "ensemble": last_ensemble,
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
+                "digit_analyst": digit_analyst_report,
                 "time_machine": session.time_machine_report,
                 "correlation": correlation,
                 "architecture_version": ARCHITECTURE_VERSION,

@@ -105,6 +105,28 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("renderDigitStats();", self.block("function renderDigits(){", "function renderStats(){"))
         self.assertIn("transition:width", self.html)
 
+    def test_statistical_analyst_panel_covers_all_four_analyses(self):
+        self.assertIn('id="digitAnalystPanel"', self.html)
+        self.assertIn('id="digitAnalystMetrics"', self.html)
+        self.assertIn('id="digitAnalystWindows"', self.html)
+        self.assertIn('id="digitAnalystDetails"', self.html)
+        self.assertIn('id="digitAnalystNote"', self.html)
+        self.assertIn('id="digitAnalystDistributionTable"', self.html)
+        self.assertIn('id="digitTransitionMatrix"', self.html)
+        self.assertIn("function renderDigitAnalyst(report){", self.html)
+        renderer = self.block("function renderNeuralModules(result){", "function renderTimeMachine(report){")
+        self.assertIn("renderDigitAnalyst(result?.digit_analyst||state.neuralResult?.digit_analyst);", renderer)
+        self.assertIn("total_variation", self.html)
+        self.assertIn("normalized_entropy", self.html)
+        self.assertIn("transitions.digit_counts", self.html)
+        self.assertIn("renderMatrix(", self.html)
+        self.assertIn("transitions.matrix", self.html)
+        self.assertIn("item.percentages", self.html)
+        self.assertIn("AQUECIMENTO", self.html)
+        self.assertIn("5%", self.html)
+        self.assertIn("amostra insuficiente (menos de 30)", self.html)
+        self.assertIn("H = entropia normalizada", self.html)
+
 
 if __name__ == "__main__":
     unittest.main()
