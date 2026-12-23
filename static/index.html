@@ -1750,7 +1750,7 @@
   $('autoTrade').addEventListener('change',(e)=>{
     if(e.target.checked){
       if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
-      if(state.neuralBlocked||state.neuralRecoveryRunning){state.autoResumeAfterNeuralRecovery=!!state.demoAuth;state.auto=false;addLog('Ativação registrada. O bot só começará a operar depois da recuperação e sincronização do motor neural.','warn');return;}
+      if(state.neuralBlocked||state.neuralRecoveryRunning){state.paused=false;state.autoResumeAfterNeuralRecovery=!!state.demoAuth;state.auto=false;addLog('Ativação registrada. O bot só começará a operar depois da recuperação e sincronização do motor neural.','warn');return;}
       state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS+' nível(is)'}`}, limite de perda da sessão e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
     }else{state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();addLog('Operação automática desativada.');}
   });
