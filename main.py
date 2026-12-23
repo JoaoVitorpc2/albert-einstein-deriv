@@ -1173,17 +1173,19 @@ class NeuralSession:
     def __init__(
         self, client_id: str, symbol: str, *, enable_shadow: bool = True,
         enable_live_time_machine_monitor: bool = True,
+        enable_intelligence_monitor: bool = True,
     ) -> None:
         self.client_id = client_id
         self.symbol = symbol
         self.enable_live_time_machine_monitor = bool(enable_live_time_machine_monitor)
+        self.enable_intelligence_monitor = bool(enable_intelligence_monitor)
         self.history: deque[int] = deque(maxlen=1000)
         self.models = {
             window: OnlineMLP(window, f"{client_id}:{symbol}:{window}:v3-specialized")
             for window in WINDOWS
         }
-        # A Máquina do Tempo desativa a camada sombra para não triplicar o custo
-        # do replay histórico; a sessão ao vivo mantém os 12 agentes diagnósticos.
+        # O replay completo mantém os 18 agentes para medir contribuição OOS;
+        # a sessão ao vivo usa a mesma arquitetura e os pesos correspondentes.
         self.shadow_models = ({
             group: {
                 window: OnlineMLP(
@@ -1283,6 +1285,7 @@ class NeuralSession:
         shadow = NeuralSession(
             f"{self.client_id}-time-machine", self.symbol,
             enable_shadow=True, enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
         )
         oos_rows: list[dict[str, Any]] = []
         agent_stats: dict[int, dict[str, float]] = {w: {"n": 0.0, "hits": 0.0} for w in WINDOWS}
@@ -2208,13 +2211,27 @@ class NeuralSession:
                 ensemble.get("professor", {}).get("agent_predictions", [])
                 if isinstance(ensemble.get("professor"), dict) else []
             )
-            intelligence = build_intelligence_report(
-                list(self.ensemble_rolling),
-                self.auditor.trade_history,
-                current_probability=ensemble.get("decision_probability"),
-                current_agents=agent_predictions,
-                current_decision=str(ensemble.get("decision", "WAIT")),
-                p_even=ensemble.get("p_even"),
+            intelligence = (
+                build_intelligence_report(
+                    list(self.ensemble_rolling),
+                    self.auditor.trade_history,
+                    current_probability=ensemble.get("decision_probability"),
+                    current_agents=agent_predictions,
+                    current_decision=str(ensemble.get("decision", "WAIT")),
+                    p_even=ensemble.get("p_even"),
+                )
+                if self.enable_intelligence_monitor else {
+                    "status": "DEFERRED_REPLAY_DIAGNOSTIC",
+                    "ev_reference": {
+                        "ready": False,
+                        "reason": "O relatório completo é calculado uma vez ao concluir o bloco OOS.",
+                        "samples": len(self.ensemble_rolling),
+                    },
+                    "supervisor": {
+                        "improvement_claim_allowed": False,
+                        "decision_effect": "DIAGNOSTIC_ONLY",
+                    },
+                }
             )
             ev_reference = intelligence.get("ev_reference", {})
             ev_evidence_ready = bool(
