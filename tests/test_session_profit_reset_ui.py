@@ -34,6 +34,13 @@ class SessionProfitResetUiTests(unittest.TestCase):
     def test_reset_control_locks_for_pending_buy_confirmation(self):
         self.assertIn("state.activeContract||state.pendingProposal||state.pendingBuyMeta", self.html)
 
+    def test_market_tabs_and_live_chart_are_present(self):
+        self.assertEqual(self.html.count('id="modeTag"'), 1)
+        self.assertEqual(self.html.count('id="symbol"'), 1)
+        self.assertIn('id="priceChart"', self.html)
+        self.assertIn('function renderPriceChart()', self.html)
+        self.assertIn('class="market-tab active" data-symbol="R_10"', self.html)
+
     def test_deriv_inspired_layout_keeps_albert_einstein_brand(self):
         self.assertIn("ALBERT EINSTEIN AI", self.html)
         self.assertIn('class="primary-nav"', self.html)
