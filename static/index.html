@@ -149,6 +149,15 @@
     .digit-stats-head strong{display:block;font-size:11px;color:#e4eaed;font-weight:800}
     .digit-stats-head small{display:block;margin-top:3px;color:#8e9aa1;font-size:9px}
     .digit-stats-count{font-size:9px;color:#9ca8ae;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .digit-stats-toolbar{display:flex;align-items:center;gap:9px;margin:0 0 11px;min-width:0}
+    .digit-stats-window-label{font-size:9px;color:#8e9aa1;font-weight:800;text-transform:uppercase;letter-spacing:.55px;flex:0 0 auto}
+    .digit-stats-window-options{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none;padding:2px 1px;flex:1}
+    .digit-stats-window-options::-webkit-scrollbar{display:none}
+    .digit-stats-window-button{flex:1 0 36px;min-width:34px;min-height:29px;padding:4px 7px;border:1px solid #3b454b;border-radius:5px;background:#20262a;color:#aeb8bd;font-size:9px;font-weight:850;font-variant-numeric:tabular-nums}
+    .digit-stats-window-button:hover{background:#293337;border-color:#52616a}
+    .digit-stats-window-button.active,.digit-stats-window-button[aria-pressed="true"]{background:#143b37;border-color:#287b72;color:#72e1d5;box-shadow:inset 0 0 0 1px #287b7244}
+    .digit-stats-window-button:focus-visible{outline:2px solid #00c4b4;outline-offset:2px}
+    @media(max-width:390px){.digit-stats-toolbar{align-items:flex-start;flex-direction:column;gap:5px}.digit-stats-window-options{width:100%;flex:none}.digit-stats-window-button{flex:1 0 37px}}
     .digit-stats-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px 13px}
     .digit-stat-row{display:grid;grid-template-columns:19px minmax(20px,1fr) 39px 25px;align-items:center;gap:6px;min-width:0}
     .digit-stat-number{font-size:10px;font-weight:900;color:var(--digit-color);text-align:center}
@@ -244,8 +253,19 @@
             <div><strong>Estatísticas dos últimos dígitos</strong><small id="digitStatsAsset">R_10 · distribuição</small></div>
             <span class="digit-stats-count" id="digitStatsTotal">0 amostras</span>
           </div>
+          <div class="digit-stats-toolbar">
+            <span class="digit-stats-window-label">Janela</span>
+            <div class="digit-stats-window-options" id="digitStatsWindowOptions" role="group" aria-label="Escolher quantidade de últimos dígitos">
+              <button class="digit-stats-window-button" type="button" data-digit-window="25" aria-pressed="false">25</button>
+              <button class="digit-stats-window-button" type="button" data-digit-window="50" aria-pressed="false">50</button>
+              <button class="digit-stats-window-button" type="button" data-digit-window="75" aria-pressed="false">75</button>
+              <button class="digit-stats-window-button" type="button" data-digit-window="100" aria-pressed="false">100</button>
+              <button class="digit-stats-window-button" type="button" data-digit-window="250" aria-pressed="false">250</button>
+              <button class="digit-stats-window-button active" type="button" data-digit-window="1000" aria-pressed="true">1.000</button>
+            </div>
+          </div>
           <div class="digit-stats-grid" id="digitStatsChart"><div class="muted">Aguardando os primeiros ticks.</div></div>
-          <p class="digit-stats-note">Frequência real dos últimos 1.000 ticks recebidos deste ativo. As barras são atualizadas a cada novo dígito.</p>
+          <p class="digit-stats-note" id="digitStatsNote">Frequência real dos últimos 1.000 ticks recebidos deste ativo. As barras são atualizadas a cada novo dígito.</p>
         </div>
       </section>
 
@@ -384,6 +404,8 @@
   const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
+  const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
+  const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
   let MARTINGALE_MULTIPLIER = DEFAULT_MARTINGALE_MULTIPLIER;
   let MAX_MARTINGALE_LEVELS = DEFAULT_MAX_MARTINGALE_LEVELS;
   // A Deriv limita proposal/buy/proposal_open_contract a 80 chamadas/min.
@@ -402,7 +424,8 @@
     neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
-    tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null
+    tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
+    digitStatsWindow:1000
   };
   const STORE_KEY='derivEvenOddAI_v1';
   let store={learners:{}};
@@ -410,6 +433,10 @@
   if(!store.learners) store.learners={};
   const NEURAL_CLIENT_KEY='derivEvenOddNeuralClient_v2';
   const BRIER_POLICY_KEY='derivEvenOddBrierPolicy_v2';
+  try{
+    const savedDigitWindow=Number(localStorage.getItem(DIGIT_STATS_WINDOW_KEY));
+    if(DIGIT_STATS_WINDOWS.includes(savedDigitWindow))state.digitStatsWindow=savedDigitWindow;
+  }catch(_){}
   try{
     const savedPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);
     if(savedPolicy!==null){state.requireBrierImprovement=savedPolicy!=='false';state.localBrierPolicyAvailable=true;}
@@ -1569,15 +1596,32 @@
   }
 
   const DIGIT_STAT_COLORS=["#ff6b6b","#ff8b5c","#ffb454","#e6d45d","#a9d65b","#55cf91","#35c6c5","#4ca7ef","#8377ec","#ba75df"];
+  function updateDigitStatsWindowControls(){
+    document.querySelectorAll("[data-digit-window]").forEach(button=>{
+      const selected=Number(button.getAttribute("data-digit-window"))===state.digitStatsWindow;
+      button.classList.toggle("active",selected);
+      button.setAttribute("aria-pressed",selected?"true":"false");
+    });
+  }
+  function setDigitStatsWindow(windowSize){
+    const selected=Number(windowSize);
+    if(!DIGIT_STATS_WINDOWS.includes(selected))return;
+    state.digitStatsWindow=selected;
+    try{localStorage.setItem(DIGIT_STATS_WINDOW_KEY,String(selected));}catch(_){addLog("Não foi possível salvar a preferência da janela de estatísticas neste navegador.","warn");}
+    updateDigitStatsWindowControls();
+    renderDigitStats();
+  }
   function renderDigitStats(){
     const chart=$("digitStatsChart");
     if(!chart)return;
-    const sample=state.history.slice(-1000);
+    const windowSize=state.digitStatsWindow;
+    const sample=state.history.slice(-windowSize);
     const counts=Array(10).fill(0);
     sample.forEach(value=>{if(Number.isInteger(value)&&value>=0&&value<=9)counts[value]+=1;});
     const total=sample.length;
-    $("digitStatsAsset").textContent=state.symbol+" · últimos "+Math.min(total,1000).toLocaleString("pt-BR")+" dígitos";
-    $("digitStatsTotal").textContent=total.toLocaleString("pt-BR")+" amostras";
+    $("digitStatsAsset").textContent=state.symbol+" · janela de "+windowSize.toLocaleString("pt-BR");
+    $("digitStatsTotal").textContent=total.toLocaleString("pt-BR")+" / "+windowSize.toLocaleString("pt-BR")+" dígitos";
+    $("digitStatsNote").textContent="Distribuição dos últimos "+windowSize.toLocaleString("pt-BR")+" ticks disponíveis deste ativo. Atualizada a cada novo dígito.";
     if(!total){chart.innerHTML='<div class="muted">Aguardando os primeiros ticks.</div>';return;}
     chart.innerHTML=counts.map((count,digit)=>{
       const percent=(count/total)*100;
@@ -2022,6 +2066,8 @@
   }
   $("resetSessionPL").addEventListener("click",resetSessionProfit);
   updateMarketName();
+  updateDigitStatsWindowControls();
+  document.querySelectorAll("[data-digit-window]").forEach(button=>button.addEventListener("click",()=>setDigitStatsWindow(button.getAttribute("data-digit-window"))));
   updateMarketTabState();
   updateResetPLButton();
   renderPriceChart();
