@@ -19,15 +19,3 @@ services:
       - key: DATABASE_URL
         sync: false
 
-  - type: worker
-    name: albert-einstein-deriv-worker
-    runtime: python
-    region: oregon
-    plan: 0.5c-512mb
-    maxShutdownDelaySeconds: 60
-    buildCommand: pip install -r requirements.txt
-    startCommand: python server_runner.py
-    envVars:
-      - fromGroup: albert-einstein-runner-secrets
-      - key: RUNNER_API_URL
-        value: https://albert-einstein-deriv.onrender.com
