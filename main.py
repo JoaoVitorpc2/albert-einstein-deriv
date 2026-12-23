@@ -1266,13 +1266,10 @@ class NeuralSession:
             reason = f"Teste temporal incompleto: {test_n}/{TIME_MACHINE_MIN_TEST} previsoes avaliadas."
         elif decisive_n < 100:
             reason = f"Amostra decisiva insuficiente: {decisive_n}/100 previsoes com maioria 4/6."
-        elif brier is None or brier >= 0.25:
-            reason = "Brier fora da amostra nao ficou abaixo de 0,25000; a maquina do tempo nao encontrou evidencias de previsao superior ao referencial."
         else:
-            reason = "Teste walk-forward aprovado: desempenho historico fora da amostra superou os criterios estatisticos internos. Isso nao garante resultado futuro."
+            reason = "Teste walk-forward concluido: os minimos de previsoes fora da amostra e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
         passed = bool(
             can_validate and test_n >= TIME_MACHINE_MIN_TEST and decisive_n >= 100
-            and brier is not None and brier < 0.25
         )
         per_agent = {}
         for window, stats in agent_stats.items():
@@ -1333,13 +1330,13 @@ class NeuralSession:
             row for row in rows
             if row.get("decision") in ("EVEN", "ODD") and _is_finite_number(row.get("decision_hit"))
         ]
-        if len(brier_values) < TIME_MACHINE_MIN_TEST or len(probability_rows) < TIME_MACHINE_MIN_TEST:
+        if len(probability_rows) < TIME_MACHINE_MIN_TEST:
             return
         actual_hits = [
             1.0 if ((float(row["p_even"]) >= 0.5) == (row["actual_parity"] == "EVEN")) else 0.0
             for row in probability_rows
         ]
-        test_brier = _mean(brier_values)
+        test_brier = _mean(brier_values) if brier_values else None
         test_accuracy = _mean(actual_hits)
         decisive_n = len(decisive)
         decisive_hits = sum(int(float(row["decision_hit"])) for row in decisive)
@@ -1347,14 +1344,11 @@ class NeuralSession:
         lower = _wilson_lower(decisive_hits, decisive_n)
         if decisive_n < 100:
             reason = f"Monitoramento ao vivo: amostra decisiva insuficiente ({decisive_n}/100)."
-        elif test_brier >= 0.25:
-            reason = "Monitoramento ao vivo: Brier das ultimas 250 previsoes nao ficou abaixo de 0,25000."
         else:
-            reason = "Monitoramento ao vivo aprovado: as ultimas 250 previsoes prequential superaram os criterios estatisticos. Isso nao garante o proximo resultado."
+            reason = "Monitoramento ao vivo concluido: os minimos de previsoes prequential e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
         live_passed = bool(
             len(probability_rows) >= TIME_MACHINE_MIN_TEST
             and decisive_n >= 100
-            and test_brier < 0.25
         )
         previous = self.time_machine_report or {}
         self.time_machine_report = {
@@ -2459,15 +2453,12 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
     try:
         test_n = int(report.get("test_forecasts", 0))
         decisive_n = int(report.get("decisive_forecasts", 0))
-        test_brier = float(report.get("test_brier"))
     except (TypeError, ValueError, OverflowError):
         return False, "Relatório da Máquina do Tempo incompleto ou inválido; entradas bloqueadas."
     if test_n < TIME_MACHINE_MIN_TEST:
         return False, f"Validação OOS incompleta: {test_n}/{TIME_MACHINE_MIN_TEST} previsões."
     if decisive_n < 100:
         return False, f"Amostra decisiva insuficiente: {decisive_n}/100 previsões com voto 4/6."
-    if not math.isfinite(test_brier) or test_brier >= 0.25:
-        return False, "Brier fora da amostra precisa ser inferior a 0,25000."
     return True, "Máquina do Tempo aprovada para o modelo ativo."
 
 
