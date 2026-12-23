@@ -46,7 +46,9 @@ Quando um contrato da Deriv é liquidado, o navegador envia ao servidor o identi
 4. Uma previsão é avaliada apenas quando o tick seguinte chega. O modelo pode aprender com resultados anteriores do teste, como faria em produção, mas nunca recebe antecipadamente o resultado que está tentando prever.
 5. O relatório mostra Brier, acerto direcional, decisões 4/6 e limite inferior de Wilson de 95%. A mesma validação é atualizada depois com as últimas 250 previsões ao vivo.
 
-O teste só é considerado aprovado se houver pelo menos 250 previsões de teste, pelo menos 100 decisões da maioria 4/6, Brier abaixo de 0,25000 e limite inferior de Wilson acima de 50%. Esses filtros são deliberadamente rigorosos. Um relatório reprovado significa **sem vantagem estatística demonstrada**, não falha do aplicativo.
+O teste só é considerado aprovado se houver pelo menos 250 previsões de teste, pelo menos 100 decisões da maioria 4/6, Brier abaixo de 0,25000 e limite inferior de Wilson acima de 50%. Esses critérios também são **obrigatórios para liberar novas entradas automáticas DEMO**, junto com pelo menos 50 avaliações reais em cada uma das seis redes, integridade matemática, ausência de lacunas e quorum 4/6. Um relatório reprovado significa **sem vantagem estatística demonstrada** e mantém as entradas bloqueadas; as previsões e métricas continuam visíveis.
+
+A validação histórica só libera entradas quando o replay walk-forward é adotado como treinamento inicial do próprio modelo ativo. Se a página reconectar/recarregar e já existir um modelo treinado, o replay separado serve apenas como diagnóstico, pois não testa os pesos que continuarão operando. Nesse caso, o sistema limpa a janela de monitoramento anterior e exige 250 novas previsões prequential ao vivo do modelo ativo antes de avaliar a liberação. O monitor não pode aproveitar previsões do próprio período de treinamento como teste fora da amostra. O resultado do monitor ao vivo é recalculado sobre as últimas 250 previsões válidas.
 
 ### Execução e controles
 
