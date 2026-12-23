@@ -41,6 +41,7 @@ class ProfessorEinsteinTests(unittest.TestCase):
             "context_key": "R_10|full",
             "p_even": 0.73,
             "prediction": "EVEN",
+            "decision": "EVEN",
             "decision_probability": 0.73,
             "baseline_p_even": 0.70,
             "challenger_p_even": 0.73,
