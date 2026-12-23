@@ -59,7 +59,7 @@ class EinsteinEngineTests(unittest.TestCase):
         no_diagnostic.pop("wilson_lower_95")
         self.assertTrue(main._time_machine_trade_gate(no_diagnostic)[0])
 
-    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model):
+    def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model(self):
         digits = [
             (index % 2) * 2 + (0 if index % 2 == 0 else 1)
             for index in range(600)
