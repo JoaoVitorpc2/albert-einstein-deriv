@@ -461,7 +461,7 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
         "reconstruction_status": reconstruction_status,
         "agents": summarize(agent_deltas),
         "groups": summarize(group_deltas),
-        "method": "leave-one-agent/group-out; equal-weight members inside the existing 60/20/20 groups; Newey-West HAC intervals",
+        "method": "leave-one-agent/group-out; exact stored baseline/challenger weights, Council blend and fixed statistical-analyst residual; 60/20/20 groups; Newey-West HAC intervals",
         "decision_effect": "DIAGNOSTIC_ONLY",
         "warning": "A component is not removed or reweighted from this report; evidence must be confirmed on a separate chronological test and DEMO.",
     }
