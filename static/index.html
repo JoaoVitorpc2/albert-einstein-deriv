@@ -642,7 +642,7 @@
       return true;
     })().catch(error=>{
       state.tradeOutboxReady=true;state.tradeOutboxStorage='unavailable';state.tradeOutbox=[];
-      addLog('Não foi possível inicializar a fila de resultados financeiros. Novas entradas permanecerão bloqueadas. '+String(error&&error.message||''),'warn');
+      addLog('Não foi possível inicializar a fila de resultados financeiros. Novas entradas permanecerão bloqueadas. '+formatLogMessage(error&&error.message?error.message:''),'warn');
       renderTradeOutboxStatus();return false;
     });
     state.tradeOutboxLoadPromise=task;
@@ -704,7 +704,7 @@
           renderTradeOutboxStatus();
         }catch(error){
           entry.attempts=(Number(entry.attempts)||0)+1;
-          entry.lastError=String(error&&error.message||'Falha de comunicação.').slice(0,300);
+          entry.lastError=formatLogMessage(error&&error.message?error.message:'Falha de comunicação.').slice(0,300);
           const httpStatus=Number(error&&error.status)||0;
           const retryable=!httpStatus||httpStatus>=500||[408,425,429].includes(httpStatus);
           if(!retryable)entry.blocked=true;
@@ -914,10 +914,36 @@
   }
   state.learner=getLearner(state.symbol);
 
+  function formatLogMessage(value){
+    if(value===null||value===undefined)return '';
+    if(typeof value==='string')return value;
+    if(value instanceof Error)return value.message||value.name||'Erro desconhecido';
+    if(typeof value==='object'){
+      const code=value.code!==null&&value.code!==undefined?String(value.code):'';
+      const detailKeys=['message','detail','description'];
+      const details=detailKeys
+        .filter(key=>value[key]!==null&&value[key]!==undefined)
+        .map(key=>{
+          const part=value[key];
+          if(typeof part==='string')return part;
+          try{return JSON.stringify(part);}catch(_){return '[detalhes indisponíveis]';}
+        })
+        .filter(Boolean);
+      if(details.length)return (code?code+': ':'')+details.join(' · ');
+      try{
+        const serialized=JSON.stringify(value);
+        return serialized&&serialized!=='{}'?serialized:'[objeto vazio]';
+      }catch(_){
+        return '[detalhes do erro indisponíveis]';
+      }
+    }
+    return String(value);
+  }
   function addLog(message,type='info'){
     const time=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    state.log.unshift({time,message,type}); state.log=state.log.slice(0,45);
-    $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
+    const safeMessage=formatLogMessage(message).replace(/Bearer\s+\S+/gi,'Bearer [oculto]').slice(0,1200);
+    state.log.unshift({time,message:safeMessage,type}); state.log=state.log.slice(0,45);
+    $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(formatLogMessage(x.message))}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');const marketDot=document.querySelector('.market-live-dot');if(marketDot)marketDot.classList.toggle('on',Boolean(on));}
@@ -996,7 +1022,7 @@
           addLog('A Deriv recusou a reconexão. Verifique o PAT e as permissões da conta demo.','warn');
           return;
         }
-        addLog('Falha temporária na reconexão: '+e.message+'. Nova tentativa automática será feita.','warn');
+        addLog('Falha temporária na reconexão: '+formatLogMessage(e&&e.message?e.message:e)+'. Nova tentativa automática será feita.','warn');
         scheduleReconnect(mode);
       }
     },delay);
@@ -1634,7 +1660,7 @@
       const local=loadLocalForecastBackup();
       state.savedForecasts=local.items;state.forecastTotal=local.total;
       renderSavedForecasts(state.savedForecasts,state.forecastTotal,{prediction_history_saved:false,model_state_saved:false,durable_across_redeploys:false});
-      addLog('Não foi possível carregar o histórico do servidor; exibindo cópia local: '+e.message,'warn');
+      addLog('Não foi possível carregar o histórico do servidor; exibindo cópia local: '+formatLogMessage(e&&e.message?e.message:e),'warn');
     }
   }
 
@@ -1680,7 +1706,7 @@
       state.requireBrierImprovement=!enabled;
       $('brierRequirement').checked=!enabled;
       try{localStorage.setItem(BRIER_POLICY_KEY+':'+state.symbol,String(!enabled));}catch(_){}
-      addLog('Não foi possível salvar a preferência Brier no servidor: '+error.message,'warn');
+      addLog('Não foi possível salvar a preferência Brier no servidor: '+formatLogMessage(error&&error.message?error.message:error),'warn');
     });
   }
 
@@ -1774,7 +1800,7 @@
     state.neuralRecoveryRunning=true;
     const recoveryId=++state.neuralRecoveryGeneration;
     const isCurrent=()=>recoveryId===state.neuralRecoveryGeneration&&generation===state.neuralGeneration&&symbol===state.symbol&&!state.manualDisconnect;
-    addLog("Falha no motor neural ("+(error&&error.message?error.message:String(error||"sem resposta"))+"). Entradas bloqueadas; recuperação automática iniciada.","warn");
+    addLog("Falha no motor neural ("+formatLogMessage(error&&error.message?error.message:error||"sem resposta")+"). Entradas bloqueadas; recuperação automática iniciada.","warn");
     $("neuralGuardian").textContent="Neural Math Guardian: RECUPERANDO · verificando Render e reconstruindo a sincronização.";
     $("neuralGuardian").className="notice warning";
     $("signalLabel").textContent="RECUPERANDO MOTOR NEURAL";
@@ -1822,7 +1848,7 @@
           return;
         }catch(e){
           state.neuralBlocked=true;
-          if(attempt===1||attempt%5===0)addLog("Recuperação automática: tentativa "+attempt+" ainda sem sincronização ("+e.message+"). Nova verificação programada.","warn");
+          if(attempt===1||attempt%5===0)addLog("Recuperação automática: tentativa "+attempt+" ainda sem sincronização ("+formatLogMessage(e&&e.message?e.message:e)+"). Nova verificação programada.","warn");
         }
       }
       if(recoveryId===state.neuralRecoveryGeneration)state.neuralRecoveryRunning=false;
@@ -2049,8 +2075,8 @@
       if(state.ws!==ws)return;
       let data;try{data=JSON.parse(event.data);}catch(_){return;}
       if(data.error){
-        const errorText=String(data.error.message||'Erro retornado pela Deriv.');
-        const errorCode=String(data.error.code||'');
+        const errorText=formatLogMessage(data.error.message||data.error||'Erro retornado pela Deriv.');
+        const errorCode=formatLogMessage(data.error.code||'');
         addLog((errorCode?errorCode+': ':'')+errorText,'warn');
         if(/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorCode+' '+errorText)){
           state.rateLimitUntil=Date.now()+30000;
@@ -2083,7 +2109,7 @@
         if(data.subscription?.id)state.contractSubscriptionId=data.subscription.id;
         handleContract(data.proposal_open_contract).catch(error=>{
           pauseBot('Falha inesperada ao proteger a liquidação financeira.');
-          addLog('Erro ao processar a liquidação do contrato: '+String(error&&error.message||error),'warn');
+          addLog('Erro ao processar a liquidação do contrato: '+formatLogMessage(error&&error.message?error.message:error),'warn');
         });return;
       }
     };
@@ -2273,7 +2299,7 @@
       if(state.cloudRunner){
         status('PAINEL SEM RESPOSTA DO SERVIDOR',false);
         if(!state.runnerPollError||Date.now()-state.runnerPollError>30000){
-          addLog('Não foi possível atualizar o status do worker: '+e.message,'warn');
+          addLog('Não foi possível atualizar o status do worker: '+formatLogMessage(e&&e.message?e.message:e),'warn');
           state.runnerPollError=Date.now();
         }
       }
@@ -2458,7 +2484,7 @@
       await finalizeDemoContractSettlement(contractId,profit);
       addLog('Resultado financeiro protegido localmente antes de atualizar o P/L.');
     }catch(error){
-      pauseBot('Falha ao proteger o resultado financeiro: '+String(error&&error.message||'erro de armazenamento')+'.');
+      pauseBot('Falha ao proteger o resultado financeiro: '+formatLogMessage(error&&error.message?error.message:'erro de armazenamento')+'.');
       addLog('O contrato permanece pendente; P/L e martingale não foram atualizados.','warn');
     }finally{
       state.settlingContractIds.delete(contractId);
@@ -2525,7 +2551,7 @@
   });
   window.addEventListener("unhandledrejection",event=>{
     const reason=event.reason;
-    const message=String(reason&&reason.message?reason.message:reason||"falha assíncrona não identificada").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
+    const message=formatLogMessage(reason&&reason.message?reason.message:reason||"falha assíncrona não identificada").replace(/Bearer\s+\S+/gi,"Bearer [oculto]").slice(0,180);
     addLog("FALHA ASSÍNCRONA DO PAINEL: "+message,"warn");
   });
   window.addEventListener("pageshow",()=>superviseDemoConnectionOnReturn());
