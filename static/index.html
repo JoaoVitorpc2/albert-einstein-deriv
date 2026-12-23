@@ -1553,6 +1553,7 @@
         votesNeutral:Number(last.ensemble.votes_neutral||0),
         samples:Number(last.forecast_count||0),
         pDecision:last.ensemble.decision_probability===null||last.ensemble.decision_probability===undefined?null:Number(last.ensemble.decision_probability),
+        evReference:snapshot.intelligence?.ev_reference||null,
         eligible:Boolean(last.eligible_for_demo_trade)
       };
     }else state.lastPrediction=null;
@@ -1812,6 +1813,7 @@
           forecastId:latestCreatedForecast?.forecast_id||null,
           contextKey:result.ensemble.professor?.context_key||null,
           pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
+          evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
         updateSavedForecastsFromTick(result);
@@ -2265,7 +2267,7 @@
     if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
