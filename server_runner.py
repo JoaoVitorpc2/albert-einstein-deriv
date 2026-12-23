@@ -242,8 +242,10 @@ class DemoRunner:
             "active_contract": self.active_contract,
             "last_tick_at": self.last_tick_at or None,
         }
-        if error is not None:
-            payload["last_error"] = str(error).replace("Bearer ", "Bearer [oculto] ")[:240]
+        payload["last_error"] = (
+            str(error).replace("Bearer ", "Bearer [oculto] ")[:240]
+            if error is not None else None
+        )
         if desired_state is not None:
             payload["desired_state"] = desired_state
         await self.api_post("/api/runner/internal/update", payload, internal=True)
@@ -392,6 +394,12 @@ class DemoRunner:
             "digits": digits,
         })
         self.seq = int(seed.get("last_seq", 0) or 0)
+        self.session["state"]["lastTradeSeq"] = -100000
+        await self.api_post("/api/neural/settings", {
+            "client_id": self.session["client_id"],
+            "symbol": symbol,
+            "require_brier_improvement": bool(self.settings().get("require_brier_improvement", False)),
+        })
         self.last_tick_at = time.time()
         await self.update("PAUSED" if self.desired_state != "RUNNING" else "RUNNING")
         tick_subscription = await self.connection.request({
@@ -406,11 +414,14 @@ class DemoRunner:
         self.active_contract = str(saved_state.get("activeContract") or "") or None
         self.pending_meta = saved_state.get("activeContractMeta")
         if self.active_contract:
-            await self.connection.request({
+            restored_contract = await self.connection.request({
                 "proposal_open_contract": 1,
                 "contract_id": int(self.active_contract),
                 "subscribe": 1,
             })
+            open_contract = restored_contract.get("proposal_open_contract")
+            if isinstance(open_contract, dict):
+                await self.handle_contract(open_contract)
         await self.update(
             "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
             error=None,
@@ -572,16 +583,20 @@ class DemoRunner:
         votes_for = prediction["votesEven"] if contract_type == "DIGITEVEN" else prediction["votesOdd"]
         self.last_trade_request_at = now
         state["lastTradeSeq"] = self.seq
-        proposal = await self.connection.request({
-            "proposal": 1,
-            "amount": amount,
-            "basis": "stake",
-            "contract_type": contract_type,
-            "currency": currency,
-            "duration": 1,
-            "duration_unit": "t",
-            "underlying_symbol": self.session["symbol"],
-        })
+        try:
+            proposal = await self.connection.request({
+                "proposal": 1,
+                "amount": amount,
+                "basis": "stake",
+                "contract_type": contract_type,
+                "currency": currency,
+                "duration": 1,
+                "duration_unit": "t",
+                "underlying_symbol": self.session["symbol"],
+            })
+        except DerivRequestError as exc:
+            await self.update("RUNNING", error="A Deriv recusou a proposta: " + exc.message)
+            return
         quote = proposal.get("proposal")
         if not isinstance(quote, dict):
             return
