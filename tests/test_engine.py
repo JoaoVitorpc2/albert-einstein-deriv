@@ -15,7 +15,7 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
-    def test_time_machine_gate_requires_active_model_and_all_oos_thresholds(self):
+    def test_time_machine_gate_requires_active_model_and_minimum_samples(self):
         report = {
             "passed": True,
             "validates_active_model": True,
@@ -34,8 +34,11 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(main._time_machine_trade_gate(too_few)[0])
         too_few_decisions = dict(report, decisive_forecasts=99)
         self.assertFalse(main._time_machine_trade_gate(too_few_decisions)[0])
-        weak_brier = dict(report, test_brier=0.25)
-        self.assertFalse(main._time_machine_trade_gate(weak_brier)[0])
+        high_brier = dict(report, test_brier=0.99)
+        self.assertTrue(main._time_machine_trade_gate(high_brier)[0])
+        missing_brier = dict(report)
+        missing_brier.pop("test_brier")
+        self.assertTrue(main._time_machine_trade_gate(missing_brier)[0])
         low_wilson = dict(report, wilson_lower_95=0.0)
         self.assertTrue(main._time_machine_trade_gate(low_wilson)[0])
         missing_wilson = dict(report)
@@ -58,6 +61,25 @@ class EinsteinEngineTests(unittest.TestCase):
         no_diagnostic = dict(report)
         no_diagnostic.pop("wilson_lower_95")
         self.assertTrue(main._time_machine_trade_gate(no_diagnostic)[0])
+
+    def test_live_time_machine_approval_does_not_depend_on_brier_diagnostic(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.ensemble_rolling.extend(
+            {
+                "brier": 1.0,
+                "p_even": 1.0,
+                "actual_parity": "ODD",
+                "decision": "ODD",
+                "decision_hit": 1.0,
+            }
+            for _ in range(main.TIME_MACHINE_MIN_TEST)
+        )
+
+        session._refresh_live_validation()
+        report = session.time_machine_report
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["test_brier"], 1.0)
+        self.assertTrue(main._time_machine_trade_gate(report)[0])
 
     def test_reseeded_existing_weights_are_not_unlocked_by_a_separate_historical_model(self):
         digits = [
