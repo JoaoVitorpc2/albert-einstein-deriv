@@ -1267,7 +1267,7 @@ class NeuralSession:
         elif decisive_n < 100:
             reason = f"Amostra decisiva insuficiente: {decisive_n}/100 previsoes com maioria 4/6."
         else:
-            reason = "Teste walk-forward aprovado: desempenho historico fora da amostra superou os criterios estatisticos internos. Isso nao garante resultado futuro."
+            reason = "Teste walk-forward concluido: os minimos de previsoes fora da amostra e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
         passed = bool(
             can_validate and test_n >= TIME_MACHINE_MIN_TEST and decisive_n >= 100
         )
@@ -1345,7 +1345,7 @@ class NeuralSession:
         if decisive_n < 100:
             reason = f"Monitoramento ao vivo: amostra decisiva insuficiente ({decisive_n}/100)."
         else:
-            reason = "Monitoramento ao vivo aprovado: as ultimas 250 previsoes prequential superaram os criterios estatisticos. Isso nao garante o proximo resultado."
+            reason = "Monitoramento ao vivo concluido: os minimos de previsoes prequential e decisoes 4/6 foram atingidos. Brier e Wilson sao apenas diagnosticos; isso nao comprova vantagem preditiva."
         live_passed = bool(
             len(probability_rows) >= TIME_MACHINE_MIN_TEST
             and decisive_n >= 100
