@@ -2085,6 +2085,13 @@
     if(!Number.isFinite(stake)||stake<0.35||!Number.isFinite(maxLoss)||maxLoss<0.35){
       addLog('Confira a stake base e o limite de perda antes de iniciar.','warn');return;
     }
+    try{
+      localStorage.setItem(SERVER_RUNNER_KEY+'_probe','ok');
+      localStorage.removeItem(SERVER_RUNNER_KEY+'_probe');
+    }catch(_){
+      addLog('O armazenamento local está indisponível. Corrija isso antes de criar o worker para não perder a chave de controle.','warn');
+      return;
+    }
     $('connectDemo').disabled=true;$('connectDemo').textContent='Preparando worker…';
     try{
       const maxLevels=MAX_MARTINGALE_LEVELS===Infinity?null:MAX_MARTINGALE_LEVELS;
@@ -2127,6 +2134,12 @@
   function applyServerRunnerStatus(payload){
     if(!payload||!payload.ok)return;
     const session=payload.session||{};
+    if(payload.symbol&&payload.symbol!==state.symbol){
+      state.symbol=payload.symbol;
+      $('symbol').value=payload.symbol;
+      state.learner=getLearner(payload.symbol);
+      updateMarketName();updateMarketTabState();
+    }
     const remoteSettings=payload.settings||{};
     if(remoteSettings.stake!==undefined)$('stake').value=Number(remoteSettings.stake).toFixed(2);
     if(remoteSettings.max_loss!==undefined)$('maxLoss').value=Number(remoteSettings.max_loss).toFixed(2);
