@@ -81,8 +81,8 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(len(session.ensemble_rolling), 0)
 
         result = session.process_tick(1, 0)
-        self.assertNotIn("Máquina do Tempo", result["trade_block_reason"])
-        self.assertNotIn("250 novas previsões", result["trade_block_reason"])
+        self.assertTrue(result["eligible_for_demo_trade"])
+        self.assertIn("não bloqueia", result["trade_block_reason"])
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
     def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
