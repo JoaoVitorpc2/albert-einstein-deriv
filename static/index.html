@@ -1315,10 +1315,13 @@
     }
     const pct=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)*100).toFixed(1).replace('.',',')+'%';
     const num=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toFixed(5).replace('.',',');
-    status.textContent=report.passed?'TESTE APROVADO':'SEM VANTAGEM DEMONSTRADA';
+    const validatesActive=report.validates_active_model===true;
+    const approved=report.passed===true&&validatesActive;
+    status.textContent=approved?'TESTE APROVADO · MODELO ATIVO':report.passed===true?'REPLAY HISTÓRICO · NÃO LIBERA ENTRADAS':'SEM APROVAÇÃO ESTATÍSTICA';
     panel.innerHTML=`<div class="metric"><b>${Number(report.training_ticks||0)}</b><small>Ticks de treino · replay ${Number(report.replay_ticks||0)}</small></div><div class="metric"><b>${Number(report.test_forecasts||0)}</b><small>Previsões no teste · mínimo ${Number(report.minimum_test_forecasts||250)}</small></div><div class="metric"><b>${num(report.test_brier)}</b><small>Brier OOS · referência 0,25000</small></div><div class="metric"><b>${pct(report.wilson_lower_95)}</b><small>Limite inferior Wilson 95% · ${Number(report.decisive_forecasts||0)} decisões</small></div><div class="metric"><b>${pct(report.test_accuracy)}</b><small>Acerto direcional geral</small></div><div class="metric"><b>${pct(report.decisive_accuracy)}</b><small>Acerto das decisões 4/6</small></div>`;
-    reason.textContent=(report.reason||'Validação concluída.')+` Histórico recebido: ${Number(report.historical_ticks||0)} ticks · replay: ${Number(report.elapsed_ms||0).toFixed(0)} ms.`;
-    reason.className='notice '+(report.passed?'':'warning');
+    const scopeNote=validatesActive?' Evidência vinculada aos pesos ativos.':' Este replay é apenas diagnóstico: não libera entradas do modelo atual. Aguarde 250 novas previsões ao vivo fora da amostra.';
+    reason.textContent=(report.reason||'Validação concluída.')+` Histórico recebido: ${Number(report.historical_ticks||0)} ticks · replay: ${Number(report.elapsed_ms||0).toFixed(0)} ms.`+scopeNote;
+    reason.className='notice '+(approved?'':'warning');
   }
   function renderEinsteinCouncil(council, ensemble){
     const panel=$('einsteinCouncilPanel');if(!panel)return;
