@@ -2170,6 +2170,7 @@ class NeuralSession:
                     "seq": int(seq),
                     "p_even": float(ensemble["p_even"]),
                     "prediction": str(ensemble["decision"]),
+                    "decision": str(ensemble["decision"]),
                     "decision_probability": ensemble.get("decision_probability"),
                     "council_p_even": float(ensemble.get("council_p_even", 0.5)),
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
