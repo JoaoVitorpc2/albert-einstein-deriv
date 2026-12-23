@@ -1567,7 +1567,7 @@
           addLog('A Deriv limitou a frequência. O bot aguardará 30 segundos antes de tentar novamente.','warn');
         }
         if(state.pendingProposal)state.pendingProposal=null;
-        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
+        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();updateResetPLButton();}
         return;
       }
       if(data.msg_type==='history'){onHistory(data);return;}
@@ -1713,7 +1713,7 @@
     send({buy:p.id,price:ask,req_id:nextId()});
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();addLog('A Deriv não confirmou a compra.','warn');return;}
+    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();updateResetPLButton();addLog('A Deriv não confirmou a compra.','warn');return;}
     state.session.trades+=1;state.activeContract=String(buy.contract_id);
     state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
@@ -1849,7 +1849,7 @@
       addLog("Aguarde a proposta ou o contrato atual terminar antes de zerar o P/L.","warn");
       return;
     }
-    const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein.\n\nA contagem do limite de perda baseado no P/L desta sessão também começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente.";
+    const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein. O nível atual do martingale também será mantido.\n\nA contagem do limite de perda baseado no P/L desta sessão começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente."
     if(!window.confirm(message))return;
     const wasAuto=state.auto;
     state.auto=false;state.paused=true;state.autoResumeAfterNeuralRecovery=false;
