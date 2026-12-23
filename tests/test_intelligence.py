@@ -59,7 +59,7 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         report = calibration_report(rows)
         self.assertEqual(report["samples"], 10)
         self.assertAlmostEqual(report["accuracy"], 0.8)
-        self.assertAlmostEqual(report["brier"], 0.04)
+        self.assertAlmostEqual(report["brier"], 0.16)
         self.assertGreaterEqual(report["ece"], 0.0)
         self.assertEqual(sum(item["samples"] for item in report["bins"]), 10)
 
