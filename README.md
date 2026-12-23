@@ -58,8 +58,25 @@ O monitor ao vivo da Máquina do Tempo passa a exibir métricas desde o primeiro
 - Uma única posição/proposta por vez, pausa após três perdas seguidas, limite de perda da sessão e martingale limitado a dois aumentos.
 - O envio de proposta tem intervalo local mínimo de 2,8 segundos. Mesmo com esse limite, o contrato aberto, a rede do celular e a resposta da Deriv podem impedir uma ordem por tick.
 - Ping WebSocket a cada 30 segundos, watchdog de ticks, reconexão contínua com espera exponencial, ressincronização da fila neural e preservação da intenção de automação durante falhas transitórias. O automático só é desligado por comando do usuário ou por uma trava de proteção (limite de perda, stake inválida, saldo insuficiente ou falha ao proteger um resultado).
-- A automação da Deriv ainda depende do WebSocket mantido pelo painel no navegador. No Android, mantenha o app instalado/Chrome em primeiro plano e a tela ativa; se o sistema operacional encerrar o navegador ou a página for fechada/recarregada, o código do navegador não consegue continuar executando. Ao voltar ao painel, o supervisor verifica ticks e tenta reconectar, sem iniciar automaticamente uma sessão nova após reload.
+- No modo de análise pública, o navegador continua recebendo ticks. No modo **Worker DEMO em nuvem**, a conexão autenticada, os ticks, as propostas, compras e liquidações são processados por `server_runner.py` no Render; o painel pode ser fechado e o celular desligado depois que o worker estiver online.
 - O projeto filtra contas demo no backend e recusa URLs WebSocket que não sejam o endpoint demo atual.
+
+### Worker DEMO em nuvem (execução independente do celular)
+
+O worker é um processo Render separado que mantém o WebSocket autenticado da Deriv. Ele envia os ticks ao motor neural existente por meio de `/api/neural/tick`, executa propostas/compras e acompanha o encerramento dos contratos. Os pesos e a memória continuam na mesma sessão `client_id + símbolo` já mantida pelo PostgreSQL, evitando um segundo modelo independente.
+
+- O painel envia o PAT por HTTPS apenas ao iniciar o worker. O backend valida a lista de contas e aceita somente a conta identificada como DEMO; o PAT é armazenado criptografado com Fernet no PostgreSQL. A chave de criptografia e a chave interna worker/API são geradas pelo Render no grupo de segredos e compartilhadas com os dois serviços.
+- O endpoint WebSocket é validado estritamente como `wss://api.derivws.com/trading/v1/options/ws/demo?otp=...`. A URL `real` nunca é aceita pelo worker.
+- O worker começa conectado e **pausado**. O usuário deve ativar manualmente **Operar automaticamente na DEMO** no painel. **Parar bot** envia pausa; **Desconectar** solicita encerramento depois que um contrato aberto for liquidado.
+- O worker mantém no PostgreSQL a sessão financeira (P/L, vitórias/derrotas, nível do martingale, contrato aberto e IDs já liquidados). O painel lê o status e os pesos do servidor periodicamente. A chave de controle retornada ao navegador é independente do PAT.
+- Se a confirmação de uma compra ficar incerta por queda de conexão, o worker entra em revisão manual e bloqueia novas compras. Não repete automaticamente uma ordem potencialmente já aceita.
+- O worker precisa de um plano de computação pago do Render. O bloco correspondente em `render.yaml` apenas descreve o serviço; ele não deve ser aplicado sem revisar o custo e autorizar a criação do recurso. O modo antigo de execução pelo navegador não oferece continuidade com o celular desligado.
+
+Endpoints adicionais:
+- `POST /api/runner/start`: valida a conta DEMO, protege o PAT e cria uma sessão pausada.
+- `POST /api/runner/control`: inicia, pausa ou solicita desconexão usando a chave privada de controle.
+- `POST /api/runner/status`: consulta estado, saldo, contrato aberto, última atualização e estado financeiro.
+- `POST /api/runner/internal/lease` e `/api/runner/internal/update`: interface autenticada usada somente pelo processo worker.
 
 ### Endpoints do Professor Einstein
 
@@ -73,6 +90,7 @@ A promoção do desafiante altera apenas a combinação probabilística; o quoru
 ```text
 Albert_Einstein_Deriv/
 ├── main.py
+├── server_runner.py
 ├── digit_analyst.py
 ├── requirements.txt
 ├── render.yaml
@@ -133,7 +151,7 @@ Se `DATABASE_URL` estiver ausente ou a conexão PostgreSQL falhar, o sistema con
 
 O Render Blueprint declara `DATABASE_URL` como `sync: false`, mas em um serviço que já existe essa variável deve ser adicionada manualmente no painel Environment. O arquivo YAML nunca contém credenciais.
 
-O bot não é um worker autônomo 24/7: a interface do celular precisa permanecer aberta e conectada para consumir ticks e enviar cada novo resultado ao motor no servidor. O Android pode suspender abas em segundo plano; mantenha o painel em primeiro plano durante uma sessão de teste.
+Para execução sem depender do celular, configure o serviço de worker pago conforme a seção **Worker DEMO em nuvem**. Até a criação e a confirmação de um worker online no Render, o painel por si só não mantém uma sessão de negociação ao ser fechado.
 
 ## Recuperação de resultados financeiros DEMO
 
