@@ -1,0 +1,875 @@
+"""Always-on DEMO worker for the Albert Einstein AI Deriv bot.
+
+The worker owns the authenticated Deriv WebSocket. The web process remains the
+single owner of neural model state; this worker forwards ticks to its API.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import signal
+import time
+from collections import deque
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import websockets
+from cryptography.fernet import Fernet
+
+API_BASE = "https://api.derivws.com"
+DEFAULT_API_URL = "https://albert-einstein-deriv.onrender.com"
+SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
+MIN_STAKE = 0.35
+MAX_STAKE = 100000.0
+TRADE_COOLDOWN_SECONDS = 2.5
+CONTROL_POLL_SECONDS = 5.0
+TICK_STALE_SECONDS = 75.0
+WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+log = logging.getLogger("albert-einstein-runner")
+
+
+class RunnerError(RuntimeError):
+    pass
+
+
+class DerivRequestError(RunnerError):
+    def __init__(self, code: str, message: str):
+        self.code = str(code or "DERIV_ERROR")
+        self.message = " ".join(str(message or "Erro retornado pela Deriv.").split())[:220]
+        super().__init__(f"{self.code}: {self.message}")
+
+
+class DerivConnection:
+    """Multiplexes request responses and streaming events over one WebSocket."""
+
+    def __init__(self, websocket: Any):
+        self.websocket = websocket
+        self.inbox: asyncio.Queue[dict[str, Any] | BaseException] = asyncio.Queue()
+        self.deferred: deque[dict[str, Any]] = deque()
+        self.request_id = 100
+        self.reader_task = asyncio.create_task(self._reader())
+
+    async def _reader(self) -> None:
+        try:
+            async for raw in self.websocket:
+                try:
+                    message = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(message, dict):
+                    await self.inbox.put(message)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            await self.inbox.put(exc)
+
+    async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
+        self.request_id += 1
+        request_id = self.request_id
+        request = dict(payload)
+        request["req_id"] = request_id
+        await self.websocket.send(json.dumps(request, separators=(",", ":")))
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("A Deriv não confirmou a solicitação dentro do prazo.")
+            item = await asyncio.wait_for(self.inbox.get(), timeout=remaining)
+            if isinstance(item, BaseException):
+                raise RunnerError("A conexão WebSocket com a Deriv foi interrompida.") from item
+            if str(item.get("req_id", "")) == str(request_id):
+                if item.get("error"):
+                    error = item["error"]
+                    raise DerivRequestError(error.get("code"), error.get("message"))
+                return item
+            self.deferred.append(item)
+
+    async def next_message(self, timeout: float = 5.0) -> dict[str, Any]:
+        if self.deferred:
+            return self.deferred.popleft()
+        item = await asyncio.wait_for(self.inbox.get(), timeout=timeout)
+        if isinstance(item, BaseException):
+            raise RunnerError("A conexão WebSocket com a Deriv foi interrompida.") from item
+        return item
+
+    async def close(self) -> None:
+        if self.reader_task:
+            self.reader_task.cancel()
+            try:
+                await self.reader_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        try:
+            await self.websocket.close()
+        except Exception:
+            pass
+
+
+def finite_number(value: Any) -> float | None:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if math.isfinite(parsed) else None
+
+
+def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
+    value = finite_number(quote)
+    precision = finite_number(pip_size)
+    if value is None:
+        return None
+    decimals = int(max(0, min(10, precision if precision is not None else 2)))
+    digits = "".join(character for character in f"{value:.{decimals}f}" if character.isdigit())
+    return int(digits[-1]) if digits else None
+
+
+def is_demo_account(account: dict[str, Any]) -> bool:
+    kind = str(
+        account.get("account_type")
+        or account.get("type")
+        or account.get("accountType")
+        or ""
+    ).strip().lower()
+    return (
+        kind == "demo"
+        or account.get("is_demo") is True
+        or account.get("is_virtual") is True
+        or account.get("isDemo") is True
+    )
+
+
+def account_records(body: Any) -> list[dict[str, Any]]:
+    if not isinstance(body, dict):
+        return []
+    data = body.get("data", body)
+    if isinstance(data, list):
+        records = data
+    elif isinstance(data, dict):
+        records = data.get("accounts") or data.get("items") or data.get("data")
+        if not isinstance(records, list) and (data.get("account_id") or data.get("id")):
+            records = [data]
+    else:
+        records = []
+    return [item for item in records if isinstance(item, dict)] if isinstance(records, list) else []
+
+
+def validate_demo_ws_url(url: Any) -> str:
+    if not isinstance(url, str) or not url:
+        raise RunnerError("A Deriv não retornou uma URL WebSocket.")
+    parsed = urlsplit(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    valid = (
+        parsed.scheme == "wss"
+        and parsed.hostname == "api.derivws.com"
+        and parsed.port is None
+        and parsed.path == "/trading/v1/options/ws/demo"
+        and len(query.get("otp", [])) == 1
+        and bool(query["otp"][0])
+        and not parsed.username
+        and not parsed.password
+        and not parsed.fragment
+    )
+    if not valid:
+        raise RunnerError("Conexão recusada: somente o endpoint exclusivo de DEMO é permitido.")
+    return url
+
+
+class DemoRunner:
+    def __init__(self, api: httpx.AsyncClient, encryption_key: bytes, internal_secret: str):
+        self.api = api
+        self.fernet = Fernet(encryption_key)
+        self.internal_secret = internal_secret
+        self.connection: DerivConnection | None = None
+        self.session: dict[str, Any] = {}
+        self.config: dict[str, Any] = {}
+        self.desired_state = "PAUSED"
+        self.last_control_poll = 0.0
+        self.last_tick_at = 0.0
+        self.last_trade_request_at = 0.0
+        self.seq = 0
+        self.pip_size = 2
+        self.balance: float | None = None
+        self.currency: str | None = None
+        self.active_contract: str | None = None
+        self.pending_meta: dict[str, Any] | None = None
+        self.shutdown_requested = False
+
+    async def api_post(self, path: str, payload: dict[str, Any], *, internal: bool = False) -> dict[str, Any]:
+        headers = {"Cache-Control": "no-store"}
+        if internal:
+            headers["X-Runner-Key"] = self.internal_secret
+        response = await self.api.post(path, json=payload, headers=headers, timeout=20.0)
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not response.is_success:
+            detail = body.get("detail") if isinstance(body, dict) else None
+            raise RunnerError(str(detail or f"API do projeto respondeu HTTP {response.status_code}.")[:240])
+        if not isinstance(body, dict):
+            raise RunnerError("A API do projeto retornou uma resposta inválida.")
+        return body
+
+    async def get_lease(self) -> dict[str, Any] | None:
+        response = await self.api_post(
+            "/api/runner/internal/lease",
+            {"worker_id": WORKER_ID, "runner_id": self.session.get("runner_id")},
+            internal=True,
+        )
+        self.last_control_poll = time.monotonic()
+        item = response.get("session")
+        return item if isinstance(item, dict) else None
+
+    async def update(self, status: str, *, error: str | None = None, desired_state: str | None = None) -> None:
+        if not self.session:
+            return
+        payload: dict[str, Any] = {
+            "runner_id": self.session["runner_id"],
+            "worker_id": WORKER_ID,
+            "status": status,
+            "state": self.session.get("state", {}),
+            "balance": self.balance,
+            "currency": self.currency,
+            "active_contract": self.active_contract,
+            "last_tick_at": self.last_tick_at or None,
+        }
+        payload["last_error"] = (
+            str(error).replace("Bearer ", "Bearer [oculto] ")[:240]
+            if error is not None else None
+        )
+        if desired_state is not None:
+            payload["desired_state"] = desired_state
+        await self.api_post("/api/runner/internal/update", payload, internal=True)
+
+    async def create_otp_url(self) -> str:
+        token = self.fernet.decrypt(self.session["token_ciphertext"].encode()).decode()
+        app_id = str(self.session["app_id"])
+        account_id = str(self.session["account_id"])
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Deriv-App-ID": app_id,
+            "Accept": "application/json",
+        }
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            accounts_response = await client.get(
+                f"{API_BASE}/trading/v1/options/accounts",
+                headers=headers,
+            )
+            if not accounts_response.is_success:
+                if accounts_response.status_code in (401, 403):
+                    raise PermissionError("A Deriv recusou a autenticação. Revise o PAT e a permissão trade.")
+                raise RunnerError(f"Não foi possível revalidar a conta demo na Deriv (HTTP {accounts_response.status_code}).")
+            records = account_records(accounts_response.json())
+            if not any(
+                is_demo_account(item)
+                and str(item.get("account_id") or item.get("id") or item.get("accountId") or "") == account_id
+                for item in records
+            ):
+                raise PermissionError("A conta selecionada não foi confirmada como DEMO pela Deriv.")
+            otp_response = await client.post(
+                f"{API_BASE}/trading/v1/options/accounts/{account_id}/otp",
+                headers=headers,
+            )
+            if not otp_response.is_success:
+                if otp_response.status_code in (401, 403):
+                    raise PermissionError("A Deriv recusou o PAT para gerar a conexão DEMO.")
+                raise RunnerError(f"A Deriv não gerou a conexão WebSocket DEMO (HTTP {otp_response.status_code}).")
+            body = otp_response.json()
+            data = body.get("data") if isinstance(body, dict) else None
+            return validate_demo_ws_url(data.get("url") if isinstance(data, dict) else None)
+
+    def state_defaults(self) -> dict[str, Any]:
+        existing = self.session.get("state")
+        if isinstance(existing, dict):
+            state = existing
+        else:
+            state = {}
+        state.setdefault("trades", 0)
+        state.setdefault("wins", 0)
+        state.setdefault("losses", 0)
+        state.setdefault("pl", 0.0)
+        state.setdefault("lossStreak", 0)
+        state.setdefault("martingaleStep", 0)
+        state.setdefault("lastStake", 0.0)
+        state.setdefault("settledIds", [])
+        state.setdefault("activeContract", None)
+        state.setdefault("activeContractMeta", None)
+        state.setdefault("buyUncertain", False)
+        state.setdefault("lastPrediction", None)
+        state.setdefault("lastTradeSeq", -100000)
+        state.setdefault("lastTradeAt", 0.0)
+        return state
+
+    async def connect_and_run(self) -> None:
+        reconnect_delay = 2.0
+        while not self.shutdown_requested:
+            lease = await self.get_lease()
+            if lease is None:
+                return
+            self.session.update(lease)
+            self.config = self.session.get("settings", {})
+            self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
+            self.session["state"] = self.state_defaults()
+            if self.desired_state == "STOPPED":
+                return
+            if self.desired_state == "DISCONNECT" and not self.active_contract:
+                await self.update("STOPPED", desired_state="STOPPED")
+                return
+            if self.session["state"].get("buyUncertain"):
+                await self.update(
+                    "MANUAL_REVIEW",
+                    error="A confirmação de uma compra ficou incerta após uma interrupção. Novas ordens permanecem bloqueadas para evitar duplicidade.",
+                    desired_state="PAUSED",
+                )
+                await asyncio.sleep(5)
+                continue
+            try:
+                await self.update("CONNECTING")
+                url = await self.create_otp_url()
+                async with websockets.connect(
+                    url,
+                    ping_interval=25,
+                    ping_timeout=20,
+                    close_timeout=10,
+                    open_timeout=20,
+                    max_size=2**20,
+                ) as websocket:
+                    self.connection = DerivConnection(websocket)
+                    await self.initialise_stream()
+                    reconnect_delay = 2.0
+                    await self.stream_loop()
+            except PermissionError as exc:
+                await self.update("NEEDS_AUTH", error=str(exc), desired_state="PAUSED")
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                message = str(exc)[:220]
+                log.warning("Sessão %s: conexão interrompida (%s)", self.session.get("runner_id"), message)
+                await self.update("RECONNECTING", error=message)
+                await asyncio.sleep(reconnect_delay)
+                reconnect_delay = min(30.0, reconnect_delay * 2)
+            finally:
+                if self.connection:
+                    await self.connection.close()
+                    self.connection = None
+            if self.desired_state == "DISCONNECT" and not self.active_contract:
+                await self.update("STOPPED", desired_state="STOPPED")
+                return
+
+    async def initialise_stream(self) -> None:
+        if not self.connection:
+            raise RunnerError("WebSocket DEMO não está conectado.")
+        symbol = str(self.session.get("symbol", ""))
+        if symbol not in SYMBOLS:
+            raise RunnerError("Ativo não permitido no worker.")
+        history_response = await self.connection.request({
+            "ticks_history": symbol,
+            "count": 1000,
+            "end": "latest",
+            "style": "ticks",
+        }, timeout=25.0)
+        history = history_response.get("history", {})
+        prices = history.get("prices", []) if isinstance(history, dict) else []
+        self.pip_size = int(finite_number(history_response.get("pip_size") or history.get("pip_size")) or 2)
+        digits = [
+            value for value in (last_digit_from_quote(price, self.pip_size) for price in prices)
+            if value is not None
+        ][-1000:]
+        if not digits:
+            raise RunnerError("A Deriv não retornou ticks históricos para inicializar a análise.")
+        client_id = str(self.session["client_id"])
+        seed = await self.api_post("/api/neural/seed", {
+            "client_id": client_id,
+            "symbol": symbol,
+            "digits": digits,
+        })
+        self.seq = int(seed.get("last_seq", 0) or 0)
+        self.session["state"]["lastTradeSeq"] = -100000
+        await self.api_post("/api/neural/settings", {
+            "client_id": self.session["client_id"],
+            "symbol": symbol,
+            "require_brier_improvement": bool(self.settings().get("require_brier_improvement", False)),
+        })
+        self.last_tick_at = time.time()
+        await self.update("PAUSED" if self.desired_state != "RUNNING" else "RUNNING")
+        tick_subscription = await self.connection.request({
+            "ticks": symbol,
+            "subscribe": 1,
+        })
+        if tick_subscription.get("tick"):
+            self.connection.deferred.append(tick_subscription)
+        balance_response = await self.connection.request({"balance": 1, "subscribe": 1})
+        self._accept_balance(balance_response.get("balance"))
+        saved_state = self.session.get("state", {})
+        self.active_contract = str(saved_state.get("activeContract") or "") or None
+        self.pending_meta = saved_state.get("activeContractMeta")
+        if self.active_contract:
+            restored_contract = await self.connection.request({
+                "proposal_open_contract": 1,
+                "contract_id": int(self.active_contract),
+                "subscribe": 1,
+            })
+            open_contract = restored_contract.get("proposal_open_contract")
+            if isinstance(open_contract, dict):
+                await self.handle_contract(open_contract)
+        await self.update(
+            "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
+            error=None,
+        )
+        log.info("Conexão DEMO ativa para %s / %s.", self.session.get("account_id"), symbol)
+
+    def _accept_balance(self, balance: Any) -> None:
+        if not isinstance(balance, dict):
+            return
+        value = finite_number(balance.get("balance"))
+        if value is not None:
+            self.balance = value
+        currency = balance.get("currency")
+        if isinstance(currency, str) and currency:
+            self.currency = currency
+
+    async def stream_loop(self) -> None:
+        if not self.connection:
+            return
+        while not self.shutdown_requested:
+            if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
+                lease = await self.get_lease()
+                if lease is None:
+                    return
+                self.session.update(lease)
+                self.config = self.session.get("settings", {})
+                self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
+                if self.desired_state == "DISCONNECT" and not self.active_contract:
+                    await self.update("STOPPED", desired_state="STOPPED")
+                    return
+                if self.session.get("status") == "MANUAL_REVIEW":
+                    return
+            try:
+                message = await self.connection.next_message(timeout=1.0)
+            except asyncio.TimeoutError:
+                if self.last_tick_at and time.time() - self.last_tick_at > TICK_STALE_SECONDS:
+                    raise RunnerError("O fluxo de ticks ficou sem atualização por mais de 75 segundos.")
+                continue
+            if message.get("error"):
+                error = message.get("error", {})
+                log.warning("Deriv respondeu erro %s: %s", error.get("code"), str(error.get("message", ""))[:160])
+                continue
+            kind = message.get("msg_type")
+            if kind == "tick" and isinstance(message.get("tick"), dict):
+                await self.handle_tick(message["tick"])
+            elif kind == "balance":
+                self._accept_balance(message.get("balance"))
+                await self.update(
+                    "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+                )
+            elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
+                await self.handle_contract(message["proposal_open_contract"])
+
+    async def handle_tick(self, tick: dict[str, Any]) -> None:
+        if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
+            return
+        reported_precision = finite_number(tick.get("pip_size"))
+        if reported_precision is not None:
+            self.pip_size = int(max(0, min(10, reported_precision)))
+        digit = last_digit_from_quote(tick.get("quote"), self.pip_size)
+        if digit is None:
+            return
+        self.last_tick_at = time.time()
+        self.seq += 1
+        result = await self.api_post("/api/neural/tick", {
+            "client_id": self.session["client_id"],
+            "symbol": self.session["symbol"],
+            "seq": self.seq,
+            "digit": digit,
+        })
+        ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
+        decision = str(ensemble.get("decision", "WAIT"))
+        prediction = {
+            "seq": self.seq,
+            "decision": decision,
+            "pEven": finite_number(ensemble.get("p_even")),
+            "pOdd": finite_number(ensemble.get("p_odd")),
+            "votesEven": int(ensemble.get("votes_even", 0) or 0),
+            "votesOdd": int(ensemble.get("votes_odd", 0) or 0),
+            "votesNeutral": int(ensemble.get("votes_neutral", 0) or 0),
+            "eligible": bool(result.get("eligible_for_demo_trade")),
+            "forecastId": (result.get("new_forecast") or {}).get("forecast_id"),
+            "contextKey": (ensemble.get("professor") or {}).get("context_key"),
+            "pDecision": finite_number(ensemble.get("decision_probability")),
+            "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
+        }
+        state = self.session["state"]
+        state["lastPrediction"] = prediction
+        await self.update(
+            "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
+        )
+        if self.desired_state == "RUNNING":
+            await self.maybe_trade(result, prediction)
+
+    def settings(self) -> dict[str, Any]:
+        settings = self.config if isinstance(self.config, dict) else {}
+        return settings
+
+    async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
+        # Reconfirma o comando mais recente antes de solicitar proposta/compra.
+        lease = await self.get_lease()
+        if lease is None:
+            return
+        self.desired_state = str(lease.get("desired_state", "PAUSED")).upper()
+        self.config = lease.get("settings", self.config)
+        if self.desired_state != "RUNNING":
+            return
+        state = self.session["state"]
+        if self.active_contract or state.get("buyUncertain"):
+            return
+        if not bool(result.get("eligible_for_demo_trade")):
+            return
+        if prediction["decision"] not in ("EVEN", "ODD"):
+            return
+        if not bool(self.settings().get("enabled", True)):
+            return
+        now = time.monotonic()
+        if now - self.last_trade_request_at < TRADE_COOLDOWN_SECONDS:
+            return
+        if self.seq <= int(state.get("lastTradeSeq", -100000)):
+            return
+        stake_base = finite_number(self.settings().get("stake"))
+        multiplier = finite_number(self.settings().get("martingale_multiplier"))
+        max_loss = finite_number(self.settings().get("max_loss"))
+        max_levels_value = self.settings().get("max_martingale_levels", 5)
+        max_levels = None if max_levels_value is None else int(max_levels_value)
+        step = int(state.get("martingaleStep", 0) or 0)
+        if stake_base is None or stake_base < MIN_STAKE or stake_base > MAX_STAKE:
+            await self.update("PAUSED", error="Stake base inválida. Mínimo 0,35.")
+            await self._pause_on_server()
+            return
+        if multiplier is None or not 1.01 <= multiplier <= 10.0:
+            await self.update("PAUSED", error="Multiplicador do martingale inválido.")
+            await self._pause_on_server()
+            return
+        if max_loss is None or max_loss < MIN_STAKE:
+            await self.update("PAUSED", error="Limite de perda inválido.")
+            await self._pause_on_server()
+            return
+        if max_levels is not None and not 0 <= max_levels <= 5:
+            await self.update("PAUSED", error="Quantidade de níveis do martingale inválida.")
+            await self._pause_on_server()
+            return
+        if max_levels == 0:
+            step = 0
+        if max_levels is not None and step > max_levels:
+            await self.update("PAUSED", error="Limite de martingale atingido; novas entradas bloqueadas.")
+            await self._pause_on_server()
+            return
+        if float(state.get("pl", 0.0)) <= -abs(max_loss):
+            await self.update("PAUSED", error="Limite de perda da sessão atingido.")
+            await self._pause_on_server()
+            return
+        amount = round(stake_base * (multiplier ** step) + 1e-9, 2)
+        if not math.isfinite(amount) or amount < MIN_STAKE or amount > MAX_STAKE:
+            await self.update("PAUSED", error="Stake calculada fora do limite numérico seguro.")
+            await self._pause_on_server()
+            return
+        if self.balance is None:
+            return
+        if amount > self.balance:
+            await self.update("PAUSED", error="Saldo DEMO insuficiente para a próxima stake.")
+            await self._pause_on_server()
+            return
+        currency = self.currency or ""
+        contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"
+        votes_for = prediction["votesEven"] if contract_type == "DIGITEVEN" else prediction["votesOdd"]
+        self.last_trade_request_at = now
+        state["lastTradeSeq"] = self.seq
+        try:
+            proposal = await self.connection.request({
+                "proposal": 1,
+                "amount": amount,
+                "basis": "stake",
+                "contract_type": contract_type,
+                "currency": currency,
+                "duration": 1,
+                "duration_unit": "t",
+                "underlying_symbol": self.session["symbol"],
+            })
+        except DerivRequestError as exc:
+            await self.update("RUNNING", error="A Deriv recusou a proposta: " + exc.message)
+            return
+        quote = proposal.get("proposal")
+        if not isinstance(quote, dict):
+            return
+        ask = finite_number(quote.get("ask_price"))
+        payout = finite_number(quote.get("payout"))
+        proposal_id = quote.get("id")
+        if ask is None or payout is None or ask <= 0 or payout <= 0 or not proposal_id:
+            return
+        if ask > amount + 0.01 or self.balance is None or ask > self.balance:
+            return
+        # Uma pausa pode ter chegado enquanto a Deriv calculava a proposta.
+        lease = await self.get_lease()
+        if lease is None:
+            return
+        self.desired_state = str(lease.get("desired_state", "PAUSED")).upper()
+        self.config = lease.get("settings", self.config)
+        if self.desired_state != "RUNNING":
+            await self.update("PAUSED")
+            return
+        meta = {
+            "type": contract_type,
+            "direction": prediction["decision"],
+            "amount": ask,
+            "step": step,
+            "symbol": self.session["symbol"],
+            "forecastId": prediction.get("forecastId"),
+            "contextKey": prediction.get("contextKey"),
+            "decisionProbability": prediction.get("pDecision"),
+            "askPrice": ask,
+            "payout": payout,
+            "votesFor": votes_for,
+        }
+        state["buyUncertain"] = True
+        state["pendingBuyMeta"] = meta
+        await self.update("BUYING")
+        try:
+            purchased = await self.connection.request({
+                "buy": proposal_id,
+                "price": ask,
+            }, timeout=20.0)
+        except DerivRequestError:
+            state["buyUncertain"] = False
+            state["pendingBuyMeta"] = None
+            await self.update("RUNNING")
+            raise
+        except Exception:
+            # Nunca repetir uma compra cuja aceitação ficou incerta.
+            state["buyUncertain"] = True
+            await self.update(
+                "MANUAL_REVIEW",
+                error="A conexão caiu durante a confirmação de compra. Nenhuma nova ordem será enviada automaticamente.",
+                desired_state="PAUSED",
+            )
+            self.desired_state = "PAUSED"
+            raise
+        buy = purchased.get("buy")
+        if not isinstance(buy, dict) or not buy.get("contract_id"):
+            state["buyUncertain"] = False
+            state["pendingBuyMeta"] = None
+            await self.update("RUNNING")
+            return
+        self.active_contract = str(buy["contract_id"])
+        self.pending_meta = meta
+        state["activeContract"] = self.active_contract
+        state["activeContractMeta"] = meta
+        state["pendingBuyMeta"] = None
+        state["buyUncertain"] = False
+        state["trades"] = int(state.get("trades", 0)) + 1
+        state["lastStake"] = ask
+        await self.update("CONTRACT_OPEN")
+        await self.connection.request({
+            "proposal_open_contract": 1,
+            "contract_id": int(self.active_contract),
+            "subscribe": 1,
+        })
+        log.info("Contrato DEMO %s aberto em %s.", self.active_contract, contract_type)
+
+    async def _pause_on_server(self) -> None:
+        self.desired_state = "PAUSED"
+        await self.api_post("/api/runner/internal/update", {
+            "runner_id": self.session["runner_id"],
+            "worker_id": WORKER_ID,
+            "status": "PAUSED",
+            "desired_state": "PAUSED",
+            "state": self.session["state"],
+            "balance": self.balance,
+            "currency": self.currency,
+            "active_contract": self.active_contract,
+        }, internal=True)
+
+    async def handle_contract(self, contract: dict[str, Any]) -> None:
+        if not self.active_contract or str(contract.get("contract_id")) != self.active_contract:
+            return
+        status = str(contract.get("status", "")).lower()
+        settled = (
+            contract.get("is_sold") is True
+            or contract.get("is_expired") is True
+            or status in {"won", "lost", "sold", "expired", "settled", "closed"}
+        )
+        if not settled:
+            return
+        state = self.session["state"]
+        contract_id = self.active_contract
+        if contract_id in {str(item) for item in state.get("settledIds", [])}:
+            return
+        profit = finite_number(contract.get("profit"))
+        if profit is None:
+            buy_price = finite_number(contract.get("buy_price"))
+            sell_price = finite_number(contract.get("sell_price"))
+            if buy_price is not None and sell_price is not None:
+                profit = sell_price - buy_price
+        if profit is None:
+            await self.update("SETTLEMENT_REVIEW", error="Contrato encerrado sem P/L numérico confirmado; progressão pausada.")
+            self.desired_state = "PAUSED"
+            await self._pause_on_server()
+            return
+        meta = self.pending_meta or state.get("activeContractMeta") or {}
+        direction = str(meta.get("direction") or ("EVEN" if meta.get("type") == "DIGITEVEN" else "ODD"))
+        payload = {
+            "client_id": self.session["client_id"],
+            "symbol": self.session["symbol"],
+            "contract_id": contract_id,
+            "forecast_id": meta.get("forecastId"),
+            "direction": direction,
+            "stake": float(meta.get("amount") or contract.get("buy_price") or 0.35),
+            "profit": profit,
+            "context_key": meta.get("contextKey"),
+            "prediction_probability": meta.get("decisionProbability"),
+            "ask_price": meta.get("askPrice"),
+            "payout": meta.get("payout"),
+            "votes_for": meta.get("votesFor"),
+        }
+        await self.api_post("/api/neural/trade_result", payload)
+        state["settledIds"] = (list(state.get("settledIds", [])) + [contract_id])[-100:]
+        state["pl"] = float(state.get("pl", 0.0)) + profit
+        if profit > 0.0000001:
+            state["wins"] = int(state.get("wins", 0)) + 1
+            state["lossStreak"] = 0
+            state["martingaleStep"] = 0
+        elif profit < -0.0000001:
+            state["losses"] = int(state.get("losses", 0)) + 1
+            state["lossStreak"] = int(state.get("lossStreak", 0)) + 1
+            max_levels_value = self.settings().get("max_martingale_levels", 5)
+            max_levels = None if max_levels_value is None else int(max_levels_value)
+            if max_levels == 0:
+                state["martingaleStep"] = 0
+            else:
+                state["martingaleStep"] = int(state.get("martingaleStep", 0)) + 1
+        self.active_contract = None
+        self.pending_meta = None
+        state["activeContract"] = None
+        state["activeContractMeta"] = None
+        state["lastSettlementAt"] = time.time()
+        max_loss = abs(float(self.settings().get("max_loss", 35.0)))
+        if state["pl"] <= -max_loss:
+            self.desired_state = "PAUSED"
+            await self.update("PAUSED", error="Limite de perda da sessão atingido.", desired_state="PAUSED")
+            return
+        max_levels_value = self.settings().get("max_martingale_levels", 5)
+        max_levels = None if max_levels_value is None else int(max_levels_value)
+        if max_levels is not None and state["martingaleStep"] > max_levels:
+            self.desired_state = "PAUSED"
+            await self.update("PAUSED", error="Limite de níveis do martingale atingido.", desired_state="PAUSED")
+            return
+        if self.desired_state == "DISCONNECT":
+            await self.update("STOPPED", desired_state="STOPPED")
+            return
+        await self.update("RUNNING" if self.desired_state == "RUNNING" else "PAUSED")
+        log.info("Contrato DEMO %s liquidado. P/L da sessão: %.2f.", contract_id, state["pl"])
+
+
+async def main() -> None:
+    base_url = os.getenv("RUNNER_API_URL", DEFAULT_API_URL).rstrip("/")
+    encryption_key = os.getenv("RUNNER_ENCRYPTION_KEY", "").encode()
+    internal_secret = os.getenv("RUNNER_INTERNAL_SECRET", "")
+    if not encryption_key or not internal_secret:
+        raise SystemExit("RUNNER_ENCRYPTION_KEY e RUNNER_INTERNAL_SECRET precisam estar configuradas.")
+    try:
+        Fernet(encryption_key)
+    except Exception as exc:
+        raise SystemExit("RUNNER_ENCRYPTION_KEY inválida; use a chave Base64 gerada pelo Render.") from exc
+
+    stop_event = asyncio.Event()
+
+    def request_stop(*_: Any) -> None:
+        stop_event.set()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            asyncio.get_running_loop().add_signal_handler(sig, request_stop)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(sig, lambda *_args: stop_event.set())
+
+    timeout = httpx.Timeout(25.0, connect=10.0)
+    async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as api:
+        while not stop_event.is_set():
+            try:
+                response = await api.post(
+                    "/api/runner/internal/lease",
+                    json={"worker_id": WORKER_ID, "runner_id": None},
+                    headers={"X-Runner-Key": internal_secret},
+                )
+                if response.status_code == 204:
+                    await asyncio.sleep(3.0)
+                    continue
+                response.raise_for_status()
+                body = response.json()
+                session = body.get("session") if isinstance(body, dict) else None
+                if not isinstance(session, dict):
+                    await asyncio.sleep(3.0)
+                    continue
+                runner = DemoRunner(api, encryption_key, internal_secret)
+                runner.session = session
+                runner.config = session.get("settings", {})
+                runner.desired_state = str(session.get("desired_state", "PAUSED")).upper()
+                runner.last_tick_at = float(session.get("last_tick_at") or 0.0)
+                runner.active_contract = str((session.get("state") or {}).get("activeContract") or "") or None
+                runner.pending_meta = (session.get("state") or {}).get("activeContractMeta")
+                runner.session["state"] = runner.state_defaults()
+
+                async def drain_on_shutdown() -> None:
+                    await stop_event.wait()
+                    runner.desired_state = "PAUSED"
+                    try:
+                        await runner.update(
+                            "PAUSED",
+                            error="Worker reiniciando; novas entradas pausadas durante o encerramento.",
+                            desired_state="PAUSED",
+                        )
+                    except Exception as exc:
+                        log.warning("Não foi possível registrar a pausa de encerramento: %s", str(exc)[:160])
+                    # Contratos de um tick normalmente liquidam rapidamente. Damos
+                    # uma janela curta para registrar o resultado antes de encerrar.
+                    deadline = time.monotonic() + 20.0
+                    while runner.active_contract and time.monotonic() < deadline:
+                        await asyncio.sleep(0.25)
+                    runner.shutdown_requested = True
+                    if runner.connection:
+                        await runner.connection.close()
+                        runner.connection = None
+
+                runner_task = asyncio.create_task(runner.connect_and_run())
+                shutdown_task = asyncio.create_task(drain_on_shutdown())
+                done, _pending = await asyncio.wait(
+                    {runner_task, shutdown_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if shutdown_task in done:
+                    try:
+                        await asyncio.wait_for(runner_task, timeout=10.0)
+                    except asyncio.TimeoutError:
+                        runner_task.cancel()
+                        await asyncio.gather(runner_task, return_exceptions=True)
+                else:
+                    shutdown_task.cancel()
+                    await asyncio.gather(shutdown_task, return_exceptions=True)
+                    await runner_task
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Falha no ciclo do worker: %s", str(exc)[:220])
+                await asyncio.sleep(5.0)
+
+    log.info("Worker encerrado de forma controlada.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

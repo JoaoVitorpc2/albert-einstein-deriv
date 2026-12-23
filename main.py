@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
+import secrets
 import math
 import os
 import random
@@ -39,10 +41,11 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
-from fastapi import FastAPI, HTTPException, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, Header, HTTPException, status
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
 from digit_analyst import DigitStatisticalAnalyst
@@ -226,6 +229,97 @@ class NeuralSettingsRequest(NeuralBase):
 
 class NeuralForecastRequest(NeuralBase):
     limit: int = Field(default=25, ge=1, le=MAX_FORECAST_PAGE)
+
+
+
+class RunnerStartRequest(Credentials):
+    account_id: str = Field(min_length=4, max_length=64)
+    client_id: str = Field(min_length=8, max_length=80)
+    symbol: str = Field(min_length=2, max_length=16)
+    stake: float = Field(default=0.35, ge=0.35, le=100000)
+    max_loss: float = Field(default=35.0, ge=0.35, le=1000000)
+    martingale_multiplier: float = Field(default=2.20, ge=1.01, le=10.0)
+    max_martingale_levels: int | None = Field(default=5, ge=0, le=5)
+    require_brier_improvement: bool = False
+
+    @field_validator("account_id")
+    @classmethod
+    def validate_runner_account_id(cls, value: str) -> str:
+        if not ACCOUNT_ID_PATTERN.fullmatch(value):
+            raise ValueError("Formato do identificador da conta invalido.")
+        return value
+
+    @field_validator("client_id")
+    @classmethod
+    def validate_runner_client_id(cls, value: str) -> str:
+        if not CLIENT_ID_PATTERN.fullmatch(value):
+            raise ValueError("Identificador de sessao invalido.")
+        return value
+
+    @field_validator("symbol")
+    @classmethod
+    def validate_runner_symbol(cls, value: str) -> str:
+        if value not in SYMBOLS:
+            raise ValueError("Ativo nao permitido neste projeto.")
+        return value
+
+
+class RunnerControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    runner_id: str = Field(min_length=32, max_length=64)
+    control_token: str = Field(min_length=32, max_length=160)
+    action: str
+
+    @field_validator("action")
+    @classmethod
+    def validate_runner_action(cls, value: str) -> str:
+        if value not in {"start", "pause", "disconnect"}:
+            raise ValueError("Acao de controle invalida.")
+        return value
+
+
+class RunnerStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    runner_id: str = Field(min_length=32, max_length=64)
+    control_token: str = Field(min_length=32, max_length=160)
+
+
+class RunnerWorkerLeaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    worker_id: str = Field(min_length=1, max_length=128)
+    runner_id: str | None = Field(default=None, min_length=32, max_length=64)
+
+
+class RunnerWorkerUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    runner_id: str = Field(min_length=32, max_length=64)
+    worker_id: str = Field(min_length=1, max_length=128)
+    status: str = Field(min_length=2, max_length=32)
+    desired_state: str | None = Field(default=None, max_length=16)
+    state: dict[str, Any] | None = None
+    last_error: str | None = Field(default=None, max_length=240)
+    last_tick_at: float | None = None
+    balance: float | None = None
+    currency: str | None = Field(default=None, max_length=8)
+    active_contract: str | None = Field(default=None, max_length=80)
+
+    @field_validator("status")
+    @classmethod
+    def validate_runner_status(cls, value: str) -> str:
+        allowed = {
+            "CONNECTING", "RUNNING", "PAUSED", "RECONNECTING", "NEEDS_AUTH",
+            "BUYING", "CONTRACT_OPEN", "MANUAL_REVIEW", "SETTLEMENT_REVIEW", "STOPPED",
+        }
+        if value not in allowed:
+            raise ValueError("Estado do worker invalido.")
+        return value
+
+    @field_validator("desired_state")
+    @classmethod
+    def validate_runner_desired_state(cls, value: str | None) -> str | None:
+        if value is not None and value not in {"RUNNING", "PAUSED", "DISCONNECT", "STOPPED"}:
+            raise ValueError("Estado de controle invalido.")
+        return value
 
 
 class TradeOutcomeRequest(NeuralBase):
@@ -2642,6 +2736,34 @@ class NeuralRegistry:
             "CREATE INDEX IF NOT EXISTS idx_trade_outcomes_client_symbol_time "
             "ON trade_outcomes(client_id, symbol, settled_at DESC)"
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS runner_sessions (
+                runner_id TEXT PRIMARY KEY,
+                control_hash TEXT NOT NULL,
+                token_ciphertext TEXT,
+                app_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                settings_json TEXT NOT NULL,
+                desired_state TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL,
+                updated_at DOUBLE PRECISION NOT NULL,
+                last_tick_at DOUBLE PRECISION,
+                last_error TEXT,
+                balance DOUBLE PRECISION,
+                currency TEXT,
+                state_json TEXT NOT NULL DEFAULT '{}',
+                active_contract TEXT,
+                worker_id TEXT,
+                worker_lease_until DOUBLE PRECISION
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runner_sessions_state "
+            "ON runner_sessions(desired_state, created_at DESC)"
+        )
         connection.commit()
 
     def _open_prediction_db(self) -> _DatabaseAdapter | None:
@@ -3408,6 +3530,329 @@ async def service_worker() -> FileResponse:
     )
 
 
+
+def _runner_db_required() -> _DatabaseAdapter:
+    if NEURAL.db is None or NEURAL.db_backend != "postgresql":
+        raise HTTPException(
+            status_code=503,
+            detail="O runner em nuvem exige PostgreSQL externo conectado. A persistencia atual nao confirmou esse requisito.",
+        )
+    return NEURAL.db
+
+
+def _runner_encryption() -> Fernet:
+    key = os.getenv("RUNNER_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise HTTPException(
+            status_code=503,
+            detail="O segredo de criptografia do runner ainda nao foi configurado no Render.",
+        )
+    try:
+        return Fernet(key.encode("ascii"))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail="A chave de criptografia do runner e invalida.") from exc
+
+
+def _runner_internal_key() -> str:
+    value = os.getenv("RUNNER_INTERNAL_SECRET", "").strip()
+    if len(value) < 32:
+        raise HTTPException(status_code=503, detail="A chave interna do worker ainda nao foi configurada no Render.")
+    return value
+
+
+def _runner_row_to_dict(row: Any, *, include_ciphertext: bool = False) -> dict[str, Any]:
+    settings = row[7]
+    state_json = row[16]
+    try:
+        settings = json.loads(settings) if isinstance(settings, str) else settings
+    except (TypeError, ValueError):
+        settings = {}
+    try:
+        state_json = json.loads(state_json) if isinstance(state_json, str) else state_json
+    except (TypeError, ValueError):
+        state_json = {}
+    item = {
+        "runner_id": row[0],
+        "app_id": row[3],
+        "account_id": row[4],
+        "client_id": row[5],
+        "symbol": row[6],
+        "settings": settings if isinstance(settings, dict) else {},
+        "desired_state": row[8],
+        "status": row[9],
+        "created_at": row[10],
+        "updated_at": row[11],
+        "last_tick_at": row[12],
+        "last_error": row[13],
+        "balance": row[14],
+        "currency": row[15],
+        "state": state_json if isinstance(state_json, dict) else {},
+        "active_contract": row[17],
+        "worker_id": row[18],
+        "worker_lease_until": row[19],
+    }
+    if include_ciphertext:
+        item["token_ciphertext"] = row[2]
+    return item
+
+
+def _runner_get_authorized_row(db: _DatabaseAdapter, runner_id: str, control_token: str) -> Any:
+    row = db.execute(
+        """SELECT runner_id, control_hash, token_ciphertext, app_id, account_id,
+                  client_id, symbol, settings_json, desired_state, status,
+                  created_at, updated_at, last_tick_at, last_error, balance,
+                  currency, state_json, active_contract, worker_id, worker_lease_until
+           FROM runner_sessions WHERE runner_id = ?""",
+        (runner_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Sessao do runner nao encontrada.")
+    supplied = hashlib.sha256(control_token.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(str(row[1]), supplied):
+        raise HTTPException(status_code=403, detail="Token de controle do runner invalido.")
+    return row
+
+
+@app.post("/api/runner/start")
+async def runner_start(payload: RunnerStartRequest) -> JSONResponse:
+    """Armazena um PAT criptografado e cria uma sessao DEMO pausada no servidor."""
+    db = _runner_db_required()
+    fernet = _runner_encryption()
+    _runner_internal_key()
+    accounts = await _fetch_accounts(payload.token, payload.app_id)
+    demos = _normalise_demo_accounts(accounts)
+    selected = next((item for item in demos if item["account_id"] == payload.account_id), None)
+    if selected is None:
+        raise HTTPException(status_code=403, detail="A conta selecionada nao foi confirmada como DEMO pela Deriv.")
+
+    runner_id = uuid.uuid4().hex
+    control_token = secrets.token_urlsafe(48)
+    control_hash = hashlib.sha256(control_token.encode("utf-8")).hexdigest()
+    try:
+        token_ciphertext = fernet.encrypt(payload.token.encode("utf-8")).decode("ascii")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Nao foi possivel proteger o PAT para uso no servidor.") from exc
+    settings = {
+        "stake": float(payload.stake),
+        "max_loss": float(payload.max_loss),
+        "martingale_multiplier": float(payload.martingale_multiplier),
+        "max_martingale_levels": payload.max_martingale_levels,
+        "require_brier_improvement": bool(payload.require_brier_improvement),
+        "enabled": True,
+    }
+    initial_state = {
+        "trades": 0, "wins": 0, "losses": 0, "pl": 0.0, "lossStreak": 0,
+        "martingaleStep": 0, "lastStake": 0.0, "settledIds": [],
+        "activeContract": None, "activeContractMeta": None, "buyUncertain": False,
+        "lastPrediction": None, "lastTradeSeq": -100000, "lastTradeAt": 0.0,
+    }
+    now = time.time()
+    with NEURAL.lock:
+        active = db.execute(
+            """SELECT runner_id FROM runner_sessions
+               WHERE desired_state IN ('RUNNING', 'PAUSED', 'DISCONNECT')
+               ORDER BY created_at DESC LIMIT 1"""
+        ).fetchone()
+        if active is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Ja existe uma sessao de runner ativa. Desconecte a sessao anterior antes de iniciar outra.",
+            )
+        db.execute(
+            """INSERT INTO runner_sessions
+               (runner_id, control_hash, token_ciphertext, app_id, account_id,
+                client_id, symbol, settings_json, desired_state, status,
+                created_at, updated_at, state_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PAUSED', 'CONNECTING', ?, ?, ?)""",
+            (
+                runner_id, control_hash, token_ciphertext, payload.app_id,
+                payload.account_id, payload.client_id, payload.symbol,
+                json.dumps(settings, separators=(",", ":"), allow_nan=False),
+                now, now, json.dumps(initial_state, separators=(",", ":"), allow_nan=False),
+            ),
+        )
+        db.commit()
+    return JSONResponse(
+        content={
+            "ok": True,
+            "mode": "demo",
+            "runner_id": runner_id,
+            "control_token": control_token,
+            "status": "CONNECTING",
+            "desired_state": "PAUSED",
+            "account_id": payload.account_id,
+            "symbol": payload.symbol,
+            "message": "Runner DEMO criado. Ele conecta para analisar, mas inicia pausado; ative o automatico no painel.",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/runner/control")
+def runner_control(payload: RunnerControlRequest) -> JSONResponse:
+    db = _runner_db_required()
+    with NEURAL.lock:
+        row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
+        desired = {"start": "RUNNING", "pause": "PAUSED", "disconnect": "DISCONNECT"}[payload.action]
+        current_status = str(row[9])
+        if current_status == "STOPPED":
+            raise HTTPException(status_code=409, detail="Esta sessao do runner ja foi encerrada.")
+        db.execute(
+            "UPDATE runner_sessions SET desired_state = ?, updated_at = ? WHERE runner_id = ?",
+            (desired, time.time(), payload.runner_id),
+        )
+        db.commit()
+    return JSONResponse(
+        content={
+            "ok": True,
+            "runner_id": payload.runner_id,
+            "desired_state": desired,
+            "message": (
+                "Automacao DEMO ativada no servidor." if desired == "RUNNING" else
+                "Automacao pausada no servidor; contratos ja abertos continuam sendo acompanhados." if desired == "PAUSED" else
+                "Desconexao solicitada; o worker aguardara a liquidacao de um contrato aberto."
+            ),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/runner/status")
+def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
+    db = _runner_db_required()
+    with NEURAL.lock:
+        row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
+        item = _runner_row_to_dict(row)
+    return JSONResponse(
+        content={
+            "ok": True,
+            "mode": "demo",
+            "runner_id": item["runner_id"],
+            "symbol": item["symbol"],
+            "account_id": item["account_id"],
+            "desired_state": item["desired_state"],
+            "status": item["status"],
+            "last_tick_at": item["last_tick_at"],
+            "last_error": item["last_error"],
+            "balance": item["balance"],
+            "currency": item["currency"],
+            "session": item["state"],
+            "settings": item["settings"],
+            "active_contract": item["active_contract"],
+            "worker_online": bool(item["worker_id"] and item["worker_lease_until"] and float(item["worker_lease_until"]) >= time.time()),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/runner/internal/lease")
+def runner_internal_lease(
+    payload: RunnerWorkerLeaseRequest,
+    x_runner_key: str | None = Header(default=None, alias="X-Runner-Key"),
+) -> Response:
+    expected = _runner_internal_key()
+    if not x_runner_key or not hmac.compare_digest(x_runner_key, expected):
+        raise HTTPException(status_code=403, detail="Acesso interno do worker negado.")
+    db = _runner_db_required()
+    now = time.time()
+    with NEURAL.lock:
+        if payload.runner_id:
+            row = db.execute(
+                """SELECT runner_id, control_hash, token_ciphertext, app_id, account_id,
+                          client_id, symbol, settings_json, desired_state, status,
+                          created_at, updated_at, last_tick_at, last_error, balance,
+                          currency, state_json, active_contract, worker_id, worker_lease_until
+                   FROM runner_sessions WHERE runner_id = ? AND desired_state <> 'STOPPED'""",
+                (payload.runner_id,),
+            ).fetchone()
+        else:
+            row = db.execute(
+                """SELECT runner_id, control_hash, token_ciphertext, app_id, account_id,
+                          client_id, symbol, settings_json, desired_state, status,
+                          created_at, updated_at, last_tick_at, last_error, balance,
+                          currency, state_json, active_contract, worker_id, worker_lease_until
+                   FROM runner_sessions
+                   WHERE desired_state <> 'STOPPED'
+                     AND (worker_id IS NULL OR worker_id = ? OR worker_lease_until < ?)
+                   ORDER BY created_at ASC LIMIT 1""",
+                (payload.worker_id, now),
+            ).fetchone()
+        if row is None:
+            return Response(status_code=204)
+        owner = row[18]
+        lease_until = float(row[19] or 0)
+        if owner and owner != payload.worker_id and lease_until >= now:
+            return Response(status_code=204)
+        db.execute(
+            """UPDATE runner_sessions
+               SET worker_id = ?, worker_lease_until = ?, updated_at = ?
+               WHERE runner_id = ?""",
+            (payload.worker_id, now + 30.0, now, row[0]),
+        )
+        db.commit()
+        item = _runner_row_to_dict(row, include_ciphertext=True)
+        item["worker_id"] = payload.worker_id
+        item["worker_lease_until"] = now + 30.0
+    return JSONResponse(content={"ok": True, "session": item}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/runner/internal/update")
+def runner_internal_update(
+    payload: RunnerWorkerUpdateRequest,
+    x_runner_key: str | None = Header(default=None, alias="X-Runner-Key"),
+) -> JSONResponse:
+    expected = _runner_internal_key()
+    if not x_runner_key or not hmac.compare_digest(x_runner_key, expected):
+        raise HTTPException(status_code=403, detail="Acesso interno do worker negado.")
+    db = _runner_db_required()
+    now = time.time()
+    with NEURAL.lock:
+        row = db.execute(
+            "SELECT worker_id, worker_lease_until FROM runner_sessions WHERE runner_id = ?",
+            (payload.runner_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Sessao do runner nao encontrada.")
+        if row[0] != payload.worker_id or float(row[1] or 0) < now:
+            raise HTTPException(status_code=409, detail="Lease do worker expirado ou pertencente a outra instancia.")
+        assignments = [
+            "status = ?",
+            "updated_at = ?",
+            "worker_lease_until = ?",
+        ]
+        values: list[Any] = [payload.status, now, now + 30.0]
+        if payload.desired_state is not None:
+            assignments.append("desired_state = ?")
+            values.append(payload.desired_state)
+        if payload.state is not None:
+            assignments.append("state_json = ?")
+            values.append(json.dumps(payload.state, separators=(",", ":"), allow_nan=False))
+        if payload.last_tick_at is not None:
+            assignments.append("last_tick_at = ?")
+            values.append(float(payload.last_tick_at))
+        if "last_error" in payload.model_fields_set:
+            assignments.append("last_error = ?")
+            values.append(payload.last_error)
+        if payload.balance is not None:
+            assignments.append("balance = ?")
+            values.append(float(payload.balance))
+        if payload.currency is not None:
+            assignments.append("currency = ?")
+            values.append(payload.currency)
+        if "active_contract" in payload.model_fields_set:
+            assignments.append("active_contract = ?")
+            values.append(payload.active_contract)
+        if payload.status == "STOPPED" or payload.desired_state == "STOPPED":
+            assignments.extend(["token_ciphertext = NULL", "worker_id = NULL", "worker_lease_until = NULL"])
+        values.append(payload.runner_id)
+        db.execute(
+            f"UPDATE runner_sessions SET {', '.join(assignments)} WHERE runner_id = ?",
+            tuple(values),
+        )
+        db.commit()
+    return JSONResponse(content={"ok": True, "updated_at": now}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/health")
 async def health() -> JSONResponse:
     return JSONResponse(
@@ -3428,6 +3873,7 @@ async def health() -> JSONResponse:
             "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
             "trade_mode": "high-frequency-demo-only",
             "trade_policy_version": TRADE_POLICY_VERSION,
+            "server_runner_available": bool(NEURAL.db_backend == "postgresql" and os.getenv("RUNNER_ENCRYPTION_KEY") and os.getenv("RUNNER_INTERNAL_SECRET")),
             "correlation_refresh_every": CORRELATION_REFRESH_EVERY,
             "state_save_interval_ticks": 1,
             "database_backend": NEURAL.db_backend,
