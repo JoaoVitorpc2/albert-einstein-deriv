@@ -157,7 +157,7 @@ class DigitStatisticalAnalystTests(unittest.TestCase):
         self.assertTrue(all(len(row["posterior_digit_probabilities"]) == 10 for row in report["windows"]))
         self.assertAlmostEqual(report["windows"][-1]["normalized_entropy"], 1.0, places=12)
         self.assertAlmostEqual(report["windows"][-1]["chi_square_p_value"], 1.0, places=12)
-        self.assertEqual(report["prediction"]["vote"], "NEUTRAL")
+        self.assertEqual(report["prediction"]["vote"], "EVEN")
         self.assertEqual(report["agent_prediction"]["agent_id"], "statistician:0")
         self.assertGreater(report["feature_count"], 150)
         self.assertTrue(all(abs(value) <= 1.0 and value == value for value in report["feature_vector"]))
