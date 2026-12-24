@@ -21,7 +21,7 @@ class ProfessorEinsteinTests(unittest.TestCase):
     def test_starts_with_18_agents_and_baseline_active(self):
         professor = ProfessorEinstein()
         report = professor.snapshot()
-        self.assertEqual(report["agent_count"], 18)
+        self.assertEqual(report["agent_count"], 19)
         self.assertEqual(report["active_model"], "baseline")
         self.assertEqual(report["challenger_samples"], 0)
 
@@ -207,7 +207,73 @@ class ProfessorEinsteinTests(unittest.TestCase):
         restored = ProfessorEinstein()
         restored.load_dict(professor.to_dict())
         self.assertEqual(restored.snapshot()["trades"]["count"], 1)
-        self.assertEqual(restored.snapshot()["agent_count"], 18)
+        self.assertEqual(restored.snapshot()["agent_count"], 19)
+
+
+    def test_digit_statistician_receives_prequential_feedback_and_features_survive_restart(self):
+        professor = ProfessorEinstein()
+        context_key = "R_10|digitstat:STABLE_DISTRIBUTION|e4|p5|s0|a5"
+        statistician_features = {
+            "version": 1,
+            "name": "Digit Statistician",
+            "history_samples": 1000,
+            "context_key": context_key,
+            "context_features": {
+                "regime_status": "STABLE_DISTRIBUTION",
+                "entropy_bucket": 4,
+                "parity_probability_bucket": 5,
+                "distribution_shift_bucket": 0,
+                "autocorrelation_lag1_bucket": 5,
+            },
+            "feature_vector": [0.1, -0.2, 0.3, 0.4],
+            "feature_count": 4,
+            "prediction": {"p_even": 0.63, "p_odd": 0.37, "vote": "EVEN"},
+        }
+        pending = {
+            "forecast_id": "statistician-feedback",
+            "seq": 1001,
+            "context_key": "R_10|odd2|transition2|confidence2|spread1|NEUTRAL",
+            "baseline_p_even": 0.55,
+            "challenger_p_even": 0.56,
+            "p_even": 0.55,
+            "decision": "EVEN",
+            "digit_statistician": statistician_features,
+            "agent_predictions": _agents_for(0.55) + [{
+                "agent_id": "statistician:0",
+                "group": "statistician",
+                "window": 0,
+                "p_even": 0.63,
+                "vote": "EVEN",
+                "context_key": context_key,
+            }],
+        }
+
+        self.assertEqual(professor.snapshot()["agent_count"], 19)
+        self.assertEqual(professor.agent_stats["statistician:0"]["n"], 0)
+        professor.resolve(pending, target_even=True, actual_digit=8)
+
+        statistician_metric = next(
+            row for row in professor.snapshot()["agent_metrics"]
+            if row["agent_id"] == "statistician:0"
+        )
+        self.assertEqual(statistician_metric["samples"], 1)
+        self.assertEqual(statistician_metric["recent_n"], 1)
+        self.assertEqual(statistician_metric["context_samples"], 1)
+        self.assertEqual(statistician_metric["group"], "statistician")
+        self.assertEqual(professor.paired[-1]["digit_statistician"]["feature_vector"], [0.1, -0.2, 0.3, 0.4])
+        self.assertEqual(professor.snapshot()["digit_statistician"]["history_samples"], 1000)
+        self.assertEqual(professor.memory[0]["digit_statistician"]["context_key"], context_key)
+
+        restored = ProfessorEinstein()
+        restored.load_dict(professor.to_dict())
+        restored_metric = next(
+            row for row in restored.snapshot()["agent_metrics"]
+            if row["agent_id"] == "statistician:0"
+        )
+        self.assertEqual(restored_metric["samples"], 1)
+        self.assertEqual(restored_metric["context_samples"], 1)
+        self.assertEqual(restored.snapshot()["digit_statistician"]["feature_vector"], [0.1, -0.2, 0.3, 0.4])
+
 
 
 if __name__ == "__main__":
