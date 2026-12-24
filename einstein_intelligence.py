@@ -223,7 +223,7 @@ def expected_value_reference(
         records,
         key=lambda item: abs(item[1]["probability"] - float(predicted_probability)),
     )
-    selected_ranked = ranked[:max(1, min(500, int(neighbors)))]
+    selected_ranked = ranked[:max(1, min(10_000, int(neighbors)))]
     selected = [item[1] for item in sorted(selected_ranked, key=lambda item: item[0])]
     n = len(selected)
     if n < int(minimum_samples):
