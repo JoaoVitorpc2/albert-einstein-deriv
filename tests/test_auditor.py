@@ -18,7 +18,7 @@ def _agents_for(p_even: float) -> list[dict]:
 
 
 class ProfessorEinsteinTests(unittest.TestCase):
-    def test_starts_with_18_agents_and_baseline_active(self):
+    def test_starts_with_19_audited_agents_and_baseline_active(self):
         professor = ProfessorEinstein()
         report = professor.snapshot()
         self.assertEqual(report["agent_count"], 19)
