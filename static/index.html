@@ -332,7 +332,7 @@
         <div class="topline" style="margin-top:16px"><h2>Professor Einstein · auditoria e meta-aprendizado</h2><span class="tag" id="professorStatus">AQUECIMENTO</span></div>
         <div class="metrics" id="professorEinsteinPanel"><div class="metric"><b>0</b><small>Previsões auditadas</small></div><div class="metric"><b>—</b><small>Brier do modelo-base</small></div><div class="metric"><b>—</b><small>Brier do desafiante</small></div><div class="metric"><b>MODELO-BASE</b><small>Modelo ativo</small></div><div class="metric"><b>—</b><small>Estado do mercado</small></div><div class="metric"><b>0</b><small>Operações DEMO avaliadas</small></div></div>
         <div id="professorMemory" class="notice">O Professor Einstein está aguardando resultados para construir sua memória de experiências.</div>
-        <p class="hint">O Professor avalia os 18 agentes após cada resultado, compara o modelo-base e o desafiante em previsões pareadas, monitora mudanças de regime e só promove uma política experimental após evidência fora da amostra. A qualidade da previsão e o lucro/prejuízo DEMO são avaliações separadas. O P/L é recebido do evento de liquidação no navegador e armazenado pelo servidor; não é revalidado diretamente na conta Deriv.</p>
+        <p class="hint">O Professor avalia os 19 agentes após cada resultado, compara o modelo-base e o desafiante em previsões pareadas, monitora mudanças de regime e só promove uma política experimental após evidência fora da amostra. A qualidade da previsão e o lucro/prejuízo DEMO são avaliações separadas. O P/L é recebido do evento de liquidação no navegador e armazenado pelo servidor; não é revalidado diretamente na conta Deriv.</p>
         <p class="hint">A Máquina do Tempo faz replay prequential: cada previsão usa apenas ticks anteriores, e o resultado futuro só entra no treinamento depois de ser observado. Ela não reutiliza o mesmo período como treino e teste.</p>
       </section>
 
@@ -1466,15 +1466,27 @@
       ['Melhoria Brier · limite inferior 95%',signed(report.improvement_lower_95)]
     ];
     panel.innerHTML=metrics.map(function(item){return '<div class="metric"><b>'+escapeHtml(item[1])+'</b><small>'+escapeHtml(item[0])+'</small></div>';}).join('');
-    const groups=[['core','Agentes principais'],['direction','Direção'],['counter','Contra-direção']];
+    const groups=[['core','Agentes principais'],['direction','Direção'],['counter','Contra-direção'],['statistician','Digit Statistician']];
     const agentHtml=groups.map(function(group){
       const rows=(report.agent_metrics||[]).filter(function(a){return a.group===group[0];});
       const details=rows.map(function(a){
+        if(a.group==='statistician'){
+          return 'histórico · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso de confiabilidade '+Number(a.teacher_weight||1).toFixed(2);
+        }
         return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso '+Number(a.teacher_weight||1).toFixed(2);
       }).join(' | ');
       return '<div class="metric"><b>'+group[1]+'</b><small>'+escapeHtml(details||'Aguardando feedback.')+'</small></div>';
     }).join('');
     panel.insertAdjacentHTML('beforeend',agentHtml);
+    const digitStats=report.digit_statistician||{};
+    const statWindows=Array.isArray(digitStats.windows)?digitStats.windows:[];
+    const statReference=statWindows.find(function(w){return Number(w.window)===1000;})||statWindows[statWindows.length-1]||{};
+    const statPrediction=digitStats.prediction||{};
+    const statTransition=digitStats.transition||{};
+    const statRegime=digitStats.regime||{};
+    const statisticianMetric=(report.agent_metrics||[]).find(function(a){return a.agent_id==='statistician:0';})||{};
+    const statisticianHtml='<div class="metric"><b>Digit Statistician · '+escapeHtml(String(digitStats.status||'AGUARDANDO'))+'</b><small>Histórico analisado: '+Number(digitStats.history_samples||0)+' ticks · janelas: 20 / 50 / 100 / 250 / 500 / 1.000</small><small>Estimativa PAR: '+pct(statPrediction.p_even)+' · transições condicionais: '+Number(statTransition.samples||0)+'</small><small>Entropia (1.000 ticks): '+num(statReference.normalized_entropy)+' · qui-quadrado p: '+num(statReference.chi_square_p_value)+' · regime: '+escapeHtml(String(statRegime.status||'WARMUP'))+'</small><small>Feedback do Professor: n='+Number(statisticianMetric.recent_n||0)+' · acerto '+pct(statisticianMetric.accuracy)+' · Brier '+num(statisticianMetric.brier)+'</small><small>Especialista diagnóstico: não participa do quorum 4/6 nem da decisão de compra.</small></div>';
+    panel.insertAdjacentHTML('beforeend',statisticianHtml);
     const recent=(report.experience_memory||[]).slice(0,3);
     const memoryLines=recent.map(function(item){
       const parity=item.actual_parity==='EVEN'?'PAR':'ÍMPAR';
