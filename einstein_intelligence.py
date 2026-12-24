@@ -367,6 +367,14 @@ def _ablation_snapshot_issues(row: dict[str, Any]) -> list[str]:
             issues.add("DUPLICATE_AGENT_ID")
             continue
         seen_ids.add(agent_id)
+        if group == "statistician":
+            if agent_id != "statistician:0":
+                issues.add("INVALID_STATISTICIAN_AGENT_ID")
+            if not _finite(probability) or not 0.0 <= float(probability) <= 1.0:
+                issues.add("INVALID_AGENT_PROBABILITY")
+            # O especialista recebe feedback independente do Professor, mas
+            # permanece fora dos pesos baseline/challenger nesta fase.
+            continue
         if group not in GROUP_WEIGHTS:
             issues.add("INVALID_AGENT_GROUP")
             continue
@@ -388,10 +396,15 @@ def _ablation_snapshot_issues(row: dict[str, Any]) -> list[str]:
         issues.add("MISSING_TEACHER_WEIGHTS")
         teacher_weights = {}
 
+    # O Professor also audits the isolated statistician agent, but it has no
+    # ensemble teacher weight until an independent promotion is deliberately made.
+    weighted_agent_ids = {
+        agent_id for rows_in_group in grouped_ids.values() for agent_id in rows_in_group
+    }
     # The live snapshot stores zero-weight placeholders for direction agents
     # that were not ready yet. Accept only those harmless extra placeholders.
-    missing_weights = seen_ids - set(str(key) for key in teacher_weights)
-    extra_weights = set(str(key) for key in teacher_weights) - seen_ids
+    missing_weights = weighted_agent_ids - set(str(key) for key in teacher_weights)
+    extra_weights = set(str(key) for key in teacher_weights) - weighted_agent_ids
     if missing_weights:
         issues.add("MISSING_TEACHER_AGENT_WEIGHT")
     for extra_id in extra_weights:
