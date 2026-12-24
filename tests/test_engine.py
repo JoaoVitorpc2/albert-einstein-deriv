@@ -15,6 +15,71 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
+    def test_ev_reference_cache_reuses_same_confidence_bucket_and_refreshes_after_five_results(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.ev_evidence_loaded = True
+        for index in range(120):
+            session.ev_evidence_rows.append({
+                "decision": "EVEN",
+                "prediction": "EVEN",
+                "decision_probability": 0.75,
+                "p_even": 0.75,
+                "actual_parity": "EVEN" if index % 5 else "ODD",
+                "brier": 0.0625 if index % 5 else 0.5625,
+            })
+        session.ev_evidence_revision = len(session.ev_evidence_rows)
+        original = main.expected_value_reference
+        from unittest.mock import patch
+        with patch("main.expected_value_reference", wraps=original) as mocked:
+            first = session._live_ev_reference(0.750, "EVEN")
+            second = session._live_ev_reference(0.752, "EVEN")
+            self.assertEqual(mocked.call_count, 1)
+            self.assertEqual(second["cache_status"], "HIT")
+            self.assertEqual(first["samples"], second["samples"])
+            session.ev_evidence_revision += main.EV_REFERENCE_REFRESH_EVERY
+            third = session._live_ev_reference(0.752, "EVEN")
+            self.assertEqual(mocked.call_count, 2)
+            self.assertEqual(third["cache_status"], "REFRESHED")
+
+    def test_registry_hydrates_only_current_architecture_resolved_directional_forecasts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "ev-evidence.sqlite3",
+                legacy_state_paths=[],
+            )
+            columns = (
+                "forecast_id, client_id, symbol, seq, created_at, p_even, p_odd, "
+                "prediction, modules_json, audit_json, status, actual_digit, "
+                "actual_parity, hit, brier, resolved_at, architecture_version"
+            )
+            insert = f"INSERT INTO forecasts ({columns}) VALUES ({','.join(['?'] * 17)})"
+            rows = [
+                ("good-even", self.client_id, self.symbol, 1, 1.0, 0.8, 0.2, "EVEN", "[]", "{}", "EVALUATED", 2, "EVEN", 1, 0.04, 2.0, main.ARCHITECTURE_VERSION),
+                ("good-odd", self.client_id, self.symbol, 2, 2.0, 0.2, 0.8, "ODD", "[]", "{}", "EVALUATED", 3, "ODD", 1, 0.04, 3.0, main.ARCHITECTURE_VERSION),
+                ("wait-row", self.client_id, self.symbol, 3, 3.0, 0.5, 0.5, "WAIT", "[]", "{}", "EVALUATED", 4, "EVEN", 0, 0.25, 4.0, main.ARCHITECTURE_VERSION),
+                ("old-arch", self.client_id, self.symbol, 4, 4.0, 0.8, 0.2, "EVEN", "[]", "{}", "EVALUATED", 2, "EVEN", 1, 0.04, 5.0, main.ARCHITECTURE_VERSION - 1),
+                ("other-symbol", self.client_id, "R_25", 5, 5.0, 0.8, 0.2, "EVEN", "[]", "{}", "EVALUATED", 2, "EVEN", 1, 0.04, 6.0, main.ARCHITECTURE_VERSION),
+            ]
+            for row in rows:
+                registry.db.execute(insert, row)
+            registry.db.commit()
+            session = registry.get(self.client_id, self.symbol)
+            self.assertEqual(len(session.ev_evidence_rows), 2)
+            self.assertEqual(session.ev_evidence_source, "sqlite_prequential_archive")
+            self.assertAlmostEqual(session.ev_evidence_rows[0]["decision_probability"], 0.8)
+            self.assertAlmostEqual(session.ev_evidence_rows[1]["decision_probability"], 0.8)
+            registry.db.close()
+
+    def test_seeded_walk_forward_feedback_initializes_ev_archive_for_new_session(self):
+        digits = [((index % 2) * 2) for index in range(600)]
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.seed(digits)
+        self.assertTrue(session.ev_evidence_loaded)
+        self.assertGreater(len(session.ev_evidence_rows), 0)
+        self.assertEqual(session.ev_evidence_source, "walk_forward_prequential_seed")
+        self.assertEqual(session.ev_evidence_revision, len(session.ev_evidence_rows))
+
     def test_replay_defers_full_supervisor_until_oos_block_is_complete(self):
         session = main.NeuralSession(
             self.client_id, self.symbol,
