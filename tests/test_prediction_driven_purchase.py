@@ -1,0 +1,117 @@
+import ast
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+UI = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+RUNNER = (ROOT / "server_runner.py").read_text(encoding="utf-8")
+
+
+def source_block(source: str, start: str, end: str) -> str:
+    first = source.index(start)
+    last = source.index(end, first)
+    return source[first:last]
+
+
+class PredictionDrivenPurchaseTests(unittest.TestCase):
+    def test_browser_uses_only_forecast_direction_as_statistical_purchase_signal(self):
+        request = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
+        self.assertNotIn("eligible_for_demo_trade", request)
+        self.assertNotIn("expected_value_gate", request)
+        self.assertNotIn("EV Gate", request)
+
+    def test_each_tick_attempts_the_directional_forecast_without_eligibility_veto(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(digit){",
+        )
+        self.assertIn(
+            'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);',
+            processor,
+        )
+        self.assertNotIn("result.eligible_for_demo_trade", processor)
+        self.assertIn("updatePredictionUI(state.lastPrediction)", processor)
+
+    def test_wait_never_creates_a_purchase_and_diagnostics_do_not_control_the_signal(self):
+        request = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        display = source_block(
+            UI,
+            "function updatePredictionUI(pred){",
+            "function correlationTone(value, percent=false){",
+        )
+        self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
+        self.assertIn("Sem compra: o resultado atual da previsão é AGUARDAR", display)
+        self.assertIn("Brier, EV, Máquina do Tempo e demais análises continuam ativos como diagnósticos", display)
+        self.assertNotIn("eligible_for_demo_trade", display)
+
+    def test_browser_keeps_execution_safety_controls_separate_from_prediction(self):
+        request = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        proposal = source_block(
+            UI,
+            "function handleProposal(data){",
+            "function handleBuy(data){",
+        )
+        for safeguard in (
+            "state.mode!=='demo'",
+            "state.activeContract",
+            "state.pendingProposal",
+            "state.tradeOutbox.length",
+            "state.session.pl<=-maxLoss",
+            "state.balance",
+            "tradeCooldownMs",
+        ):
+            self.assertIn(safeguard, request)
+        for safeguard in (
+            "state.mode!=='demo'",
+            "state.neuralBlocked",
+            "ageTicks>5",
+            "pending.martingaleStep",
+            "state.balance",
+            "send({buy:p.id,price:ask",
+        ):
+            self.assertIn(safeguard, proposal)
+        self.assertNotIn("EV Gate", proposal)
+        self.assertNotIn("evReference?.ready", proposal)
+
+    def test_cloud_worker_does_not_use_statistical_eligibility_or_ev_as_purchase_veto(self):
+        tree = ast.parse(RUNNER)
+        methods = [
+            node for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "maybe_trade"
+        ]
+        self.assertEqual(len(methods), 1)
+        method = methods[0]
+        lines = RUNNER.splitlines()
+        body = "\n".join(lines[method.lineno - 1:method.end_lineno])
+        self.assertIn('prediction["decision"] not in ("EVEN", "ODD")', body)
+        self.assertNotIn("eligible_for_demo_trade", body)
+        self.assertNotIn("expected_value_gate", body)
+        self.assertIn("if self.active_contract or state.get(\"buyUncertain\")", body)
+        self.assertIn("if float(state.get(\"pl\", 0.0)) <= -abs(max_loss)", body)
+        self.assertIn("if amount > self.balance", body)
+        self.assertIn('contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"', body)
+
+    def test_cloud_worker_retains_statistical_eligibility_as_diagnostic_metadata(self):
+        self.assertIn('"eligible": bool(result.get("eligible_for_demo_trade"))', RUNNER)
+        self.assertIn("def _live_ev_reference", (ROOT / "main.py").read_text(encoding="utf-8"))
+        self.assertIn("expected_value_reference(", (ROOT / "einstein_intelligence.py").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
