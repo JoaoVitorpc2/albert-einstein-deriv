@@ -324,11 +324,15 @@ def _agent_groups(row: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     for item in agents:
         if not isinstance(item, dict):
             continue
+        agent_id = str(item.get("agent_id", "")).strip()
         group = str(item.get("group", ""))
         probability = item.get("p_even")
-        if group in groups and _finite(probability) and 0.0 <= float(probability) <= 1.0:
+        if (
+            agent_id and group in groups and _finite(probability)
+            and 0.0 <= float(probability) <= 1.0
+        ):
             groups[group].append({
-                "agent_id": str(item.get("agent_id", "")),
+                "agent_id": agent_id,
                 "p_even": float(probability),
                 "ensemble_weight": (
                     float(item.get("ensemble_weight"))
@@ -338,93 +342,266 @@ def _agent_groups(row: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     return groups
 
 
-def _ablated_probability(row: dict[str, Any], *, omit_agent: str | None = None,
-                         omit_group: str | None = None) -> float | None:
+def _ablation_snapshot_issues(row: dict[str, Any]) -> list[str]:
+    """Validate the exact per-forecast inputs needed by the ablation estimator."""
+    issues: set[str] = set()
+    raw_agents = row.get("agent_predictions")
+    if not isinstance(raw_agents, list) or not raw_agents:
+        issues.add("MISSING_AGENT_SNAPSHOT")
+        raw_agents = []
+
+    seen_ids: set[str] = set()
+    grouped_ids: dict[str, list[str]] = {key: [] for key in GROUP_WEIGHTS}
+    core_weights: list[float] = []
+    for item in raw_agents:
+        if not isinstance(item, dict):
+            issues.add("INVALID_AGENT_RECORD")
+            continue
+        agent_id = str(item.get("agent_id", "")).strip()
+        group = str(item.get("group", ""))
+        probability = item.get("p_even")
+        if not agent_id:
+            issues.add("MISSING_AGENT_ID")
+            continue
+        if agent_id in seen_ids:
+            issues.add("DUPLICATE_AGENT_ID")
+            continue
+        seen_ids.add(agent_id)
+        if group not in GROUP_WEIGHTS:
+            issues.add("INVALID_AGENT_GROUP")
+            continue
+        grouped_ids[group].append(agent_id)
+        if not _finite(probability) or not 0.0 <= float(probability) <= 1.0:
+            issues.add("INVALID_AGENT_PROBABILITY")
+        if group == "core":
+            weight = item.get("ensemble_weight")
+            if not _finite(weight) or float(weight) <= 0.0:
+                issues.add("INVALID_CORE_ENSEMBLE_WEIGHT")
+            else:
+                core_weights.append(float(weight))
+
+    if not any(grouped_ids.values()):
+        issues.add("EMPTY_AGENT_GROUPS")
+
+    teacher_weights = row.get("agent_weights")
+    if not isinstance(teacher_weights, dict):
+        issues.add("MISSING_TEACHER_WEIGHTS")
+        teacher_weights = {}
+
+    # The live snapshot stores zero-weight placeholders for direction agents
+    # that were not ready yet. Accept only those harmless extra placeholders.
+    missing_weights = seen_ids - set(str(key) for key in teacher_weights)
+    extra_weights = set(str(key) for key in teacher_weights) - seen_ids
+    if missing_weights:
+        issues.add("MISSING_TEACHER_AGENT_WEIGHT")
+    for extra_id in extra_weights:
+        value = teacher_weights.get(extra_id)
+        if not extra_id.startswith("direction:") or not _finite(value) or float(value) != 0.0:
+            issues.add("UNEXPECTED_TEACHER_AGENT_WEIGHT")
+
+    for group, agent_ids in grouped_ids.items():
+        if not agent_ids:
+            continue
+        values = [teacher_weights.get(agent_id) for agent_id in agent_ids]
+        if any(not _finite(value) or float(value) <= 0.0 for value in values):
+            issues.add(f"INVALID_{group.upper()}_TEACHER_WEIGHT")
+        elif abs(math.fsum(float(value) for value in values) - 1.0) > 1e-6:
+            issues.add(f"UNNORMALIZED_{group.upper()}_TEACHER_WEIGHTS")
+
+    if grouped_ids["core"] and (
+        len(core_weights) != len(grouped_ids["core"])
+        or abs(math.fsum(core_weights) - 1.0) > 1e-6
+    ):
+        issues.add("UNNORMALIZED_CORE_ENSEMBLE_WEIGHTS")
+
+    if str(row.get("active_model", "")).lower() not in ("baseline", "challenger"):
+        issues.add("INVALID_ACTIVE_MODEL")
+
+    for key in ("p_even", "baseline_p_even", "challenger_p_even", "council_p_even"):
+        value = row.get(key)
+        if not _finite(value) or not 0.0 <= float(value) <= 1.0:
+            issues.add(f"INVALID_{key.upper()}")
+
+    council_weight = row.get("council_weight")
+    if not _finite(council_weight) or not 0.0 <= float(council_weight) <= 0.35:
+        issues.add("INVALID_COUNCIL_WEIGHT")
+    if not _finite(row.get("digit_analyst_delta")):
+        issues.add("MISSING_OR_INVALID_ANALYST_DELTA")
+    return sorted(issues)
+
+
+def _ensemble_probability_from_snapshot(
+    row: dict[str, Any],
+    *,
+    active_model: str,
+    omit_agent: str | None = None,
+    omit_group: str | None = None,
+) -> float | None:
+    """Rebuild baseline or challenger from this forecast's immutable agent snapshot."""
+    if active_model not in ("baseline", "challenger"):
+        return None
     groups = _agent_groups(row)
-    active_model = str(row.get("active_model", "baseline")).lower()
     teacher_weights = row.get("agent_weights", {})
     if not isinstance(teacher_weights, dict):
-        teacher_weights = {}
+        return None
+
     components: list[tuple[float, float]] = []
-    for group, weight in GROUP_WEIGHTS.items():
+    for group, group_weight in GROUP_WEIGHTS.items():
         if omit_group == group:
             continue
         members = [item for item in groups[group] if item["agent_id"] != omit_agent]
         if not members:
             continue
-        # Reconstroi o mesmo estimador usado no ensemble ativo:
-        # baseline: peso de ensemble nas redes core e média nos grupos-sombra;
-        # challenger: pesos contextuais do Professor para cada agente.
+
         member_weights: list[tuple[float, float]] = []
         if active_model == "challenger":
             for item in members:
                 value = teacher_weights.get(item["agent_id"])
-                if _finite(value) and float(value) > 0.0:
-                    member_weights.append((item["p_even"], float(value)))
+                if not _finite(value) or float(value) <= 0.0:
+                    return None
+                member_weights.append((item["p_even"], float(value)))
         elif group == "core":
             for item in members:
                 value = item.get("ensemble_weight")
-                if _finite(value) and float(value) > 0.0:
-                    member_weights.append((item["p_even"], float(value)))
-        weight_total = math.fsum(item_weight for _, item_weight in member_weights)
-        if weight_total > EPSILON:
+                if not _finite(value) or float(value) <= 0.0:
+                    return None
+                member_weights.append((item["p_even"], float(value)))
+
+        if member_weights:
+            member_total = math.fsum(weight for _, weight in member_weights)
+            if not math.isfinite(member_total) or member_total <= EPSILON:
+                return None
             probability = math.fsum(
-                value * item_weight for value, item_weight in member_weights
-            ) / weight_total
+                value * weight for value, weight in member_weights
+            ) / member_total
         else:
             probability = statistics.fmean(item["p_even"] for item in members)
-        components.append((probability, weight))
+        components.append((probability, group_weight))
+
     if not components:
         return None
-    total_weight = math.fsum(weight for _, weight in components)
+    component_total = math.fsum(weight for _, weight in components)
     combined_agents = math.fsum(
         probability * weight for probability, weight in components
-    ) / total_weight
+    ) / component_total
     council_p = row.get("council_p_even")
-    council_weight = row.get("council_weight", 0.0)
-    if _finite(council_p) and _finite(council_weight):
-        weight = _clamp(float(council_weight), 0.0, 0.35)
-        combined_agents = (1.0 - weight) * combined_agents + weight * float(council_p)
-    # Isola o efeito dos agentes mantendo constante o ajuste externo que o
-    # DigitStatisticalAnalyst aplicou naquela previsão prequential.
-    digit_delta = row.get("digit_analyst_delta", 0.0)
-    if _finite(digit_delta):
-        combined_agents += float(digit_delta)
-    return _clamp(combined_agents, 0.0, 1.0)
+    council_weight = row.get("council_weight")
+    if not _finite(council_p) or not _finite(council_weight):
+        return None
+    combined = (
+        (1.0 - float(council_weight)) * combined_agents
+        + float(council_weight) * float(council_p)
+    )
+    return _clamp(combined, 0.0, 1.0)
+
+
+def _ablated_probability(
+    row: dict[str, Any],
+    *,
+    omit_agent: str | None = None,
+    omit_group: str | None = None,
+) -> float | None:
+    active_model = str(row.get("active_model", "")).lower()
+    professor_probability = _ensemble_probability_from_snapshot(
+        row,
+        active_model=active_model,
+        omit_agent=omit_agent,
+        omit_group=omit_group,
+    )
+    digit_delta = row.get("digit_analyst_delta")
+    if professor_probability is None or not _finite(digit_delta):
+        return None
+    # Keep the analyst's exact residual fixed while removing one agent/group.
+    return _clamp(professor_probability + float(digit_delta), 0.0, 1.0)
 
 
 def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30) -> dict[str, Any]:
-    """Chronological leave-one-agent/group-out diagnostics; never changes weights."""
-    valid = []
-    for row in rows:
-        if not isinstance(row, dict) or row.get("actual_parity") not in ("EVEN", "ODD"):
-            continue
-        if not any(_agent_groups(row).values()):
-            continue
-        valid.append(row)
+    """Chronological leave-one-agent/group-out diagnostics with strict reconstruction."""
+    resolved_rows = [
+        row for row in rows
+        if isinstance(row, dict) and row.get("actual_parity") in ("EVEN", "ODD")
+    ]
     full_losses: list[float] = []
     reconstruction_errors: list[float] = []
+    baseline_errors: list[float] = []
+    challenger_errors: list[float] = []
+    active_errors: list[float] = []
     agent_deltas: dict[str, list[float]] = {}
     group_deltas: dict[str, list[float]] = {}
-    for row in valid:
-        target = 1.0 if row["actual_parity"] == "EVEN" else 0.0
-        full_probability = _ablated_probability(row)
-        if full_probability is None:
+    reconstruction_samples = 0
+    reconstruction_verified_samples = 0
+    reconstruction_missing_samples = 0
+    reconstruction_mismatched_samples = 0
+    invalid_agent_rows = 0
+    issue_counts: dict[str, int] = {}
+    tolerance = 1e-6
+
+    for row in resolved_rows:
+        issues = _ablation_snapshot_issues(row)
+        if issues:
+            reconstruction_missing_samples += 1
+            invalid_agent_rows += 1
+            for issue in issues:
+                issue_counts[issue] = issue_counts.get(issue, 0) + 1
             continue
+
+        baseline_probability = _ensemble_probability_from_snapshot(
+            row, active_model="baseline"
+        )
+        challenger_probability = _ensemble_probability_from_snapshot(
+            row, active_model="challenger"
+        )
+        active_model = str(row["active_model"]).lower()
+        active_professor_probability = (
+            baseline_probability if active_model == "baseline"
+            else challenger_probability
+        )
+        digit_delta = float(row["digit_analyst_delta"])
+        active_probability = (
+            _clamp(active_professor_probability + digit_delta, 0.0, 1.0)
+            if active_professor_probability is not None else None
+        )
+        if baseline_probability is None or challenger_probability is None or active_probability is None:
+            reconstruction_missing_samples += 1
+            issue_counts["RECONSTRUCTION_UNAVAILABLE"] = (
+                issue_counts.get("RECONSTRUCTION_UNAVAILABLE", 0) + 1
+            )
+            continue
+
+        row_errors = {
+            "baseline": abs(baseline_probability - float(row["baseline_p_even"])),
+            "challenger": abs(challenger_probability - float(row["challenger_p_even"])),
+            "active_final": abs(active_probability - float(row["p_even"])),
+        }
+        reconstruction_samples += 1
+        baseline_errors.append(row_errors["baseline"])
+        challenger_errors.append(row_errors["challenger"])
+        active_errors.append(row_errors["active_final"])
+        reconstruction_errors.extend(row_errors.values())
+
+        if max(row_errors.values()) > tolerance:
+            reconstruction_mismatched_samples += 1
+            continue
+        reconstruction_verified_samples += 1
+
+        target = 1.0 if row["actual_parity"] == "EVEN" else 0.0
+        full_probability = active_probability
         full_loss = (full_probability - target) ** 2
         full_losses.append(full_loss)
-        actual_full_probability = row.get("p_even")
-        if _finite(actual_full_probability) and 0.0 <= float(actual_full_probability) <= 1.0:
-            reconstruction_errors.append(abs(full_probability - float(actual_full_probability)))
+
         agents = [item for group in _agent_groups(row).values() for item in group]
         for item in agents:
             probability = _ablated_probability(row, omit_agent=item["agent_id"])
             if probability is not None:
-                agent_deltas.setdefault(item["agent_id"], []).append((probability - target) ** 2 - full_loss)
+                agent_deltas.setdefault(item["agent_id"], []).append(
+                    (probability - target) ** 2 - full_loss
+                )
         for group in GROUP_WEIGHTS:
             probability = _ablated_probability(row, omit_group=group)
             if probability is not None:
-                group_deltas.setdefault(group, []).append((probability - target) ** 2 - full_loss)
+                group_deltas.setdefault(group, []).append(
+                    (probability - target) ** 2 - full_loss
+                )
 
     def summarize(deltas: dict[str, list[float]]) -> list[dict[str, Any]]:
         output = []
@@ -437,33 +614,74 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
                 "NO_CLEAR_EVIDENCE"
             )
             output.append({
-                "id": name, "samples": len(values), "mean_brier_increase_when_removed": interval["mean"],
+                "id": name, "samples": len(values),
+                "mean_brier_increase_when_removed": interval["mean"],
                 "hac_lower_95": lower, "hac_upper_95": upper, "status": status,
             })
         return output
 
     sample_count = len(full_losses)
-    reconstruction_status = (
-        "MATCHED" if reconstruction_errors and max(reconstruction_errors) <= 1e-6
-        else "CHECK_REQUIRED" if reconstruction_errors else "NOT_AVAILABLE"
-    )
+    if not resolved_rows:
+        reconstruction_status = "NOT_AVAILABLE"
+    elif (
+        reconstruction_samples > 0
+        and reconstruction_missing_samples == 0
+        and reconstruction_mismatched_samples == 0
+        and reconstruction_verified_samples == len(resolved_rows)
+    ):
+        reconstruction_status = "MATCHED"
+    else:
+        reconstruction_status = "CHECK_REQUIRED"
+
     overall_status = "MEASURED" if sample_count else "INSUFFICIENT_DATA"
     if reconstruction_status == "CHECK_REQUIRED":
         overall_status = "RECONSTRUCTION_CHECK_REQUIRED"
+
+    def error_summary(values: list[float]) -> dict[str, Any]:
+        return {
+            "samples": len(values),
+            "mae": _mean(values),
+            "max_abs_error": max(values) if values else None,
+        }
+
     return {
         "status": overall_status,
         "samples": sample_count,
+        "candidate_rows": len(resolved_rows),
         "minimum_samples_for_evidence": int(minimum_samples),
         "full_reference_brier": _mean(full_losses),
-        "reconstruction_samples": len(reconstruction_errors),
+        "reconstruction_samples": reconstruction_samples,
+        "reconstruction_verified_samples": reconstruction_verified_samples,
+        "reconstruction_missing_samples": reconstruction_missing_samples,
+        "reconstruction_mismatched_samples": reconstruction_mismatched_samples,
+        "reconstruction_coverage": (
+            reconstruction_verified_samples / len(resolved_rows) if resolved_rows else None
+        ),
         "reconstruction_mae": _mean(reconstruction_errors),
         "reconstruction_max_abs_error": max(reconstruction_errors) if reconstruction_errors else None,
+        "reconstruction_tolerance": tolerance,
         "reconstruction_status": reconstruction_status,
+        "reconstruction_by_model": {
+            "baseline": error_summary(baseline_errors),
+            "challenger": error_summary(challenger_errors),
+            "active_final": error_summary(active_errors),
+        },
+        "invalid_agent_rows": invalid_agent_rows,
+        "reconstruction_issue_counts": issue_counts,
         "agents": summarize(agent_deltas),
         "groups": summarize(group_deltas),
-        "method": "leave-one-agent/group-out; exact stored baseline/challenger weights, Council blend and fixed statistical-analyst residual; 60/20/20 groups; Newey-West HAC intervals",
+        "method": (
+            "leave-one-agent/group-out; independently reconstructs baseline and challenger "
+            "from stored per-agent snapshots, validates active final probability after the "
+            "fixed statistical-analyst residual, checks normalized weights and Council blend, "
+            "then computes Brier deltas; 60/20/20 groups; Newey-West HAC intervals"
+        ),
         "decision_effect": "DIAGNOSTIC_ONLY",
-        "warning": "A component is not removed or reweighted from this report; evidence must be confirmed on a separate chronological test and DEMO.",
+        "warning": (
+            "Incomplete or inconsistent snapshots are excluded from contribution estimates. "
+            "A component is not removed or reweighted from this report; evidence must be "
+            "confirmed on a separate chronological test and DEMO."
+        ),
     }
 
 

@@ -28,6 +28,81 @@ def _row(probability: float, won: bool, *, decision: str = "EVEN") -> dict:
     }
 
 
+TEST_WINDOWS = (10, 25, 50, 75, 100, 1000)
+
+
+def _normalize_test_weights(seed):
+    raw = [float(1 + ((seed + index * 3) % 7)) for index in range(6)]
+    total = sum(raw)
+    return [value / total for value in raw]
+
+
+def _refresh_ablation_snapshot(row):
+    groups = {
+        group: [item for item in row["agent_predictions"] if item["group"] == group]
+        for group in ("core", "direction", "counter")
+    }
+    teacher_weights = row["agent_weights"]
+    core = sum(item["p_even"] * item["ensemble_weight"] for item in groups["core"])
+    direction = sum(item["p_even"] for item in groups["direction"]) / len(groups["direction"])
+    counter = sum(item["p_even"] for item in groups["counter"]) / len(groups["counter"])
+    baseline_agents = 0.60 * core + 0.20 * direction + 0.20 * counter
+    challenger_group_values = {
+        group: sum(item["p_even"] * teacher_weights[item["agent_id"]] for item in items)
+        for group, items in groups.items()
+    }
+    challenger_agents = (
+        0.60 * challenger_group_values["core"]
+        + 0.20 * challenger_group_values["direction"]
+        + 0.20 * challenger_group_values["counter"]
+    )
+    council = row["council_p_even"]
+    council_weight = row["council_weight"]
+    row["baseline_p_even"] = (
+        (1.0 - council_weight) * baseline_agents + council_weight * council
+    )
+    row["challenger_p_even"] = (
+        (1.0 - council_weight) * challenger_agents + council_weight * council
+    )
+    active = row["baseline_p_even"] if row["active_model"] == "baseline" else row["challenger_p_even"]
+    row["p_even"] = max(0.0, min(1.0, active + row["digit_analyst_delta"]))
+    return row
+
+
+def _make_ablation_row(index, active_model=None):
+    agents = []
+    teacher_weights = {}
+    core_weights = _normalize_test_weights(index + 1)
+    for group_index, group in enumerate(("core", "direction", "counter")):
+        group_weights = _normalize_test_weights(index + group_index * 13 + 5)
+        for agent_index, window in enumerate(TEST_WINDOWS):
+            agent_id = f"{group}:{window}"
+            probability = (
+                0.25 + ((index * 7 + agent_index * 11) % 50) / 100.0
+                if group == "core" else
+                0.20 + ((index * 5 + agent_index * 13 + group_index * 7) % 61) / 100.0
+            )
+            item = {
+                "agent_id": agent_id, "group": group, "window": window,
+                "p_even": probability,
+            }
+            if group == "core":
+                item["ensemble_weight"] = core_weights[agent_index]
+            agents.append(item)
+            teacher_weights[agent_id] = group_weights[agent_index]
+
+    row = {
+        "actual_parity": "EVEN" if index % 2 else "ODD",
+        "agent_predictions": agents,
+        "agent_weights": teacher_weights,
+        "active_model": active_model or ("baseline" if index % 2 == 0 else "challenger"),
+        "council_p_even": 0.30 + ((index * 9) % 41) / 100.0,
+        "council_weight": (0.0, 0.10, 0.20, 0.35)[index % 4],
+        "digit_analyst_delta": ((index % 7) - 3) * 0.002,
+    }
+    return _refresh_ablation_snapshot(row)
+
+
 class EinsteinIntelligenceTests(unittest.TestCase):
     def test_wilson_interval_is_bounded_and_contains_point_estimate(self):
         result = wilson_interval(8, 10)
@@ -145,68 +220,113 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual(result["status"], "INSUFFICIENT_CALIBRATION")
 
-    def test_ablation_reconstructs_baseline_and_challenger_exactly(self):
-        agents = [
-            {"agent_id": "core:10", "group": "core", "p_even": 0.9, "ensemble_weight": 0.75},
-            {"agent_id": "core:25", "group": "core", "p_even": 0.1, "ensemble_weight": 0.25},
-            {"agent_id": "direction:10", "group": "direction", "p_even": 0.8},
-            {"agent_id": "direction:25", "group": "direction", "p_even": 0.6},
-            {"agent_id": "counter:10", "group": "counter", "p_even": 0.1},
-            {"agent_id": "counter:25", "group": "counter", "p_even": 0.3},
-        ]
-        common = {
+    def test_ablation_reconstructs_both_models_on_250_full_snapshots(self):
+        rows = [_make_ablation_row(index) for index in range(250)]
+        report = contribution_report(rows)
+
+        self.assertEqual(report["reconstruction_status"], "MATCHED")
+        self.assertEqual(report["samples"], 250)
+        self.assertEqual(report["candidate_rows"], 250)
+        self.assertEqual(report["reconstruction_samples"], 250)
+        self.assertEqual(report["reconstruction_verified_samples"], 250)
+        self.assertEqual(report["reconstruction_missing_samples"], 0)
+        self.assertEqual(report["reconstruction_mismatched_samples"], 0)
+        self.assertAlmostEqual(report["reconstruction_coverage"], 1.0)
+        self.assertLessEqual(report["reconstruction_max_abs_error"], 1e-12)
+        self.assertEqual(report["reconstruction_by_model"]["baseline"]["samples"], 250)
+        self.assertEqual(report["reconstruction_by_model"]["challenger"]["samples"], 250)
+        self.assertEqual(len(report["agents"]), 18)
+        self.assertTrue(all(item["samples"] == 250 for item in report["agents"]))
+        self.assertEqual(len(report["groups"]), 3)
+        self.assertTrue(all(item["samples"] == 250 for item in report["groups"]))
+
+    def test_ablation_detects_harmful_agent_and_keeps_prediction_unchanged(self):
+        agents = []
+        weights = {}
+        core_weights = [0.15, 0.25, 0.15, 0.15, 0.15, 0.15]
+        for group in ("core", "direction", "counter"):
+            for index, window in enumerate(TEST_WINDOWS):
+                agent_id = f"{group}:{window}"
+                item = {
+                    "agent_id": agent_id,
+                    "group": group,
+                    "window": window,
+                    "p_even": 0.01 if agent_id == "core:25" else 0.95,
+                }
+                if group == "core":
+                    item["ensemble_weight"] = core_weights[index]
+                agents.append(item)
+                weights[agent_id] = core_weights[index] if group == "core" else 1.0 / 6.0
+
+        row = _refresh_ablation_snapshot({
             "actual_parity": "EVEN",
             "agent_predictions": agents,
-            "council_p_even": 0.9,
-            "council_weight": 0.2,
-        }
-        baseline = {
-            **common,
+            "agent_weights": weights,
             "active_model": "baseline",
-            "agent_weights": {},
-            "baseline_p_even": 0.66,
-            "challenger_p_even": 0.4712,
-            "digit_analyst_delta": 0.01,
-            "p_even": 0.67,
-        }
-        challenger = {
-            **common,
-            "active_model": "challenger",
-            "agent_weights": {
-                "core:10": 0.2, "core:25": 0.8,
-                "direction:10": 0.9, "direction:25": 0.1,
-                "counter:10": 0.2, "counter:25": 0.8,
-            },
-            "baseline_p_even": 0.66,
-            "challenger_p_even": 0.4712,
-            "digit_analyst_delta": 0.01,
-            "p_even": 0.4812,
-        }
-        report = contribution_report([baseline, challenger])
-        self.assertEqual(report["reconstruction_samples"], 2)
-        self.assertEqual(report["reconstruction_status"], "MATCHED")
-        self.assertAlmostEqual(report["reconstruction_mae"], 0.0, places=12)
-        self.assertAlmostEqual(report["reconstruction_max_abs_error"], 0.0, places=12)
-
-    def test_ablation_detects_agent_that_hurts_and_never_changes_decision(self):
-        rows = []
-        for _ in range(40):
-            rows.append({
-                "actual_parity": "EVEN",
-                "council_p_even": 0.5,
-                "council_weight": 0.0,
-                "agent_predictions": [
-                    {"agent_id": "core:10", "group": "core", "p_even": 1.0},
-                    {"agent_id": "core:25", "group": "core", "p_even": 0.5},
-                    {"agent_id": "direction:10", "group": "direction", "p_even": 1.0},
-                    {"agent_id": "counter:10", "group": "counter", "p_even": 1.0},
-                ],
-            })
-        report = contribution_report(rows)
-        self.assertEqual(report["samples"], 40)
+            "council_p_even": 0.95,
+            "council_weight": 0.20,
+            "digit_analyst_delta": 0.0,
+        })
+        original_prediction = row["p_even"]
+        report = contribution_report([dict(row) for _ in range(40)])
         harmful = next(item for item in report["agents"] if item["id"] == "core:25")
+
+        self.assertEqual(report["reconstruction_status"], "MATCHED")
+        self.assertEqual(report["samples"], 40)
         self.assertEqual(harmful["status"], "NEGATIVE_CONTRIBUTION")
+        self.assertLess(harmful["mean_brier_increase_when_removed"], 0.0)
         self.assertEqual(report["decision_effect"], "DIAGNOSTIC_ONLY")
+        self.assertEqual(row["p_even"], original_prediction)
+
+    def test_ablation_checks_inactive_challenger_reconstruction(self):
+        row = _make_ablation_row(4, active_model="baseline")
+        row["challenger_p_even"] = min(1.0, row["challenger_p_even"] + 0.02)
+        report = contribution_report([row])
+
+        self.assertEqual(report["reconstruction_status"], "CHECK_REQUIRED")
+        self.assertEqual(report["reconstruction_samples"], 1)
+        self.assertEqual(report["reconstruction_verified_samples"], 0)
+        self.assertEqual(report["reconstruction_mismatched_samples"], 1)
+        self.assertEqual(report["samples"], 0)
+        self.assertGreater(report["reconstruction_max_abs_error"], 0.01)
+
+    def test_ablation_rejects_missing_teacher_weight(self):
+        row = _make_ablation_row(8)
+        del row["agent_weights"]["direction:10"]
+        report = contribution_report([row])
+
+        self.assertEqual(report["reconstruction_status"], "CHECK_REQUIRED")
+        self.assertEqual(report["reconstruction_samples"], 0)
+        self.assertEqual(report["reconstruction_missing_samples"], 1)
+        self.assertEqual(report["invalid_agent_rows"], 1)
+        self.assertEqual(report["samples"], 0)
+        self.assertIn("MISSING_TEACHER_AGENT_WEIGHT", report["reconstruction_issue_counts"])
+
+    def test_ablation_rejects_duplicate_agent_ids(self):
+        row = _make_ablation_row(12)
+        row["agent_predictions"].append(dict(row["agent_predictions"][0]))
+        report = contribution_report([row])
+
+        self.assertEqual(report["reconstruction_status"], "CHECK_REQUIRED")
+        self.assertEqual(report["reconstruction_missing_samples"], 1)
+        self.assertIn("DUPLICATE_AGENT_ID", report["reconstruction_issue_counts"])
+
+    def test_ablation_accepts_zero_weight_placeholders_for_unready_direction_agents(self):
+        row = _make_ablation_row(16)
+        row["agent_predictions"] = [
+            item for item in row["agent_predictions"]
+            if item["agent_id"] != "direction:1000"
+        ]
+        for agent_id in (
+            "direction:10", "direction:25", "direction:50",
+            "direction:75", "direction:100",
+        ):
+            row["agent_weights"][agent_id] = 0.2
+        row["agent_weights"]["direction:1000"] = 0.0
+        _refresh_ablation_snapshot(row)
+        report = contribution_report([row])
+        self.assertEqual(report["reconstruction_status"], "MATCHED")
+        self.assertEqual(report["samples"], 1)
 
     def test_regime_detector_uses_hac_and_flags_large_recent_degradation(self):
         rows = [{"brier": 0.05} for _ in range(30)] + [{"brier": 0.40} for _ in range(30)]
