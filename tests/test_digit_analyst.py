@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from digit_analyst import DigitStatisticalAnalyst, MIN_PROMOTION_SAMPLES, WINDOWS
+from digit_analyst import DigitStatisticalAnalyst, DigitStatistician, MIN_PROMOTION_SAMPLES, WINDOWS, STATISTICIAN_WINDOWS
 
 
 class DigitStatisticalAnalystTests(unittest.TestCase):
@@ -144,6 +144,67 @@ class DigitStatisticalAnalystTests(unittest.TestCase):
             analyst.observe_digit(10)
         with self.assertRaises(ValueError):
             analyst.load_dict({"version": 2, "transition_pairs": [[0, 12]]})
+
+
+    def test_digit_statistician_builds_multinomial_features_from_historical_windows(self):
+        history = list(range(10)) * 100
+        report = DigitStatistician().analyze(history)
+
+        self.assertEqual(report["history_samples"], 1000)
+        self.assertEqual([row["window"] for row in report["windows"]], list(STATISTICIAN_WINDOWS))
+        self.assertEqual([row["samples"] for row in report["windows"]], list(STATISTICIAN_WINDOWS))
+        self.assertTrue(all(len(row["counts"]) == 10 for row in report["windows"]))
+        self.assertTrue(all(len(row["posterior_digit_probabilities"]) == 10 for row in report["windows"]))
+        self.assertAlmostEqual(report["windows"][-1]["normalized_entropy"], 1.0, places=12)
+        self.assertAlmostEqual(report["windows"][-1]["chi_square_p_value"], 1.0, places=12)
+        self.assertEqual(report["prediction"]["vote"], "EVEN")
+        self.assertEqual(report["agent_prediction"]["agent_id"], "statistician:0")
+        self.assertGreater(report["feature_count"], 150)
+        self.assertTrue(all(abs(value) <= 1.0 and value == value for value in report["feature_vector"]))
+        self.assertEqual(report["role"], "PROFESSOR_FEEDBACK_ONLY")
+
+    def test_digit_statistician_detects_distribution_shift_without_calling_it_independent(self):
+        history = list(range(10)) * 95 + [0] * 50
+        report = DigitStatistician().analyze(history)
+        comparison = next(row for row in report["comparisons"] if row["window"] == 50)
+
+        self.assertGreater(comparison["total_variation"], 0.7)
+        self.assertTrue(comparison["overlapping_windows"])
+        self.assertEqual(report["regime"]["status"], "NOTABLE_DISTRIBUTION_SHIFT")
+        self.assertFalse(report["regime"]["comparison_is_independent"])
+
+    def test_digit_statistician_transition_matrix_gaps_and_autocorrelation(self):
+        history = list(range(10)) * 100
+        report = DigitStatistician().analyze(history)
+
+        matrix = report["transition"]["matrix"]
+        self.assertEqual(len(matrix), 10)
+        self.assertTrue(all(len(row) == 10 for row in matrix))
+        self.assertEqual(report["transition"]["condition_digit"], 9)
+        self.assertEqual(matrix[9][0], 99)
+        self.assertEqual(report["transition"]["samples"], 99)
+        self.assertEqual(report["gaps_since_digit"][9], 0)
+        self.assertEqual(report["gaps_since_digit"][8], 1)
+        self.assertEqual(set(report["sequence"]["parity_autocorrelation"]), {"1", "2", "3", "5", "10"})
+        self.assertTrue(all(
+            value is None or -1.0 <= value <= 1.0
+            for value in report["sequence"]["parity_autocorrelation"].values()
+        ))
+
+    def test_digit_statistician_chi_square_only_reports_p_value_with_expected_counts(self):
+        analyst = DigitStatistician()
+        short = analyst.analyze([0] * 40)
+        long = analyst.analyze([0] * 500 + [1] * 500)
+
+        self.assertIsNone(short["windows"][-1]["chi_square_p_value"])
+        self.assertEqual(short["windows"][-1]["chi_square_status"], "INSUFFICIENT_EXPECTED_COUNTS")
+        self.assertIsNotNone(long["windows"][-1]["chi_square_p_value"])
+        self.assertLess(long["windows"][-1]["chi_square_p_value"], 1e-20)
+
+    def test_digit_statistician_rejects_invalid_history(self):
+        with self.assertRaises(ValueError):
+            DigitStatistician().analyze([0, 1, 10])
+
 
 
 if __name__ == "__main__":

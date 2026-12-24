@@ -48,7 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
-from digit_analyst import DigitStatisticalAnalyst
+from digit_analyst import DigitStatisticalAnalyst, DigitStatistician
 from einstein_intelligence import (
     build_intelligence_report,
     expected_value_gate,
@@ -1213,6 +1213,8 @@ class NeuralSession:
         self.contextual_bandit = ContextualBandit()
         self.auditor = ProfessorEinstein()
         self.digit_analyst = DigitStatisticalAnalyst()
+        self.digit_statistician = DigitStatistician()
+        self.digit_statistician_report: dict[str, Any] = self.digit_statistician.analyze([])
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
         self.ensemble_n = 0
@@ -1243,6 +1245,17 @@ class NeuralSession:
         self.legacy_ensemble_metrics: dict[str, Any] = {}
         self.architecture_migrated = False
         self.updated_at = time.time()
+
+    @staticmethod
+    def _digit_statistician_context_key(symbol: str, report: dict[str, Any]) -> str:
+        context = report.get("context_features", {}) if isinstance(report, dict) else {}
+        return (
+            f"{symbol}|digitstat:{context.get('regime_status', 'UNKNOWN')}"
+            f"|e{int(context.get('entropy_bucket', 0) or 0)}"
+            f"|p{int(context.get('parity_probability_bucket', 5) or 0)}"
+            f"|s{int(context.get('distribution_shift_bucket', 0) or 0)}"
+            f"|a{int(context.get('autocorrelation_lag1_bucket', 5) or 0)}"
+        )
 
     def seed(self, digits: list[int]) -> dict[str, Any]:
         """Carrega o historico e executa replay cronologico sem olhar o futuro."""
@@ -1283,6 +1296,13 @@ class NeuralSession:
         self.resync_count += 1
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
+        self.digit_statistician_report = self.digit_statistician.analyze(clean_digits)
+        self.digit_statistician_report["context_key"] = (
+            self._digit_statistician_context_key(self.symbol, self.digit_statistician_report)
+        )
+        # Disponibiliza as features históricas imediatamente no Professor.
+        # A previsão só recebe feedback após o próximo tick observado.
+        self.auditor.last_digit_statistician = dict(self.digit_statistician_report)
         # A calibracao inicial usa apenas o bloco OOS do replay walk-forward;
         # previsoes do bloco de treino nunca entram como evidencia de validacao.
         # Em uma sessao retomada, preservamos apenas o historico prequential
@@ -1291,6 +1311,7 @@ class NeuralSession:
         return {
             "resumed": had_previous_state,
             "digit_analyst": self.digit_analyst.analyze(clean_digits, tick_gaps=self.tick_gaps),
+            "digit_statistician": self.digit_statistician_report,
             "interrupted_forecast_id": interrupted_forecast_id,
             "time_machine": tm,
             "training_ms": round((time.perf_counter() - replay_started) * 1000.0, 2),
@@ -1835,9 +1856,9 @@ class NeuralSession:
         component_weight = math.fsum(weight for _, weight in components)
         combined_agents_probability = math.fsum(value * weight for value, weight in components) / component_weight
 
-        # Professor Einstein cria um candidato em paralelo. Ele avalia os 18
-        # agentes com historico prequential por ativo, janela e contexto, mas
-        # nao altera a regra direcional original de quorum 4/6.
+        # Professor Einstein audita os 18 agentes neurais originais e também
+        # o Digit Statistician como especialista diagnóstico independente.
+        # O especialista recebe feedback, mas não entra nos pesos nem no quorum 4/6.
         agent_predictions: list[dict[str, Any]] = []
         for item in active:
             agent_predictions.append({
@@ -1858,9 +1879,25 @@ class NeuralSession:
                         "p_even": float(item["p_even"]),
                         "vote": str(item.get("vote", "NEUTRAL")),
                     })
+        # O especialista estatístico lê o histórico completo já observado.
+        # Sua previsão é anexada para feedback, mas fica fora dos pesos do ensemble.
+        digit_statistician = self.digit_statistician.analyze(list(self.history))
+        self.digit_statistician_report = digit_statistician
+        statistician_context_key = self._digit_statistician_context_key(
+            self.symbol, digit_statistician
+        )
+        digit_statistician["context_key"] = statistician_context_key
+        self.auditor.last_digit_statistician = dict(digit_statistician)
+        statistician_agent = {
+            **digit_statistician.get("agent_prediction", {}),
+            "context_key": statistician_context_key,
+        }
+        # O contexto que determina pesos do Challenger continua usando somente
+        # os mesmos 18 agentes existentes; o estatístico ganha contexto próprio.
         context_key = self.auditor.context_key(
             self.symbol, list(self.history), agent_predictions
         )
+        agent_predictions.append(statistician_agent)
         self.auditor.last_context_key = context_key
 
         core_raw_weights = [
@@ -2009,6 +2046,7 @@ class NeuralSession:
             },
             "rl_context": rl_context,
             "digit_analyst": digit_analysis,
+            "digit_statistician": digit_statistician,
         }
 
     def correlation_report(self) -> dict[str, Any]:
@@ -2327,6 +2365,7 @@ class NeuralSession:
                     "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
                     "challenger_p_even": teacher_detail.get("challenger_p_even", ensemble["p_even"]),
                     "agent_weights": teacher_detail.get("agent_weights", {}),
+                    "digit_statistician": ensemble.get("digit_statistician", {}),
                     "digit_analyst": {
                         "forecast": ensemble.get("digit_analyst", {}).get("forecast", {}),
                         "learning": {
@@ -2362,6 +2401,7 @@ class NeuralSession:
                     "shadow_agents": shadow,
                     "audit": audit_snapshot,
                     "digit_analyst": (ensemble.get("digit_analyst", {}).get("forecast", {}) if isinstance(ensemble.get("digit_analyst"), dict) else {}),
+                    "digit_statistician": audit_snapshot["digit_statistician"],
                     "status": "PENDING",
                     "actual_digit": None,
                     "actual_parity": None,
@@ -2386,6 +2426,7 @@ class NeuralSession:
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
                     "active_model": teacher_detail.get("active_model", "baseline"),
                     "agent_weights": audit_snapshot["agent_weights"],
+                    "digit_statistician": audit_snapshot["digit_statistician"],
                     "rl_context": list(ensemble.get("rl_context", [])),
                     "rl_trainable": bool(ensemble.get("rl_trainable", False)),
                 }
@@ -2481,6 +2522,7 @@ class NeuralSession:
                 "council": self.council.metrics(),
                 "professor": self.auditor.snapshot(),
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
+                "digit_statistician": ensemble.get("digit_statistician") or self.digit_statistician_report,
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
                 "intelligence": intelligence,

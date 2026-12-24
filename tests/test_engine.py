@@ -74,11 +74,18 @@ class EinsteinEngineTests(unittest.TestCase):
     def test_seeded_walk_forward_feedback_initializes_ev_archive_for_new_session(self):
         digits = [((index % 2) * 2) for index in range(600)]
         session = main.NeuralSession(self.client_id, self.symbol)
-        session.seed(digits)
+        seed_result = session.seed(digits)
         self.assertTrue(session.ev_evidence_loaded)
         self.assertGreater(len(session.ev_evidence_rows), 0)
         self.assertEqual(session.ev_evidence_source, "walk_forward_prequential_seed")
         self.assertEqual(session.ev_evidence_revision, len(session.ev_evidence_rows))
+        self.assertEqual(seed_result["digit_statistician"]["history_samples"], 600)
+        self.assertEqual(len(seed_result["digit_statistician"]["windows"]), 6)
+        self.assertEqual(session.digit_statistician_report["history_samples"], 600)
+        self.assertEqual(
+            session.auditor.snapshot()["digit_statistician"]["history_samples"],
+            600,
+        )
 
     def test_replay_defers_full_supervisor_until_oos_block_is_complete(self):
         session = main.NeuralSession(
@@ -314,6 +321,22 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertIn("digit_analyst", result)
         self.assertEqual(result["digit_analyst"]["history_samples"], 269)
         self.assertEqual(result["digit_analyst"]["learning"]["samples"], 259)
+        self.assertIn("digit_statistician", result)
+        self.assertEqual(result["digit_statistician"]["history_samples"], 269)
+        professor_agents = result["ensemble"]["professor"]["agent_predictions"]
+        self.assertEqual(len(professor_agents), 19)
+        self.assertEqual(professor_agents[-1]["agent_id"], "statistician:0")
+        self.assertEqual(result["professor"]["agent_count"], 19)
+        statistician_metric = next(
+            row for row in result["professor"]["agent_metrics"]
+            if row["agent_id"] == "statistician:0"
+        )
+        self.assertGreater(statistician_metric["samples"], 0)
+        self.assertEqual(
+            result["professor"]["digit_statistician"]["name"],
+            "Digit Statistician",
+        )
+        self.assertEqual(result["professor"]["digit_statistician"]["decision_effect"], "DIAGNOSTIC_ONLY")
         self.assertEqual(shadow["direction"]["active"], 6)
         self.assertEqual(shadow["counter"]["active"], 6)
         self.assertEqual(
@@ -336,7 +359,7 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertTrue(result["ensemble"]["bandit"]["veto_reason"])
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
         # Com contexto inicial reduzido, o bandido tambem recebe feedback
-        # assim que os 18 agentes ficam ativos; isso nao muda o quorum 4/6.
+        # assim que os 18 agentes originais ficam ativos; isso nao muda o quorum 4/6.
         self.assertGreaterEqual(result["ensemble"]["bandit"]["samples"], 50)
 
     def test_shadow_group_comparison_distinguishes_convergence_from_equal_margins(self):
@@ -658,6 +681,77 @@ class EinsteinEngineTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(row[0], 1)
             registry.db.close()
+
+    def test_digit_statistician_is_feedback_only_and_cannot_change_ensemble_decision(self):
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.62,
+                "vote": "EVEN" if index < 4 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 4, "votes_odd": 2, "mean_p_even": 0.7, "agents": []},
+            "counter": {"active": 6, "votes_even": 2, "votes_odd": 4, "mean_p_even": 0.3, "agents": []},
+        }
+
+        low = main.NeuralSession(self.client_id, self.symbol)
+        high = main.NeuralSession(self.client_id, self.symbol)
+
+        def make_statistician_report(probability):
+            return {
+                "version": 1,
+                "name": "Digit Statistician",
+                "history_samples": 1000,
+                "context_features": {
+                    "regime_status": "STABLE_DISTRIBUTION",
+                    "entropy_bucket": 4,
+                    "parity_probability_bucket": 5,
+                    "distribution_shift_bucket": 0,
+                    "autocorrelation_lag1_bucket": 5,
+                },
+                "feature_vector": [0.0, 0.2, -0.2],
+                "prediction": {
+                    "p_even": probability,
+                    "p_odd": 1.0 - probability,
+                    "vote": "EVEN" if probability >= 0.5 else "ODD",
+                },
+                "agent_prediction": {
+                    "agent_id": "statistician:0",
+                    "group": "statistician",
+                    "window": 0,
+                    "p_even": probability,
+                    "vote": "EVEN" if probability >= 0.5 else "ODD",
+                },
+            }
+
+        low.digit_statistician.analyze = lambda history: make_statistician_report(0.01)
+        high.digit_statistician.analyze = lambda history: make_statistician_report(0.99)
+        low_result = low._predict_ensemble([dict(row) for row in modules], shadow)
+        high_result = high._predict_ensemble([dict(row) for row in modules], shadow)
+
+        self.assertEqual(low_result["decision"], high_result["decision"])
+        self.assertAlmostEqual(low_result["p_even"], high_result["p_even"], places=12)
+        self.assertAlmostEqual(
+            low_result["professor"]["baseline_p_even"],
+            high_result["professor"]["baseline_p_even"],
+            places=12,
+        )
+        self.assertAlmostEqual(
+            low_result["professor"]["challenger_p_even"],
+            high_result["professor"]["challenger_p_even"],
+            places=12,
+        )
+        self.assertEqual(low_result["votes_even"], high_result["votes_even"])
+        self.assertEqual(low_result["votes_odd"], high_result["votes_odd"])
+        self.assertEqual(low_result["digit_statistician"]["prediction"]["p_even"], 0.01)
+        self.assertEqual(high_result["digit_statistician"]["prediction"]["p_even"], 0.99)
+
+
 
 if __name__ == "__main__":
     unittest.main()

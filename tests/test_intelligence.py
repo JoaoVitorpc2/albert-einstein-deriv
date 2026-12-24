@@ -377,5 +377,24 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertEqual(report["supervisor"]["core_quorum_required"], "4/6")
 
 
+    def test_ablation_accepts_professor_only_statistician_without_ensemble_weight(self):
+        row = _make_ablation_row(21)
+        row["agent_predictions"].append({
+            "agent_id": "statistician:0",
+            "group": "statistician",
+            "window": 0,
+            "p_even": 0.61,
+            "vote": "EVEN",
+        })
+        report = contribution_report([row])
+
+        self.assertEqual(report["reconstruction_status"], "MATCHED")
+        self.assertEqual(report["samples"], 1)
+        self.assertEqual(len(report["agents"]), 18)
+        self.assertEqual(len(report["groups"]), 3)
+        self.assertEqual(report["decision_effect"], "DIAGNOSTIC_ONLY")
+
+
+
 if __name__ == "__main__":
     unittest.main()
