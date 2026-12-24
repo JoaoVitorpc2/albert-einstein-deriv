@@ -1543,11 +1543,42 @@
   function localForecastBackupKey(){
     return `derivEvenOddForecastBackup_v1:${state.neuralClientId}:${state.symbol}`;
   }
+  let forecastBackupFlushTimer=null;
   function saveLocalForecastBackup(){
     try{
-      const payload={saved_at:Date.now(),total:state.forecastTotal,items:state.savedForecasts.slice(0,500)};
+      // A cópia do aparelho serve somente para a lista visual; auditoria completa
+      // e os dados de treino permanecem no PostgreSQL do servidor.
+      const items=state.savedForecasts.slice(0,500).map(item=>({
+        forecast_id:item.forecast_id,
+        seq:item.seq,
+        created_at:item.created_at,
+        p_even:item.p_even,
+        p_odd:item.p_odd,
+        prediction:item.prediction,
+        status:item.status,
+        actual_digit:item.actual_digit,
+        actual_parity:item.actual_parity,
+        hit:item.hit,
+        brier:item.brier,
+        resolved_at:item.resolved_at
+      }));
+      const payload={saved_at:Date.now(),total:state.forecastTotal,items};
       localStorage.setItem(localForecastBackupKey(),JSON.stringify(payload));
     }catch(_){/* A cópia local é complementar; o servidor continua sendo o arquivo principal. */}
+  }
+  function scheduleLocalForecastBackup(){
+    if(forecastBackupFlushTimer)return;
+    forecastBackupFlushTimer=setTimeout(()=>{
+      forecastBackupFlushTimer=null;
+      saveLocalForecastBackup();
+    },5000);
+  }
+  function flushLocalForecastBackup(){
+    if(forecastBackupFlushTimer){
+      clearTimeout(forecastBackupFlushTimer);
+      forecastBackupFlushTimer=null;
+    }
+    saveLocalForecastBackup();
   }
   function loadLocalForecastBackup(){
     try{
@@ -1571,7 +1602,7 @@
   function renderSavedForecasts(items,total,persistence){
     state.savedForecasts=Array.isArray(items)?items.slice(0,500):state.savedForecasts;
     if(Number.isFinite(Number(total)))state.forecastTotal=Number(total);
-    saveLocalForecastBackup();
+    scheduleLocalForecastBackup();
     if(persistence)state.persistenceStatus=persistence;
     const list=$('savedForecastList');
     const rows=state.savedForecasts.slice(0,30);
@@ -2394,7 +2425,7 @@
     updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
-    addLog(`Entrada conforme previsão combinada: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos diagnósticos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · martingale ${step}/${MAX_MARTINGALE_LEVELS}.`);
+    addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação e validação do EV Gate.`);
     send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()});
   }
   function handleProposal(data){
@@ -2412,13 +2443,21 @@
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
     const evReference=pending.evReference;
     const evLower=Number(evReference?.lower_probability);
+    const evPoint=Number(evReference?.point_probability);
+    const evSamples=Number(evReference?.samples||0);
+    const evMinimum=Number(evReference?.minimum_samples||0);
+    const evRequiredMargin=ask*0.02;
+    const evRequiredProbability=(ask+evRequiredMargin)/payout;
     if(evReference?.ready!==true||!Number.isFinite(evLower)||evLower<0||evLower>1){
-      addLog('EV Gate bloqueou a compra: não existe calibração cronológica independente suficiente para esta previsão.','warn');return;
+      const reason=formatUiMessage(evReference?.reason||'Evidência cronológica insuficiente.');
+      addLog(`EV Gate manteve a compra bloqueada: ${reason} · ${evSamples}/${evMinimum} amostras comparáveis. Nenhum contrato foi comprado.`,'warn');return;
     }
     const evConservative=evLower*payout-ask;
-    const evRequiredMargin=ask*0.02;
     if(!Number.isFinite(evConservative)||evConservative<=evRequiredMargin){
-      addLog(`EV Gate bloqueou a compra: EV conservador ${evConservative.toFixed(4)}; margem mínima ${evRequiredMargin.toFixed(4)}. Nenhum contrato foi comprado.`,'warn');return;
+      const lowerText=(evLower*100).toFixed(2).replace('.',',')+'%';
+      const pointText=Number.isFinite(evPoint)?(evPoint*100).toFixed(2).replace('.',',')+'%':'indisponível';
+      const requiredText=(evRequiredProbability*100).toFixed(2).replace('.',',')+'%';
+      addLog(`EV Gate bloqueou a compra: limite conservador ${lowerText}; estimativa observada ${pointText}; necessário ${requiredText}; ${evSamples} amostras · EV ${evConservative.toFixed(4)}. Nenhum contrato foi comprado.`,'warn');return;
     }
     pending.evLowerProbability=evLower;
     pending.evConservative=evConservative;
@@ -2692,8 +2731,8 @@
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
   $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
-  window.addEventListener('beforeunload',()=>{saveStore();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
+  window.addEventListener('beforeunload',()=>{saveStore();flushLocalForecastBackup();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();flushLocalForecastBackup();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
   restoreMartingaleConfig();
   renderStats();renderDigits();renderNeuralModules(null);updatePredictionUI(null);
