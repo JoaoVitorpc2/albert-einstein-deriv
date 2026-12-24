@@ -1,0 +1,11 @@
+/.git
+/.github
+/.venv
+/venv
+/__pycache__
+/**/__pycache__
+/*.pyc
+/**/*.pyc
+/.env
+/runtime-secrets.json
+/backups
