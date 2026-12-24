@@ -28,7 +28,13 @@ O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O b
 
 ### Professor Einstein — auditoria e meta-aprendizado
 
-O Professor Einstein é uma camada de auditoria independente. Depois que o tick seguinte revela o resultado, ela avalia cada previsão individual dos 18 agentes por acurácia e Brier, registra confiança excessiva, identifica os melhores e os que precisam de revisão e guarda experiências recentes. Os indicadores são separados por agente, ativo e contexto aproximado (equilíbrio par/ímpar, taxa de transição, dispersão/confiança e alinhamento entre direção e contestação).
+O Professor Einstein é uma camada de auditoria independente. Depois que o tick seguinte revela o resultado, ela avalia cada previsão individual dos 18 agentes neurais e do Digit Statistician (19 agentes avaliados) por acurácia e Brier, registra confiança excessiva, identifica os melhores e os que precisam de revisão e guarda experiências recentes. Os indicadores são separados por agente, ativo e contexto aproximado (equilíbrio par/ímpar, taxa de transição, dispersão/confiança e alinhamento entre direção e contestação).
+
+#### Digit Statistician — especialista em estatística de dígitos
+
+O especialista começa pelo histórico de ticks já recebido e recalcula as janelas de 20, 50, 100, 250, 500 e 1.000 observações. Em cada janela produz frequências dos dez dígitos, probabilidades multinomiais suavizadas, entropia, desvio máximo e estatística qui-quadrado (com p-valor somente quando as frequências esperadas permitem o teste). Também constrói a matriz de transição 10×10, probabilidades condicionais suavizadas, lacunas desde a última aparição de cada dígito, autocorrelação de paridade e comparação de distribuição entre janelas.
+
+O vetor numérico, o contexto estatístico e a estimativa PAR/ÍMPAR são enviados ao Professor como `statistician:0`. O Professor só calcula acerto, Brier e desempenho contextual depois que o próximo tick chega; os dados são persistidos na memória pareada. Nesta fase, o especialista é diagnóstico: não integra a probabilidade baseline/challenger, não vota no quorum 4/6 e não influencia a decisão de compra. As janelas se sobrepõem e os desvios históricos não provam que um dígito atrasado esteja mais perto de aparecer.
 
 O Professor mantém duas probabilidades: modelo-base e desafiante. O desafiante aplica pesos moderados derivados do desempenho prequential individual e contextual dos agentes. Ambos são pontuados sobre o mesmo resultado futuro. O modelo-base permanece ativo durante o aquecimento; a promoção exige ao menos 250 previsões pareadas, melhoria média mínima e limite inferior conservador de confiança acima da margem definida. Se um desafiante promovido perder a vantagem com evidência suficiente, o sistema pode voltar automaticamente ao modelo-base. Consultar o painel não fabrica feedback nem aumenta o número de amostras.
 
