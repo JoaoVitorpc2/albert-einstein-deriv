@@ -1839,9 +1839,9 @@ class NeuralSession:
         component_weight = math.fsum(weight for _, weight in components)
         combined_agents_probability = math.fsum(value * weight for value, weight in components) / component_weight
 
-        # Professor Einstein cria um candidato em paralelo. Ele avalia os 18
-        # agentes com historico prequential por ativo, janela e contexto, mas
-        # nao altera a regra direcional original de quorum 4/6.
+        # Professor Einstein audita os 18 agentes neurais originais e também
+        # o Digit Statistician como especialista diagnóstico independente.
+        # O especialista recebe feedback, mas não entra nos pesos nem no quorum 4/6.
         agent_predictions: list[dict[str, Any]] = []
         for item in active:
             agent_predictions.append({
