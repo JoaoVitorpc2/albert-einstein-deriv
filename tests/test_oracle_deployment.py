@@ -48,7 +48,7 @@ class OracleEntrypointTests(unittest.TestCase):
         self.assertIn('RUNNER_WORKER_ENABLED: "true"', compose)
         self.assertIn("condition: service_healthy", compose)
         self.assertIn('"443:443"', compose)
-        self.assertIn("runtime-secrets.json:ro", compose)
+        self.assertIn("../runtime-secrets.json:/run/secrets/albert-einstein.json:ro", compose)
         self.assertIn("postgres-data:/var/lib/postgresql", compose)
 
     def test_installer_creates_backup_before_restore_and_checks_counts(self) -> None:
