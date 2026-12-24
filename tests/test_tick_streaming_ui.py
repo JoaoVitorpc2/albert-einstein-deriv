@@ -26,7 +26,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("renderNeuralModules(result)", self.queue_processor)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
-        self.assertIn("fila pendente: "+'" +queueDepth', self.queue_processor)
+        self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
