@@ -1,0 +1,35 @@
+import unittest
+from pathlib import Path
+
+
+class TickStreamingUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (
+            Path(__file__).resolve().parents[1] / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+        start = cls.html.index("function processPendingNeuralDigits(){")
+        end = cls.html.index("function queueNeuralTick(digit){", start)
+        cls.queue_processor = cls.html[start:end]
+
+    def test_live_queue_sends_one_deriv_tick_per_neural_request(self):
+        self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
+        self.assertIn('apiPost("/api/neural/tick"', self.queue_processor)
+        self.assertNotIn("/api/neural/tick_batch", self.queue_processor)
+        self.assertNotIn("splice(0,30)", self.queue_processor)
+        self.assertIn("state.neuralSeq=seq;", self.queue_processor)
+
+    def test_each_completed_tick_updates_prediction_and_forecast_history(self):
+        self.assertIn("updateSavedForecastsFromTick(result)", self.queue_processor)
+        self.assertIn("updatePredictionUI(state.lastPrediction)", self.queue_processor)
+        self.assertIn("renderNeuralStats(result)", self.queue_processor)
+        self.assertIn("renderNeuralModules(result)", self.queue_processor)
+
+    def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
+        self.assertIn("fila pendente: "+'" +queueDepth', self.queue_processor)
+        self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
+        self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
+
+
+if __name__ == "__main__":
+    unittest.main()
