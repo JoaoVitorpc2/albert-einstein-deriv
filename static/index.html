@@ -1086,27 +1086,16 @@
     $('evenBar').style.width=evenPct+'%';$('oddBar').style.width=oddPct+'%';$('evenPct').textContent=evenPct.replace('.',',')+'%';$('oddPct').textContent=oddPct.replace('.',',')+'%';
     const decision=pred.decision||'WAIT';
     const side=decision==='EVEN'?'PAR':decision==='ODD'?'ÍMPAR':'AGUARDANDO';
-    const neural=state.neuralResult;
-    const eligible=Boolean(neural&&neural.eligible_for_demo_trade);
-    const votesEven=Number(pred.votesEven??neural?.ensemble?.votes_even??0);
-    const votesOdd=Number(pred.votesOdd??neural?.ensemble?.votes_odd??0);
-    const votesNeutral=Number(pred.votesNeutral??neural?.ensemble?.votes_neutral??0);
+    const votesEven=Number(pred.votesEven||0);
+    const votesOdd=Number(pred.votesOdd||0);
+    const votesNeutral=Number(pred.votesNeutral||0);
     $('signalLabel').textContent=decision==='WAIT'?'AGUARDANDO CONSENSO DOS AGENTES':'PREVISÃO DOS AGENTES PARA O PRÓXIMO TICK';
     $('signalMain').textContent=side;
     $('signalMain').className='signal-main '+(decision==='EVEN'?'even':decision==='ODD'?'odd':'wait');
     $('confidence').textContent=`Previsão: PAR ${votesEven}/6 · ÍMPAR ${votesOdd}/6 · neutros ${votesNeutral} | Prob. combinada diagnóstica: PAR ${evenPct.replace('.',',')}% / ÍMPAR ${oddPct.replace('.',',')}%`;
-    if(eligible){
-      const warning=neural?.statistical_warning?neural.statistical_warning+' ':'Modo alta frequência em DEMO. ';
-      $('signalNote').textContent=warning+(state.mode==='demo'&&!state.auto
-        ?'A previsão exige consenso de pelo menos 4/6 agentes. Ao ativar a operação automática, a entrada apenas executa o lado já definido por essa previsão.'
-        :'A entrada está seguindo o sinal direcional gerado pelos agentes. Não há uma segunda votação na camada de execução; o resultado não é garantido.');
-    }else if(neural&&neural.trade_block_reason){
-      $('signalNote').textContent=neural.trade_block_reason;
-    }else if(decision==='WAIT'){
-      $('signalNote').textContent='As seis redes ainda estão formando uma previsão válida. O sistema recalcula a direção a cada novo tick.';
-    }else{
-      $('signalNote').textContent='Aguardando a regra original de previsão: pelo menos 4 dos 6 agentes precisam concordar.';
-    }
+    $('signalNote').textContent=decision==='WAIT'
+      ?'Sem compra: o resultado atual da previsão é AGUARDAR. O motor recalcula a direção a cada novo tick.'
+      :'A direção de compra segue exclusivamente esta previsão: PAR compra PAR; ÍMPAR compra ÍMPAR. O quorum 4/6 faz parte da própria previsão. Brier, EV, Máquina do Tempo e demais análises continuam ativos como diagnósticos, mas não vetam nem trocam o sinal. Proteções operacionais de conta DEMO, saldo, limites, sincronização e contrato aberto continuam ativas.';
   }
 
   function correlationTone(value, percent=false){
@@ -1946,7 +1935,7 @@
         };
         updateSavedForecastsFromTick(result);
         renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
-        if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked&&result.eligible_for_demo_trade)maybeRequestTrade(state.lastPrediction);
+        if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);
       }
     });
     state.neuralQueue=task.catch(e=>{
@@ -2403,7 +2392,6 @@
   function maybeRequestTrade(pred){
     if(state.neuralBlocked||state.martingalePersistenceBlocked||!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'||state.tradeOutbox.length||state.pendingSettlement||state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
-    if(!state.neuralResult||!state.neuralResult.eligible_for_demo_trade)return;
     // A entrada usa exatamente a direção da previsão combinada do ensemble + Conselho.
     // A regra 4/6 já foi aplicada na geração da previsão; a execução só segue o sinal publicado.
     // Proposal/buy/status compartilham o limite de 80 chamadas/min da Deriv.
@@ -2429,7 +2417,7 @@
     updateResetPLButton();
     state.lastTradeTick=predictionSeq;
     state.lastTradeRequestAt=Date.now();
-    addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação e validação do EV Gate.`);
+    addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()});
   }
   function handleProposal(data){
@@ -2445,27 +2433,6 @@
     if(ageTicks>5){addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
-    const evReference=pending.evReference;
-    const evLower=Number(evReference?.lower_probability);
-    const evPoint=Number(evReference?.point_probability);
-    const evSamples=Number(evReference?.samples||0);
-    const evMinimum=Number(evReference?.minimum_samples||0);
-    const evRequiredMargin=ask*0.02;
-    const evRequiredProbability=(ask+evRequiredMargin)/payout;
-    if(evReference?.ready!==true||!Number.isFinite(evLower)||evLower<0||evLower>1){
-      const reason=formatUiMessage(evReference?.reason||'Evidência cronológica insuficiente.');
-      addLog(`EV Gate manteve a compra bloqueada: ${reason} · ${evSamples}/${evMinimum} amostras comparáveis. Nenhum contrato foi comprado.`,'warn');return;
-    }
-    const evConservative=evLower*payout-ask;
-    if(!Number.isFinite(evConservative)||evConservative<=evRequiredMargin){
-      const lowerText=(evLower*100).toFixed(2).replace('.',',')+'%';
-      const pointText=Number.isFinite(evPoint)?(evPoint*100).toFixed(2).replace('.',',')+'%':'indisponível';
-      const requiredText=(evRequiredProbability*100).toFixed(2).replace('.',',')+'%';
-      addLog(`EV Gate bloqueou a compra: limite conservador ${lowerText}; estimativa observada ${pointText}; necessário ${requiredText}; ${evSamples} amostras · EV ${evConservative.toFixed(4)}. Nenhum contrato foi comprado.`,'warn');return;
-    }
-    pending.evLowerProbability=evLower;
-    pending.evConservative=evConservative;
-    pending.evRequiredMargin=evRequiredMargin;
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
     }
@@ -2476,7 +2443,7 @@
     state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
     updateResetPLButton();
     persistMartingaleState();
-    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     send({buy:p.id,price:ask,req_id:nextId()});
   }
   function handleBuy(data){
