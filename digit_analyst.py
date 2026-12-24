@@ -801,6 +801,18 @@ class DigitStatistician:
                 max(-1.0, min(1.0, float(row["max_digit_deviation_pp"] or 0.0) / 50.0 - 1.0)),
                 max(-1.0, min(1.0, float(row["pearson_chi_square"] or 0.0) / 100.0 - 1.0)),
             ])
+        # Inclui a matriz de transição 10x10 inteira no vetor enviado ao Professor.
+        for transition_row in transition_matrix:
+            row_total = sum(transition_row)
+            posterior_row = [
+                (count + 1.0) / (row_total + 10.0)
+                for count in transition_row
+            ]
+            feature_vector.extend(
+                max(-1.0, min(1.0, 2.0 * probability - 1.0))
+                for probability in posterior_row
+            )
+        # A linha condicionada ao último dígito também fica explícita.
         for row in transition_probabilities:
             feature_vector.append(max(-1.0, min(1.0, 2.0 * row - 1.0)))
         feature_vector.extend(max(-1.0, min(1.0, gap / 500.0 - 1.0)) for gap in gaps)
