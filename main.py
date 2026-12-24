@@ -1246,6 +1246,17 @@ class NeuralSession:
         self.architecture_migrated = False
         self.updated_at = time.time()
 
+    @staticmethod
+    def _digit_statistician_context_key(symbol: str, report: dict[str, Any]) -> str:
+        context = report.get("context_features", {}) if isinstance(report, dict) else {}
+        return (
+            f"{symbol}|digitstat:{context.get('regime_status', 'UNKNOWN')}"
+            f"|e{int(context.get('entropy_bucket', 0) or 0)}"
+            f"|p{int(context.get('parity_probability_bucket', 5) or 0)}"
+            f"|s{int(context.get('distribution_shift_bucket', 0) or 0)}"
+            f"|a{int(context.get('autocorrelation_lag1_bucket', 5) or 0)}"
+        )
+
     def seed(self, digits: list[int]) -> dict[str, Any]:
         """Carrega o historico e executa replay cronologico sem olhar o futuro."""
         had_previous_state = bool(self.ensemble_n or self.council.n or any(m.n for m in self.models.values()) or self.last_response)
@@ -1286,6 +1297,9 @@ class NeuralSession:
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
         self.digit_statistician_report = self.digit_statistician.analyze(clean_digits)
+        self.digit_statistician_report["context_key"] = (
+            self._digit_statistician_context_key(self.symbol, self.digit_statistician_report)
+        )
         # Disponibiliza as features históricas imediatamente no Professor.
         # A previsão só recebe feedback após o próximo tick observado.
         self.auditor.last_digit_statistician = dict(self.digit_statistician_report)
@@ -1869,16 +1883,11 @@ class NeuralSession:
         # Sua previsão é anexada para feedback, mas fica fora dos pesos do ensemble.
         digit_statistician = self.digit_statistician.analyze(list(self.history))
         self.digit_statistician_report = digit_statistician
-        self.auditor.last_digit_statistician = dict(digit_statistician)
-        statistician_context = digit_statistician.get("context_features", {})
-        statistician_context_key = (
-            f"{self.symbol}|digitstat:{statistician_context.get('regime_status', 'UNKNOWN')}"
-            f"|e{int(statistician_context.get('entropy_bucket', 0) or 0)}"
-            f"|p{int(statistician_context.get('parity_probability_bucket', 5) or 0)}"
-            f"|s{int(statistician_context.get('distribution_shift_bucket', 0) or 0)}"
-            f"|a{int(statistician_context.get('autocorrelation_lag1_bucket', 5) or 0)}"
+        statistician_context_key = self._digit_statistician_context_key(
+            self.symbol, digit_statistician
         )
         digit_statistician["context_key"] = statistician_context_key
+        self.auditor.last_digit_statistician = dict(digit_statistician)
         statistician_agent = {
             **digit_statistician.get("agent_prediction", {}),
             "context_key": statistician_context_key,
