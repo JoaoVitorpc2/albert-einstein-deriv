@@ -715,6 +715,11 @@ class EinsteinEngineTests(unittest.TestCase):
                     "autocorrelation_lag1_bucket": 5,
                 },
                 "feature_vector": [0.0, 0.2, -0.2],
+                "prediction": {
+                    "p_even": probability,
+                    "p_odd": 1.0 - probability,
+                    "vote": "EVEN" if probability >= 0.5 else "ODD",
+                },
                 "agent_prediction": {
                     "agent_id": "statistician:0",
                     "group": "statistician",
