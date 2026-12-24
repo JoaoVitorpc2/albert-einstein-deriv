@@ -72,6 +72,19 @@ class EinsteinIntelligenceTests(unittest.TestCase):
         self.assertEqual(reference["samples"], 50)
         self.assertLess(reference["lower_probability"], reference["point_probability"])
 
+    def test_ev_reference_can_use_more_than_five_hundred_chronological_samples(self):
+        rows = [_row(0.72, index % 5 != 0) for index in range(1_200)]
+        reference = expected_value_reference(
+            rows,
+            0.72,
+            predicted_decision="EVEN",
+            neighbors=1_000,
+            minimum_samples=1_000,
+        )
+        self.assertTrue(reference["ready"])
+        self.assertEqual(reference["samples"], 1_000)
+        self.assertEqual(reference["minimum_samples"], 1_000)
+
     def test_ev_calibration_never_mixes_even_and_odd_decisions(self):
         rows = [_row(0.8, True, decision="EVEN") for _ in range(35)]
         rows += [_row(0.8, False, decision="ODD") for _ in range(35)]
