@@ -4027,7 +4027,7 @@ async def health() -> JSONResponse:
             "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
             "trade_mode": "high-frequency-demo-only",
             "trade_policy_version": TRADE_POLICY_VERSION,
-            "server_runner_available": bool(NEURAL.db_backend == "postgresql" and os.getenv("RUNNER_ENCRYPTION_KEY") and os.getenv("RUNNER_INTERNAL_SECRET")),
+            "server_runner_available": bool(NEURAL.db_backend == "postgresql" and os.getenv("RUNNER_ENCRYPTION_KEY") and os.getenv("RUNNER_INTERNAL_SECRET") and os.getenv("RUNNER_WORKER_ENABLED", "").strip().lower() in {"1", "true", "yes"}),
             "correlation_refresh_every": CORRELATION_REFRESH_EVERY,
             "state_save_interval_ticks": 1,
             "database_backend": NEURAL.db_backend,
