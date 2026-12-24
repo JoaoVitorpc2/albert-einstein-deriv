@@ -365,7 +365,7 @@
           <div class="field"><label for="stake">Stake base (operação inicial)</label><input id="stake" type="number" min="0.35" step="0.01" value="0.35" inputmode="decimal"></div>
           <div class="field"><label for="martingaleMultiplier">Multiplicador do martingale</label><input id="martingaleMultiplier" type="number" min="1.01" max="10" step="0.01" value="2.20" inputmode="decimal"></div>
           <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option><option value="unlimited">Desativar limite de níveis</option></select></div>
-          <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" step="0.01" value="35.00" inputmode="decimal"></div>
+          <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" max="1000000" step="0.01" value="35.00" inputmode="decimal"></div>
         </div>
         <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. O usuário escolhe o multiplicador entre 1,01x e 10,00x e pode selecionar de 0 a 5 níveis ou desativar o limite de níveis. Sem limite de níveis, a progressão continua após cada derrota, até que outra proteção operacional impeça a ordem. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão, o saldo disponível e a validade da proposta continuam ativos. A progressão não garante recuperação e pode consumir rapidamente o saldo.</p>
       </section>
@@ -2176,19 +2176,48 @@
     if(!token||!appId||!accountId){addLog('Preencha o App ID, o PAT e selecione uma conta demo.','warn');return;}
     if(state.cloudRunner){addLog('Já existe um worker DEMO associado a este painel. Desconecte a sessão atual primeiro.','warn');return;}
     if(!applyMartingaleConfig())return;
-    const stake=getBaseStake(),maxLoss=Math.abs(Number($('maxLoss').value));
-    if(!Number.isFinite(stake)||stake<0.35||!Number.isFinite(maxLoss)||maxLoss<0.35){
-      addLog('Confira a stake base e o limite de perda antes de iniciar.','warn');return;
+    const stake=getBaseStake();
+    let maxLoss=Math.abs(Number($('maxLoss').value));
+    if(Number.isFinite(maxLoss)&&maxLoss>1000000){
+      maxLoss=1000000;
+      $('maxLoss').value='1000000.00';
+      addLog('O limite de perda digitado excedia o máximo aceito. Foi ajustado para 1.000.000,00; esse valor ainda é um limite alto, não uma opção ilimitada.','warn');
     }
-    try{
-      localStorage.setItem(SERVER_RUNNER_KEY+'_probe','ok');
-      localStorage.removeItem(SERVER_RUNNER_KEY+'_probe');
-    }catch(_){
-      addLog('O armazenamento local está indisponível. Corrija isso antes de criar o worker para não perder a chave de controle.','warn');
-      return;
+    if(!Number.isFinite(stake)||stake<0.35||stake>100000||!Number.isFinite(maxLoss)||maxLoss<0.35){
+      addLog('Confira a stake (0,35 a 100.000) e o limite de perda (0,35 a 1.000.000) antes de iniciar.','warn');return;
     }
-    $('connectDemo').disabled=true;$('connectDemo').textContent='Preparando worker…';
+    $('connectDemo').disabled=true;$('connectDemo').textContent='Conectando DEMO…';
     try{
+      const healthResponse=await fetch('/api/health?runner_check='+Date.now(),{cache:'no-store'});
+      let health={};try{health=await healthResponse.json();}catch(_){}
+      if(!healthResponse.ok||health.status!=='ok')throw new Error('O servidor não confirmou que está pronto para conectar a conta DEMO.');
+
+      // Neste serviço Free sem Worker ativo, usa a conexão DEMO pelo navegador.
+      // O PAT permanece somente em memória e é usado apenas para solicitar novo OTP na reconexão.
+      if(health.server_runner_available!==true){
+        const data=await apiPost('/api/otp',{token,app_id:appId,account_id:accountId});
+        if(data.mode!=='demo'||!String(data.url).includes('/ws/demo?'))throw new Error('A Deriv não autorizou a conexão desta conta DEMO.');
+        state.demoAuth={token,appId,accountId};
+        state.demoAccountId=accountId;
+        state.demoUrl=data.url;
+        state.auto=false;state.paused=false;
+        await loadMartingaleState(accountId,state.symbol);
+        $('apiToken').value='';
+        $('demoBox').classList.add('hidden');
+        $('autoTrade').checked=false;$('symbol').disabled=false;
+        document.querySelectorAll('.market-tab').forEach(button=>button.disabled=false);
+        $('riskState').textContent='Conta DEMO conectada pelo navegador. Mantenha esta página aberta durante a sessão.';
+        addLog('Worker em nuvem não está habilitado neste serviço. Conexão DEMO aberta pelo navegador; mantenha a página ativa durante o teste.','warn');
+        connectSocket(data.url,'demo');
+        return;
+      }
+
+      try{
+        localStorage.setItem(SERVER_RUNNER_KEY+'_probe','ok');
+        localStorage.removeItem(SERVER_RUNNER_KEY+'_probe');
+      }catch(_){
+        throw new Error('O armazenamento local está indisponível. Corrija isso antes de criar o worker para não perder a chave de controle.');
+      }
       const maxLevels=MAX_MARTINGALE_LEVELS===Infinity?null:MAX_MARTINGALE_LEVELS;
       const data=await apiPost('/api/runner/start',{
         token,app_id:appId,account_id:accountId,client_id:state.neuralClientId,
@@ -2215,7 +2244,7 @@
       addLog('Sessão DEMO transferida para o servidor. O celular pode ser fechado depois que o worker aparecer como conectado.');
       startServerRunnerPolling();
     }catch(e){addLog(e.message,'warn');}
-    finally{$('connectDemo').disabled=false;$('connectDemo').textContent='Conectar à demo no servidor';}
+    finally{$('connectDemo').disabled=false;$('connectDemo').textContent='Conectar à demo';}
   }
 
   function runnerCredentials(){
