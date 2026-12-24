@@ -914,8 +914,37 @@
   }
   state.learner=getLearner(state.symbol);
 
+  function formatUiMessage(value,fallback='Erro sem mensagem legível.'){
+    const seen=new WeakSet();
+    function read(item){
+      if(item===null||item===undefined)return '';
+      if(typeof item==='string')return item.trim();
+      if(typeof item==='number'||typeof item==='boolean')return String(item);
+      if(item instanceof Error)return read(item.message);
+      if(Array.isArray(item))return item.map(read).filter(Boolean).join(' · ');
+      if(typeof item==='object'){
+        if(seen.has(item))return '';
+        seen.add(item);
+        for(const key of ['message','detail','error','description','reason','msg','title']){
+          if(item[key]!==undefined&&item[key]!==item){
+            const nested=read(item[key]);
+            if(nested)return (item.code?String(item.code)+': ':'')+nested;
+          }
+        }
+        const parts=[];
+        if(item.code)parts.push(String(item.code));
+        if(item.type)parts.push(String(item.type));
+        if(Array.isArray(item.loc))parts.push(item.loc.map(String).join('.'));
+        if(parts.length)return parts.join(' · ');
+        return fallback;
+      }
+      return fallback;
+    }
+    return String(read(value)||fallback).replace(/Bearer\\s+\\S+/gi,'Bearer [oculto]').slice(0,500);
+  }
   function addLog(message,type='info'){
     const time=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    message=formatUiMessage(message);
     state.log.unshift({time,message,type}); state.log=state.log.slice(0,45);
     $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
   }
@@ -2049,8 +2078,8 @@
       if(state.ws!==ws)return;
       let data;try{data=JSON.parse(event.data);}catch(_){return;}
       if(data.error){
-        const errorText=String(data.error.message||'Erro retornado pela Deriv.');
-        const errorCode=String(data.error.code||'');
+        const errorText=formatUiMessage(data.error.message||data.error,'Erro retornado pela Deriv.');
+        const errorCode=formatUiMessage(data.error.code,'');
         addLog((errorCode?errorCode+': ':'')+errorText,'warn');
         if(/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorCode+' '+errorText)){
           state.rateLimitUntil=Date.now()+30000;
@@ -2114,7 +2143,7 @@
     const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     let data={};try{data=await r.json();}catch(_){}
     if(!r.ok){
-      const error=new Error(data.detail||`Falha HTTP ${r.status}`);
+      const error=new Error(formatUiMessage(data.detail,`Falha HTTP ${r.status}`));
       error.status=r.status;
       throw error;
     }
@@ -2244,9 +2273,10 @@
     else if(payload.status==='STOPPED')statusLabel='DESCONECTADO';
     const online=payload.worker_online===true;
     status(statusLabel,online&&payload.status!=='MANUAL_REVIEW'&&payload.status!=='NEEDS_AUTH');
-    $('riskState').textContent='Servidor: '+statusLabel+(online?' · worker online':' · aguardando worker')+(payload.last_error?' · '+payload.last_error:'');
-    if(payload.last_error&&payload.last_error!==state.lastRunnerError){
-      state.lastRunnerError=payload.last_error;addLog(payload.last_error,'warn');
+    const runnerError=payload.last_error?formatUiMessage(payload.last_error):'';
+    $('riskState').textContent='Servidor: '+statusLabel+(online?' · worker online':' · aguardando worker')+(runnerError?' · '+runnerError:'');
+    if(runnerError&&runnerError!==state.lastRunnerError){
+      state.lastRunnerError=runnerError;addLog(runnerError,'warn');
     }
     if(payload.status==='STOPPED'){
       if(serverRunnerPollTimer){clearInterval(serverRunnerPollTimer);serverRunnerPollTimer=null;}
