@@ -79,6 +79,7 @@ ROLLING_SIZE = 250
 EV_EVIDENCE_LIMIT = 10_000
 EV_REFERENCE_NEIGHBORS = 5_000
 EV_REFERENCE_MINIMUM_SAMPLES = 100
+EV_REFERENCE_REFRESH_EVERY = 5
 # Relatórios caros de ablação/regime/economia são diagnósticos, não precisam
 # ser recalculados em todos os ticks. O limite inferior do EV é atualizado a cada tick.
 INTELLIGENCE_DIAGNOSTICS_REFRESH_EVERY = 10
@@ -1229,6 +1230,8 @@ class NeuralSession:
         self.ev_evidence_rows: deque[dict[str, Any]] = deque(maxlen=EV_EVIDENCE_LIMIT)
         self.ev_evidence_loaded = False
         self.ev_evidence_source = "active_session_rolling_fallback"
+        self.ev_evidence_revision = 0
+        self._ev_reference_cache: dict[tuple[str, int], dict[str, Any]] = {}
         # Cache para os relatórios caros; o EV e a incerteza do sinal continuam atuais por tick.
         self._intelligence_cache: dict[str, Any] | None = None
         self._intelligence_cache_ensemble_n = -1
@@ -1451,6 +1454,31 @@ class NeuralSession:
             self.ensemble_n = shadow.ensemble_n
             self.ensemble_correct = shadow.ensemble_correct
             self.ensemble_rolling = shadow.ensemble_rolling
+            # Em uma sessão nova sem arquivo de previsões anterior, o bloco OOS
+            # walk-forward já é feedback prequential válido do modelo inicial.
+            if not self.ev_evidence_rows:
+                for row in self.ensemble_rolling:
+                    decision = row.get("decision")
+                    p_even = row.get("p_even")
+                    if decision not in ("EVEN", "ODD") or row.get("actual_parity") not in ("EVEN", "ODD"):
+                        continue
+                    if not _is_finite_number(p_even) or not 0.0 <= float(p_even) <= 1.0:
+                        continue
+                    probability = row.get("decision_probability")
+                    if not _is_finite_number(probability):
+                        probability = float(p_even) if decision == "EVEN" else 1.0 - float(p_even)
+                    self.ev_evidence_rows.append({
+                        "decision": decision,
+                        "prediction": decision,
+                        "decision_probability": float(probability),
+                        "p_even": float(p_even),
+                        "actual_parity": row["actual_parity"],
+                        "brier": row.get("brier"),
+                    })
+                self.ev_evidence_source = "walk_forward_prequential_seed"
+                self.ev_evidence_loaded = True
+                self.ev_evidence_revision = len(self.ev_evidence_rows)
+            self._ev_reference_cache.clear()
             self._correlation_cache = shadow._correlation_cache
             self._correlation_dirty = shadow._correlation_dirty
             self._correlation_last_refresh_n = shadow._correlation_last_refresh_n
@@ -2116,6 +2144,7 @@ class NeuralSession:
                     "brier": float(brier),
                     "created_at": time.time(),
                 })
+                self.ev_evidence_revision += 1
             self._correlation_dirty = True
             resolved_forecast = {
                 **self.ensemble_pending,
@@ -2135,14 +2164,42 @@ class NeuralSession:
         predicted_probability: float | None,
         predicted_decision: str,
     ) -> dict[str, Any]:
-        evidence = list(self.ev_evidence_rows) if self.ev_evidence_rows else list(self.ensemble_rolling)
-        reference = expected_value_reference(
-            evidence,
-            predicted_probability,
-            predicted_decision=predicted_decision,
-            neighbors=EV_REFERENCE_NEIGHBORS,
-            minimum_samples=EV_REFERENCE_MINIMUM_SAMPLES,
+        evidence = self.ev_evidence_rows if self.ev_evidence_rows else self.ensemble_rolling
+        probability_is_valid = (
+            _is_finite_number(predicted_probability)
+            and 0.5 <= float(predicted_probability) <= 1.0
         )
+        cache_key = (
+            str(predicted_decision),
+            int(round(float(predicted_probability) * 200.0))
+            if probability_is_valid else -1,
+        )
+        cached = self._ev_reference_cache.get(cache_key)
+        if (
+            cached
+            and self.ev_evidence_revision - int(cached.get("revision", -1)) < EV_REFERENCE_REFRESH_EVERY
+            and probability_is_valid
+            and abs(float(predicted_probability) - float(cached.get("target_probability", -1.0))) <= 0.003
+        ):
+            reference = dict(cached["reference"])
+            reference["cache_status"] = "HIT"
+            reference["evidence_age_samples"] = self.ev_evidence_revision - int(cached["revision"])
+        else:
+            reference = expected_value_reference(
+                list(evidence),
+                predicted_probability,
+                predicted_decision=predicted_decision,
+                neighbors=EV_REFERENCE_NEIGHBORS,
+                minimum_samples=EV_REFERENCE_MINIMUM_SAMPLES,
+            )
+            reference["cache_status"] = "REFRESHED"
+            reference["evidence_age_samples"] = 0
+            if probability_is_valid and predicted_decision in ("EVEN", "ODD"):
+                self._ev_reference_cache[cache_key] = {
+                    "revision": self.ev_evidence_revision,
+                    "target_probability": float(predicted_probability),
+                    "reference": dict(reference),
+                }
         reference["archive_rows"] = len(evidence)
         reference["evidence_source"] = (
             self.ev_evidence_source if self.ev_evidence_rows
@@ -3551,9 +3608,11 @@ class NeuralRegistry:
                     if self.db_backend == "postgresql"
                     else "sqlite_prequential_archive"
                 )
+                session.ev_evidence_revision = len(session.ev_evidence_rows)
             else:
                 session.ev_evidence_rows.extend(list(session.ensemble_rolling))
                 session.ev_evidence_source = "active_session_rolling_fallback"
+                session.ev_evidence_revision = len(session.ev_evidence_rows)
         except Exception:
             # Um arquivo indisponível nunca é substituído por previsões inventadas.
             # A sessão usa somente o feedback prequential ainda disponível em memória.
