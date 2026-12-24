@@ -49,7 +49,12 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
 from digit_analyst import DigitStatisticalAnalyst
-from einstein_intelligence import build_intelligence_report, expected_value_gate
+from einstein_intelligence import (
+    build_intelligence_report,
+    expected_value_gate,
+    expected_value_reference,
+    uncertainty_report,
+)
 
 
 # =============================================================================
@@ -70,6 +75,13 @@ MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 5
 TRADE_POLICY_VERSION = 8
 ROLLING_SIZE = 250
+# Evidência prequential recuperada do arquivo de previsões do mesmo cliente/ativo.
+EV_EVIDENCE_LIMIT = 10_000
+EV_REFERENCE_NEIGHBORS = 5_000
+EV_REFERENCE_MINIMUM_SAMPLES = 100
+# Relatórios caros de ablação/regime/economia são diagnósticos, não precisam
+# ser recalculados em todos os ticks. O limite inferior do EV é atualizado a cada tick.
+INTELLIGENCE_DIAGNOSTICS_REFRESH_EVERY = 10
 MIN_CORRELATION_SAMPLES = 100
 CORRELATION_REFRESH_EVERY = 10
 ARCHITECTURE_VERSION = 3
@@ -1212,6 +1224,15 @@ class NeuralSession:
         self.tick_gaps = 0
         self.math_errors = 0
         self.last_response: dict[str, Any] | None = None
+        # Arquivo prequential em memória, hidratado uma única vez do PostgreSQL/SQLite.
+        # Não é serializado no JSON do modelo; o banco de previsões é a fonte durável.
+        self.ev_evidence_rows: deque[dict[str, Any]] = deque(maxlen=EV_EVIDENCE_LIMIT)
+        self.ev_evidence_loaded = False
+        self.ev_evidence_source = "active_session_rolling_fallback"
+        # Cache para os relatórios caros; o EV e a incerteza do sinal continuam atuais por tick.
+        self._intelligence_cache: dict[str, Any] | None = None
+        self._intelligence_cache_ensemble_n = -1
+        self._intelligence_cache_updated_at = 0.0
         self.require_brier_improvement = False
         self.brier_policy_initialized = False
         self.resync_count = 0
@@ -1241,6 +1262,9 @@ class NeuralSession:
             if tm["validates_active_model"] else "historical_diagnostic_only"
         )
         self.time_machine_report = tm
+        self._intelligence_cache = None
+        self._intelligence_cache_ensemble_n = -1
+        self._intelligence_cache_updated_at = 0.0
 
         self.history.clear()
         self.history.extend(clean_digits)
@@ -2082,6 +2106,16 @@ class NeuralSession:
                 "decision_hit": (float(int(predicted_side == actual_side)) if predicted_side in ("EVEN", "ODD") else None),
                 "decision_probability": self.ensemble_pending.get("decision_probability"),
             })
+            if predicted_side in ("EVEN", "ODD"):
+                self.ev_evidence_rows.append({
+                    "decision": predicted_side,
+                    "prediction": predicted_side,
+                    "decision_probability": self.ensemble_pending.get("decision_probability"),
+                    "p_even": p_even,
+                    "actual_parity": actual_side,
+                    "brier": float(brier),
+                    "created_at": time.time(),
+                })
             self._correlation_dirty = True
             resolved_forecast = {
                 **self.ensemble_pending,
@@ -2095,6 +2129,91 @@ class NeuralSession:
             }
             self.ensemble_pending = None
         return resolved_forecast
+
+    def _live_ev_reference(
+        self,
+        predicted_probability: float | None,
+        predicted_decision: str,
+    ) -> dict[str, Any]:
+        evidence = list(self.ev_evidence_rows) if self.ev_evidence_rows else list(self.ensemble_rolling)
+        reference = expected_value_reference(
+            evidence,
+            predicted_probability,
+            predicted_decision=predicted_decision,
+            neighbors=EV_REFERENCE_NEIGHBORS,
+            minimum_samples=EV_REFERENCE_MINIMUM_SAMPLES,
+        )
+        reference["archive_rows"] = len(evidence)
+        reference["evidence_source"] = (
+            self.ev_evidence_source if self.ev_evidence_rows
+            else "active_session_rolling_fallback"
+        )
+        reference["architecture_version"] = ARCHITECTURE_VERSION
+        return reference
+
+    def _live_intelligence_report(
+        self,
+        *,
+        current_probability: float | None,
+        current_agents: list[dict[str, Any]],
+        current_decision: str,
+        p_even: float | None,
+    ) -> dict[str, Any]:
+        if not self.enable_intelligence_monitor:
+            return {
+                "status": "DEFERRED_REPLAY_DIAGNOSTIC",
+                "ev_reference": {
+                    "ready": False,
+                    "reason": "O relatório completo é calculado uma vez ao concluir o bloco OOS.",
+                    "samples": len(self.ensemble_rolling),
+                },
+                "supervisor": {
+                    "improvement_claim_allowed": False,
+                    "decision_effect": "DIAGNOSTIC_ONLY",
+                },
+            }
+
+        refresh_due = (
+            self._intelligence_cache is None
+            or self.ensemble_n - self._intelligence_cache_ensemble_n
+                >= INTELLIGENCE_DIAGNOSTICS_REFRESH_EVERY
+        )
+        if refresh_due:
+            self._intelligence_cache = build_intelligence_report(
+                list(self.ensemble_rolling),
+                self.auditor.trade_history,
+                current_probability=current_probability,
+                current_agents=current_agents,
+                current_decision=current_decision,
+                p_even=p_even,
+            )
+            self._intelligence_cache_ensemble_n = self.ensemble_n
+            self._intelligence_cache_updated_at = time.time()
+
+        # Não se reutiliza a calibração de uma direção/confiança anterior:
+        # somente os painéis diagnósticos caros ficam em cache.
+        intelligence = dict(self._intelligence_cache or {})
+        reference = self._live_ev_reference(current_probability, current_decision)
+        intelligence["ev_reference"] = reference
+        intelligence["uncertainty"] = uncertainty_report(
+            current_agents,
+            decision=current_decision,
+            p_even=p_even,
+        )
+        report_status = (
+            "EVIDENCE_READY_FOR_QUOTE_CHECK"
+            if reference.get("ready") is True else "OBSERVATION_ONLY"
+        )
+        intelligence["status"] = report_status
+        supervisor = dict(intelligence.get("supervisor") or {})
+        supervisor["status"] = report_status
+        supervisor["ev_gate_can_be_evaluated"] = reference.get("ready") is True
+        supervisor["ev_evidence_source"] = reference.get("evidence_source")
+        supervisor["ev_archive_rows"] = reference.get("archive_rows", 0)
+        intelligence["supervisor"] = supervisor
+        intelligence["diagnostics_updated_at"] = self._intelligence_cache_updated_at
+        intelligence["ev_reference_updated_at"] = time.time()
+        return intelligence
 
     def process_tick(self, seq: int, digit: int) -> dict[str, Any]:
         if not 0 <= digit <= 9:
@@ -2236,27 +2355,11 @@ class NeuralSession:
                 ensemble.get("professor", {}).get("agent_predictions", [])
                 if isinstance(ensemble.get("professor"), dict) else []
             )
-            intelligence = (
-                build_intelligence_report(
-                    list(self.ensemble_rolling),
-                    self.auditor.trade_history,
-                    current_probability=ensemble.get("decision_probability"),
-                    current_agents=agent_predictions,
-                    current_decision=str(ensemble.get("decision", "WAIT")),
-                    p_even=ensemble.get("p_even"),
-                )
-                if self.enable_intelligence_monitor else {
-                    "status": "DEFERRED_REPLAY_DIAGNOSTIC",
-                    "ev_reference": {
-                        "ready": False,
-                        "reason": "O relatório completo é calculado uma vez ao concluir o bloco OOS.",
-                        "samples": len(self.ensemble_rolling),
-                    },
-                    "supervisor": {
-                        "improvement_claim_allowed": False,
-                        "decision_effect": "DIAGNOSTIC_ONLY",
-                    },
-                }
+            intelligence = self._live_intelligence_report(
+                current_probability=ensemble.get("decision_probability"),
+                current_agents=agent_predictions,
+                current_decision=str(ensemble.get("decision", "WAIT")),
+                p_even=ensemble.get("p_even"),
             )
             ev_reference = intelligence.get("ev_reference", {})
             ev_evidence_ready = bool(
@@ -2788,6 +2891,10 @@ class NeuralRegistry:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
             "ON forecasts(client_id, symbol, created_at DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_forecasts_ev_history "
+            "ON forecasts(client_id, symbol, architecture_version, status, created_at DESC)"
         )
         connection.execute("""
             CREATE TABLE IF NOT EXISTS neural_states (
@@ -3400,6 +3507,59 @@ class NeuralRegistry:
                 "persistence": self.persistence_status(),
             }
 
+    def _hydrate_ev_evidence(self, session: NeuralSession) -> None:
+        if session.ev_evidence_loaded:
+            return
+        session.ev_evidence_loaded = True
+        session.ev_evidence_rows.clear()
+        if self.db is None:
+            session.ev_evidence_rows.extend(list(session.ensemble_rolling))
+            session.ev_evidence_source = "active_session_rolling_fallback"
+            return
+        try:
+            rows = self.db.execute(
+                """SELECT p_even, prediction, actual_parity, brier, created_at
+                   FROM forecasts
+                   WHERE client_id=? AND symbol=? AND architecture_version=?
+                     AND status='EVALUATED'
+                     AND prediction IN ('EVEN','ODD')
+                     AND actual_parity IN ('EVEN','ODD')
+                   ORDER BY created_at DESC LIMIT ?""",
+                (session.client_id, session.symbol, ARCHITECTURE_VERSION, EV_EVIDENCE_LIMIT),
+            ).fetchall()
+            for row in reversed(rows):
+                p_even = float(row[0])
+                decision = str(row[1])
+                actual = str(row[2])
+                if not math.isfinite(p_even) or not 0.0 <= p_even <= 1.0:
+                    continue
+                decision_probability = p_even if decision == "EVEN" else 1.0 - p_even
+                if not 0.0 <= decision_probability <= 1.0:
+                    continue
+                session.ev_evidence_rows.append({
+                    "decision": decision,
+                    "prediction": decision,
+                    "decision_probability": decision_probability,
+                    "p_even": p_even,
+                    "actual_parity": actual,
+                    "brier": float(row[3]) if row[3] is not None else None,
+                    "created_at": float(row[4]) if row[4] is not None else None,
+                })
+            if session.ev_evidence_rows:
+                session.ev_evidence_source = (
+                    "postgresql_prequential_archive"
+                    if self.db_backend == "postgresql"
+                    else "sqlite_prequential_archive"
+                )
+            else:
+                session.ev_evidence_rows.extend(list(session.ensemble_rolling))
+                session.ev_evidence_source = "active_session_rolling_fallback"
+        except Exception:
+            # Um arquivo indisponível nunca é substituído por previsões inventadas.
+            # A sessão usa somente o feedback prequential ainda disponível em memória.
+            session.ev_evidence_rows.extend(list(session.ensemble_rolling))
+            session.ev_evidence_source = "active_session_rolling_fallback"
+
     def get(self, client_id: str, symbol: str) -> NeuralSession:
         key = (client_id, symbol)
         with self.lock:
@@ -3409,6 +3569,7 @@ class NeuralRegistry:
                     raise HTTPException(status_code=429, detail="Limite de sessoes neurais atingido.")
                 self.sessions[key] = NeuralSession(client_id, symbol)
             session = self.sessions[key]
+            self._hydrate_ev_evidence(session)
             session.updated_at = time.time()
             return session
 
@@ -3546,6 +3707,21 @@ class NeuralRegistry:
                 current_decision=str(last_ensemble.get("decision", "WAIT")),
                 p_even=last_ensemble.get("p_even"),
             )
+            intelligence["ev_reference"] = session._live_ev_reference(
+                last_ensemble.get("decision_probability"),
+                str(last_ensemble.get("decision", "WAIT")),
+            )
+            ev_ready = intelligence["ev_reference"].get("ready") is True
+            intelligence["status"] = (
+                "EVIDENCE_READY_FOR_QUOTE_CHECK" if ev_ready else "OBSERVATION_ONLY"
+            )
+            intelligence["supervisor"] = {
+                **(intelligence.get("supervisor") or {}),
+                "status": intelligence["status"],
+                "ev_gate_can_be_evaluated": ev_ready,
+                "ev_evidence_source": intelligence["ev_reference"].get("evidence_source"),
+                "ev_archive_rows": intelligence["ev_reference"].get("archive_rows", 0),
+            }
             replay_intelligence = (
                 session.time_machine_report.get("intelligence")
                 if isinstance(session.time_machine_report, dict)
