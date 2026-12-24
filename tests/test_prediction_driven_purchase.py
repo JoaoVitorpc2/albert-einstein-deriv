@@ -39,6 +39,29 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("&&result.eligible_for_demo_trade", processor)
         self.assertIn("updatePredictionUI(state.lastPrediction)", processor)
 
+    def test_trade_request_is_dispatched_before_heavy_panel_rendering(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(digit){",
+        )
+        dispatch = processor.index(
+            'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);'
+        )
+        forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
+        history_render = processor.index("updateSavedForecastsFromTick(result)")
+        self.assertLess(dispatch, forecast_render)
+        self.assertLess(dispatch, history_render)
+
+    def test_no_artificial_cooldown_delays_a_fresh_forecast(self):
+        request = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        self.assertIn("state.rateLimitUntil", request)
+        self.assertNotIn("tradeCooldownMs", request)
+
     def test_wait_never_creates_a_purchase_and_diagnostics_do_not_control_the_signal(self):
         request = source_block(
             UI,
@@ -73,7 +96,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "state.tradeOutbox.length",
             "state.session.pl<=-maxLoss",
             "state.balance",
-            "tradeCooldownMs",
+            "state.rateLimitUntil",
         ):
             self.assertIn(safeguard, request)
         for safeguard in (
