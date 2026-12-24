@@ -1286,6 +1286,9 @@ class NeuralSession:
         self.last_response = None
         self.digit_analyst.synchronize_history(clean_digits)
         self.digit_statistician_report = self.digit_statistician.analyze(clean_digits)
+        # Disponibiliza as features históricas imediatamente no Professor.
+        # A previsão só recebe feedback após o próximo tick observado.
+        self.auditor.last_digit_statistician = dict(self.digit_statistician_report)
         # A calibracao inicial usa apenas o bloco OOS do replay walk-forward;
         # previsoes do bloco de treino nunca entram como evidencia de validacao.
         # Em uma sessao retomada, preservamos apenas o historico prequential
@@ -1866,6 +1869,7 @@ class NeuralSession:
         # Sua previsão é anexada para feedback, mas fica fora dos pesos do ensemble.
         digit_statistician = self.digit_statistician.analyze(list(self.history))
         self.digit_statistician_report = digit_statistician
+        self.auditor.last_digit_statistician = dict(digit_statistician)
         statistician_context = digit_statistician.get("context_features", {})
         statistician_context_key = (
             f"{self.symbol}|digitstat:{statistician_context.get('regime_status', 'UNKNOWN')}"
