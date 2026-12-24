@@ -1,0 +1,46 @@
+name: Oracle ARM64 deployment validation
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install application requirements
+        run: python -m pip install -r requirements.txt
+      - name: Validate Python and shell syntax
+        run: |
+          python -m compileall -q deploy tests/test_oracle_deployment.py
+          bash -n scripts/oracle-install.sh
+          bash -n scripts/oracle-update.sh
+      - name: Run Oracle deployment tests
+        run: python -m unittest discover -s tests -p 'test_oracle_deployment.py' -v
+      - name: Validate Compose configuration
+        env:
+          DOMAIN: example.invalid
+          POSTGRES_USER: einstein
+          POSTGRES_DB: albert_einstein
+          POSTGRES_PASSWORD: test-only-not-a-secret
+        run: docker compose -f deploy/oracle-compose.yml config --quiet
+      - name: Enable ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build ARM64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/oracle.Dockerfile
+          platforms: linux/arm64
+          push: false
+          tags: albert-einstein-ai:oracle-arm64-check

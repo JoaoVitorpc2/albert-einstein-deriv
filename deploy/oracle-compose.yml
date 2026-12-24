@@ -1,0 +1,94 @@
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Configure POSTGRES_USER no arquivo .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configure POSTGRES_PASSWORD no arquivo .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Configure POSTGRES_DB no arquivo .env}
+      PGDATA: /var/lib/postgresql/18/docker
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"${POSTGRES_USER}\" -d \"${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    networks: [einstein]
+    mem_limit: 2g
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/oracle.Dockerfile
+    restart: unless-stopped
+    init: true
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      EINSTEIN_SECRETS_FILE: /run/secrets/albert-einstein.json
+      RUNNER_WORKER_ENABLED: "true"
+      NEURAL_STATE_PATH: /var/lib/albert-einstein/neural-state.json
+      NEURAL_DB_PATH: /var/lib/albert-einstein/predictions.sqlite3
+    volumes:
+      - ../runtime-secrets.json:/run/secrets/albert-einstein.json:ro
+      - neural-data:/var/lib/albert-einstein
+    expose: ["8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=4)); assert d.get('status') == 'ok' and d.get('database_backend') == 'postgresql' and d.get('server_runner_available') is True"]
+      interval: 15s
+      timeout: 6s
+      retries: 12
+      start_period: 90s
+    networks: [einstein]
+    mem_limit: 6g
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/oracle.Dockerfile
+    restart: unless-stopped
+    init: true
+    command: ["python", "server_runner.py"]
+    environment:
+      EINSTEIN_SECRETS_FILE: /run/secrets/albert-einstein.json
+      RUNNER_API_URL: http://web:8000
+    volumes:
+      - ../runtime-secrets.json:/run/secrets/albert-einstein.json:ro
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [einstein]
+    stop_grace_period: 45s
+    mem_limit: 1g
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Configure DOMAIN no arquivo .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [einstein]
+    mem_limit: 512m
+
+networks:
+  einstein:
+
+volumes:
+  postgres-data:
+  neural-data:
+  caddy-data:
+  caddy-config:
