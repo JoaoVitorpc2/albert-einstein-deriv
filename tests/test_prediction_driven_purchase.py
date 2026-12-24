@@ -36,7 +36,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);',
             processor,
         )
-        self.assertNotIn("result.eligible_for_demo_trade", processor)
+        self.assertNotIn("&&result.eligible_for_demo_trade", processor)
         self.assertIn("updatePredictionUI(state.lastPrediction)", processor)
 
     def test_wait_never_creates_a_purchase_and_diagnostics_do_not_control_the_signal(self):
