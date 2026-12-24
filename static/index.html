@@ -1905,17 +1905,21 @@
       if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
       while(state.neuralPendingDigits.length){
         if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
-        const batch=state.neuralPendingDigits.splice(0,30);
-        const seqStart=state.neuralSeq+1;
+        // Uma chamada por tick: cada previsão chega ao painel assim que o motor
+        // termina aquele tick. Não agrupar até 30 ticks numa resposta atrasada.
+        const digit=state.neuralPendingDigits.shift();
+        if(!Number.isInteger(digit)||digit<0||digit>9)continue;
+        const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
-        const result=batch.length===1
-          ?await apiPost("/api/neural/tick",{client_id:state.neuralClientId,symbol,seq:seqStart,digit:batch[0]})
-          :await apiPost("/api/neural/tick_batch",{client_id:state.neuralClientId,symbol,seq_start:seqStart,digits:batch});
+        const result=await apiPost("/api/neural/tick",{
+          client_id:state.neuralClientId,symbol,seq,digit
+        });
         const roundTripMs=performance.now()-requestStarted;
         const serverMs=Number(result.server_processing_ms);
+        const queueDepth=state.neuralPendingDigits.length;
         $("neuralLatency").textContent=Number.isFinite(serverMs)
-          ?"Servidor: "+serverMs.toFixed(1)+" ms · ida e volta navegador–Render: "+roundTripMs.toFixed(0)+" ms · lote: "+batch.length
-          :"Ida e volta navegador–Render: "+roundTripMs.toFixed(0)+" ms · lote: "+batch.length;
+          ?"Servidor: "+serverMs.toFixed(1)+" ms · ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth
+          :"Ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth;
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
           state.neuralBlocked=true;
@@ -1923,9 +1927,9 @@
           beginNeuralRecovery(new Error("Resposta duplicada ou fora de sequência."),generation,symbol);
           return;
         }
-        state.neuralSeq=seqStart+batch.length-1;
+        state.neuralSeq=seq;
         state.neuralResult=result;
-        const latestCreatedForecast=result.new_forecast||(result.batch_events||[]).slice().reverse().find(event=>event&&event.kind==="created")?.forecast;
+        const latestCreatedForecast=result.new_forecast||null;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           pEven:Number(result.ensemble.p_even),
