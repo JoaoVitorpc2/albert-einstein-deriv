@@ -82,6 +82,10 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(seed_result["digit_statistician"]["history_samples"], 600)
         self.assertEqual(len(seed_result["digit_statistician"]["windows"]), 6)
         self.assertEqual(session.digit_statistician_report["history_samples"], 600)
+        self.assertEqual(
+            session.auditor.snapshot()["digit_statistician"]["history_samples"],
+            600,
+        )
 
     def test_replay_defers_full_supervisor_until_oos_block_is_complete(self):
         session = main.NeuralSession(
