@@ -199,7 +199,11 @@ class ProfessorEinstein:
             recent.append({"hit": hit, "brier": brier, "p_even": p_even})
             stats["recent"] = recent[-MAX_AGENT_RECENT:]
 
-            context_id = f"{context_key}|{agent_id}"
+            agent_context_key = (
+                str(item.get("context_key") or context_key)
+                if group == "statistician" else context_key
+            )
+            context_id = f"{agent_context_key}|{agent_id}"
             if context_id not in self.context_stats and len(self.context_stats) >= MAX_CONTEXT_ENTRIES:
                 oldest_key = next(iter(self.context_stats), None)
                 if oldest_key is not None:
@@ -508,7 +512,11 @@ class ProfessorEinstein:
             hits = [float(x["hit"]) for x in recent if _finite(x.get("hit"))]
             briers = [float(x["brier"]) for x in recent if _finite(x.get("brier"))]
             group, window_text = agent_id.split(":", 1)
-            context = self.context_stats.get(f"{context_key}|{agent_id}") if context_key else None
+            agent_context_key = (
+                str(self.last_digit_statistician.get("context_key") or context_key)
+                if group == "statistician" and self.last_digit_statistician else context_key
+            )
+            context = self.context_stats.get(f"{agent_context_key}|{agent_id}") if agent_context_key else None
             rows.append({
                 "agent_id": agent_id,
                 "group": group,
