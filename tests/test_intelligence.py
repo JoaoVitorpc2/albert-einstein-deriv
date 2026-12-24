@@ -313,7 +313,17 @@ class EinsteinIntelligenceTests(unittest.TestCase):
 
     def test_ablation_accepts_zero_weight_placeholders_for_unready_direction_agents(self):
         row = _make_ablation_row(16)
+        row["agent_predictions"] = [
+            item for item in row["agent_predictions"]
+            if item["agent_id"] != "direction:1000"
+        ]
+        for agent_id in (
+            "direction:10", "direction:25", "direction:50",
+            "direction:75", "direction:100",
+        ):
+            row["agent_weights"][agent_id] = 0.2
         row["agent_weights"]["direction:1000"] = 0.0
+        _refresh_ablation_snapshot(row)
         report = contribution_report([row])
         self.assertEqual(report["reconstruction_status"], "MATCHED")
         self.assertEqual(report["samples"], 1)
