@@ -528,7 +528,7 @@ class ProfessorEinstein:
                 "lifetime_accuracy": (int(stats.get("correct", 0)) / int(stats["n"])) if int(stats.get("n", 0)) else None,
                 "lifetime_brier": (float(stats.get("brier_sum", 0.0)) / int(stats["n"])) if int(stats.get("n", 0)) else None,
                 "context_samples": int(context.get("n", 0)) if context else 0,
-                "teacher_weight": self.reliability_weight(agent_id, context_key),
+                "teacher_weight": self.reliability_weight(agent_id, agent_context_key),
                 "status": "AQUECIMENTO" if len(recent) < MIN_AGENT_SAMPLES else "AVALIADO",
             })
         return rows
