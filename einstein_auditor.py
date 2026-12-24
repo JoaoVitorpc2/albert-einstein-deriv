@@ -16,6 +16,7 @@ from typing import Any
 
 WINDOWS = (10, 25, 50, 75, 100, 1000)
 GROUPS = ("core", "direction", "counter")
+AUDIT_GROUPS = GROUPS + ("statistician",)
 MAX_AGENT_RECENT = 250
 MAX_PAIRED = 500
 MAX_MEMORY = 100
@@ -38,9 +39,9 @@ def _average(values: list[float]) -> float | None:
 
 
 class ProfessorEinstein:
-    """Avalia 18 agentes, memoria contextual, drift, challenger e resultados DEMO."""
+    """Avalia 18 agentes neurais + o especialista estatístico, memória e resultados DEMO."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self) -> None:
         self.agent_stats: dict[str, dict[str, Any]] = {
@@ -48,6 +49,9 @@ class ProfessorEinstein:
                 "n": 0, "correct": 0, "brier_sum": 0.0, "recent": []
             }
             for group in GROUPS for window in WINDOWS
+        }
+        self.agent_stats["statistician:0"] = {
+            "n": 0, "correct": 0, "brier_sum": 0.0, "recent": []
         }
         self.context_stats: dict[str, dict[str, Any]] = {}
         self.paired: deque[dict[str, Any]] = deque(maxlen=MAX_PAIRED)
@@ -71,9 +75,13 @@ class ProfessorEinstein:
         self.last_diagnosis = "Aguardando resultados suficientes para a primeira auditoria."
         self.last_audit_at: float | None = None
         self.last_context_key: str | None = None
+        self.last_digit_statistician: dict[str, Any] = {}
 
     @staticmethod
-    def context_key(symbol: str, digits: list[int], agents: list[dict[str, Any]]) -> str:
+    def context_key(
+        symbol: str, digits: list[int], agents: list[dict[str, Any]],
+        digit_statistician: dict[str, Any] | None = None,
+    ) -> str:
         """Agrupa cenarios amplos por contexto, sem tratar sequencias como deterministicas."""
         recent = [int(x) for x in digits[-30:] if isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 9]
         if len(recent) < 2:
@@ -103,9 +111,19 @@ class ProfessorEinstein:
             alignment = "DIVERGENT"
 
         bucket = lambda value, steps: max(0, min(steps, int(round(value * steps))))
+        statistician_context = (
+            digit_statistician.get("context_features", {})
+            if isinstance(digit_statistician, dict) else {}
+        )
+        regime = str(statistician_context.get("regime_status", "UNKNOWN"))[:12]
+        entropy_bucket = int(statistician_context.get("entropy_bucket", 0) or 0)
+        parity_bucket = int(statistician_context.get("parity_probability_bucket", 5) or 0)
+        shift_bucket = int(statistician_context.get("distribution_shift_bucket", 0) or 0)
+        dependence_bucket = int(statistician_context.get("autocorrelation_lag1_bucket", 5) or 0)
         return (
             f"{symbol}|odd{bucket(odd_ratio, 4)}|transition{bucket(transition, 4)}"
             f"|confidence{bucket(confidence, 4)}|spread{bucket(spread, 4)}|{alignment}"
+            f"|digitstat:{regime}:{entropy_bucket}:{parity_bucket}:{shift_bucket}:{dependence_bucket}"
         )
 
     def reliability_weight(self, agent_id: str, context_key: str | None = None) -> float:
@@ -163,7 +181,7 @@ class ProfessorEinstein:
                 continue
             agent_id = str(item.get("agent_id", ""))
             group = str(item.get("group", ""))
-            if agent_id not in self.agent_stats or group not in GROUPS:
+            if agent_id not in self.agent_stats or group not in AUDIT_GROUPS:
                 continue
             try:
                 p_even = float(item.get("p_even"))
@@ -221,6 +239,10 @@ class ProfessorEinstein:
             "decision": str(pending.get("decision", "WAIT")),
             "decision_probability": pending.get("decision_probability"),
             "actual_parity": "EVEN" if target_even else "ODD",
+            "digit_statistician": (
+                dict(pending["digit_statistician"])
+                if isinstance(pending.get("digit_statistician"), dict) else {}
+            ),
             "agent_predictions": [
                 {
                     "agent_id": str(item.get("agent_id", "")),
@@ -283,11 +305,19 @@ class ProfessorEinstein:
             "top_agents": top_agents,
             "weak_agents": weak_agents,
             "high_confidence_misses": high_confidence_misses[:8],
+            "digit_statistician": (
+                dict(pending["digit_statistician"])
+                if isinstance(pending.get("digit_statistician"), dict) else {}
+            ),
             "diagnosis": diagnosis,
             "evaluated_at": time.time(),
         }
         self.memory.appendleft(event)
         self.last_context_key = context_key
+        self.last_digit_statistician = (
+            dict(pending["digit_statistician"])
+            if isinstance(pending.get("digit_statistician"), dict) else {}
+        )
         self.last_diagnosis = diagnosis
         self.last_audit_at = event["evaluated_at"]
         return event
@@ -513,6 +543,7 @@ class ProfessorEinstein:
             "evaluated_forecasts": self.total_evaluated,
             "agent_count": len(self.agent_stats),
             "agent_metrics": rows,
+            "digit_statistician": self.last_digit_statistician,
             "best_agents": [x["agent_id"] for x in best],
             "agents_needing_review": [x["agent_id"] for x in weakest],
             "active_model": self.active_model,
@@ -600,6 +631,7 @@ class ProfessorEinstein:
             "last_diagnosis": self.last_diagnosis,
             "last_audit_at": self.last_audit_at,
             "last_context_key": self.last_context_key,
+            "last_digit_statistician": self.last_digit_statistician,
         }
 
     def load_dict(self, data: dict[str, Any]) -> None:
@@ -649,6 +681,7 @@ class ProfessorEinstein:
                     "p_even", "decision", "decision_probability", "actual_parity",
                     "agent_predictions", "council_p_even", "council_weight",
                     "baseline_p_even", "challenger_p_even", "agent_weights",
+                    "digit_statistician",
                 ):
                     if key in row:
                         restored_pair[key] = row[key]
@@ -692,3 +725,5 @@ class ProfessorEinstein:
             self.last_diagnosis = data["last_diagnosis"][:1000]
         self.last_audit_at = float(data["last_audit_at"]) if _finite(data.get("last_audit_at")) else None
         self.last_context_key = str(data["last_context_key"])[:300] if isinstance(data.get("last_context_key"), str) else None
+        saved_statistician = data.get("last_digit_statistician")
+        self.last_digit_statistician = dict(saved_statistician) if isinstance(saved_statistician, dict) else {}
