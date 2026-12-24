@@ -1945,9 +1945,11 @@
           evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
+        // Dispara a proposta imediatamente após receber a previsão do servidor,
+        // antes de renderizar painéis e históricos que não participam da execução.
+        if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);
         updateSavedForecastsFromTick(result);
         renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
-        if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);
       }
     });
     state.neuralQueue=task.catch(e=>{
@@ -2406,13 +2408,12 @@
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
     // A entrada usa exatamente a direção da previsão combinada do ensemble + Conselho.
     // A regra 4/6 já foi aplicada na geração da previsão; a execução só segue o sinal publicado.
-    // Proposal/buy/status compartilham o limite de 80 chamadas/min da Deriv.
-    // O intervalo de 2,5 s reserva margem para chamadas adicionais e variação de latência.
+    // Não existe mais espera artificial entre previsões. A trava de contrato/proposta
+    // acima impede duplicidade; se a Deriv aplicar rate limit, rateLimitUntil bloqueia
+    // novas solicitações pelo período informado pela proteção de conexão.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
     if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return;
     if(Date.now()<state.rateLimitUntil)return;
-    const tradeCooldownMs=2500;
-    if(Date.now()-state.lastTradeRequestAt<tradeCooldownMs)return;
     const maxLoss=Math.abs(Number($('maxLoss').value));
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){pauseBot('Limite de perda da sessão atingido.');return;}
     const step=Number(state.session.martingaleStep)||0;
