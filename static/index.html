@@ -936,11 +936,20 @@
         if(item.type)parts.push(String(item.type));
         if(Array.isArray(item.loc))parts.push(item.loc.map(String).join('.'));
         if(parts.length)return parts.join(' · ');
-        return fallback;
+        try{
+          const safe={};
+          for(const [key,val] of Object.entries(item)){
+            if(/token|authorization|password|secret|credential|input|headers/i.test(key))continue;
+            if(val===null||['string','number','boolean'].includes(typeof val))safe[key]=val;
+            else if(Array.isArray(val))safe[key]=val.map(read);
+            else if(typeof val==='object')safe[key]=read(val);
+          }
+          return Object.keys(safe).length?'Detalhes: '+JSON.stringify(safe):fallback;
+        }catch(_){return fallback;}
       }
       return fallback;
     }
-    return String(read(value)||fallback).replace(/Bearer\\s+\\S+/gi,'Bearer [oculto]').slice(0,500);
+    return String(read(value)||fallback).replace(/Bearer\s+\S+/gi,'Bearer [oculto]').slice(0,500);
   }
   function addLog(message,type='info'){
     const time=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
