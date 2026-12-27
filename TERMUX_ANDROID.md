@@ -60,7 +60,7 @@ http://127.0.0.1:8000
 Se a porta 8000 já estiver ocupada, inicie com outra porta:
 
 ~~~bash
-PORT=8001 bash scripts/termux-start.sh
+bash scripts/termux-start.sh 8001
 ~~~
 
 Nesse caso, abra http://127.0.0.1:8001.
