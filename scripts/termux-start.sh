@@ -1,9 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_DIR="$HOME/.local/share/albert-einstein-ai"
-PORT="\${PORT:-8000}"
+PORT=8000
+if [ "$#" -ge 1 ]; then
+  PORT="$1"
+fi
 
 if [[ ! -x "$PROJECT_DIR/.venv/bin/python" ]]; then
   echo "Ambiente não instalado. Execute primeiro: bash scripts/termux-install.sh"
