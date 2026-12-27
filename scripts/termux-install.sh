@@ -22,12 +22,10 @@ PYTHON="$PROJECT_DIR/.venv/bin/python"
 echo "[4/4] Instalando dependências compatíveis com Android..."
 "$PYTHON" -m pip install --upgrade pip setuptools wheel
 
-# O índice comunitário pode fornecer wheels compiladas para Termux.
-# Se não houver wheel compatível, Rust/Clang instalados acima permitem
-# que o pip tente compilar pydantic-core localmente.
+# Pydantic 2.13.5 é usado por compatibilidade com Python 3.14.
+# A extensão pydantic-core é compilada localmente quando não há wheel Android.
 ANDROID_API_LEVEL=24 "$PYTHON" -m pip install \
   --prefer-binary \
-  --extra-index-url https://termux-user-repository.github.io/pypi/ \
   -r "$PROJECT_DIR/requirements-termux.txt"
 
 echo "Verificando importações..."
