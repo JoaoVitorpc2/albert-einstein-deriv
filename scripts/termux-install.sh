@@ -26,6 +26,7 @@ echo "[4/4] Instalando dependências compatíveis com Android..."
 # A extensão pydantic-core é compilada localmente quando não há wheel Android.
 ANDROID_API_LEVEL=24 "$PYTHON" -m pip install \
   --prefer-binary \
+  --extra-index-url https://termux-user-repository.github.io/pypi/ \
   -r "$PROJECT_DIR/requirements-termux.txt"
 
 DATA_DIR="$HOME/.local/share/albert-einstein-ai"
