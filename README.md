@@ -231,3 +231,8 @@ O teste automatizado usa fluxos sintéticos para verificar o mecanismo de replay
 Even/Odd de um dígito pode ter comportamento próximo de aleatório. Uma sequência longa de pares, ímpares ou alternâncias não implica que a próxima ocorrência será diferente ou seguirá a sequência. Os indicadores servem para medir evidência histórica, não para transformar ruído em certeza. Como a compra agora segue apenas a direção emitida pela previsão, o bot pode operar mesmo quando os relatórios estatísticos ainda não demonstram vantagem.
 
 Não sou consultor financeiro. Teste somente em DEMO e considere que uma perda é possível mesmo quando os filtros estatísticos aprovam uma entrada.
+
+
+## Executar localmente no Android
+
+Para executar o painel sem hospedagem em nuvem, consulte o [guia de instalação no Android com Termux](TERMUX_ANDROID.md). Esse modo usa SQLite local e mantém a conexão DEMO pelo navegador; não é uma hospedagem 24 horas.
