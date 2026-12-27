@@ -28,22 +28,31 @@ ANDROID_API_LEVEL=24 "$PYTHON" -m pip install \
   --prefer-binary \
   -r "$PROJECT_DIR/requirements-termux.txt"
 
-echo "Verificando importações..."
+DATA_DIR="$HOME/.local/share/albert-einstein-ai"
+mkdir -p "$DATA_DIR"
+export NEURAL_STATE_PATH="$DATA_DIR/neural_state.json"
+export NEURAL_DB_PATH="$DATA_DIR/predictions.sqlite3"
+
+echo "Verificando importações e inicialização da API..."
 "$PYTHON" - <<'PY'
 import cryptography
 import fastapi
 import httpx
 import pydantic
 import uvicorn
+import main
+
+if main.NEURAL.db_backend != "sqlite":
+    raise SystemExit("O backend local SQLite não foi inicializado.")
 
 print("FastAPI:", fastapi.__version__)
 print("Uvicorn:", uvicorn.__version__)
 print("HTTPX:", httpx.__version__)
 print("Pydantic:", pydantic.__version__)
 print("Cryptography: OK")
+print("API:", main.app.title)
+print("Banco local:", main.NEURAL.db_backend)
 PY
-
-mkdir -p "$HOME/.local/share/albert-einstein-ai"
 echo
 echo "Instalação concluída."
 echo "Para iniciar: bash scripts/termux-start.sh"
