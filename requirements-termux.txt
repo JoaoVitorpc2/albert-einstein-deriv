@@ -1,0 +1,8 @@
+# Dependências para executar somente a API/painel local no Termux.
+# O modo local usa SQLite e conexão DEMO direta pelo navegador.
+# cryptography é instalada pelo pacote nativo python-cryptography do Termux.
+# psycopg e websockets são necessários apenas para o worker em nuvem.
+fastapi==0.115.12
+uvicorn==0.34.2
+httpx==0.28.1
+pydantic==2.13.5
