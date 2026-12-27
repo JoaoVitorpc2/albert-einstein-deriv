@@ -1,10 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
-if [[ -z "\${PREFIX:-}" || "$PREFIX" != "/data/data/com.termux/files/usr" ]]; then
+if ! command -v pkg >/dev/null 2>&1; then
   echo "Execute este instalador dentro do aplicativo Termux."
   exit 1
 fi
