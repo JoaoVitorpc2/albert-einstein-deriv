@@ -87,6 +87,32 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_samples"], 1)
         self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_accuracy"], 1.0)
 
+    def test_non_voting_statistician_cannot_change_voting_consensus_or_reliability(self):
+        voters = agent_rows(0.7)
+        statistician = {
+            "agent_id": "statistician:0",
+            "group": "statistician",
+            "window": 0,
+            "p_even": 0.01,
+            "vote": "ODD",
+        }
+        with_statistician = [*voters, statistician]
+        first = RegimeIntelligence("R_10").stage_forecast(1, [2, 3, 4], voters, 0.7, "EVEN")
+        second = RegimeIntelligence("R_10").stage_forecast(1, [2, 3, 4], with_statistician, 0.7, "EVEN")
+
+        self.assertAlmostEqual(
+            first["layers"]["live_forecasts"]["consensus"]["p_even"],
+            second["layers"]["live_forecasts"]["consensus"]["p_even"],
+        )
+        self.assertAlmostEqual(
+            first["layers"]["live_forecasts"]["ensemble_reliability"]["p_correct"],
+            second["layers"]["live_forecasts"]["ensemble_reliability"]["p_correct"],
+        )
+        self.assertAlmostEqual(
+            first["shift_metrics"]["agent_disagreement"]["score"],
+            second["shift_metrics"]["agent_disagreement"]["score"],
+        )
+
     def test_regime_shift_confirmation_requires_two_consecutive_strong_ticks(self):
         ria = RegimeIntelligence("R_10")
 
