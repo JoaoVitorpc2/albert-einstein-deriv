@@ -133,6 +133,18 @@ class TermuxHistoryRestoreTests(unittest.TestCase):
         self.assertEqual(env["PGPASSWORD"], "p@ss")
         self.assertEqual(env["PGSSLMODE"], "require")
 
+    def test_copy_json_line_round_trips_quotes_backslashes_and_unicode(self):
+        import base64
+
+        expected = {
+            "state_json": '{"weights":[0.1,0.2],"note":"aspas \\" e barra \\\\ e acento"}',
+            "symbol": "R_10",
+        }
+        encoded = base64.b64encode(
+            json.dumps(expected, ensure_ascii=False).encode("utf-8")
+        ).decode("ascii")
+        self.assertEqual(IMPORTER.decode_copy_json_line(encoded), expected)
+
     def test_importer_filters_the_selected_client_id_safely(self):
         self.assertEqual(IMPORTER.sql_text_literal("client'with-quote"), "'client''with-quote'")
         source = IMPORTER.stream_source_rows.__code__.co_consts
