@@ -111,6 +111,7 @@ class RegimeIntelligence:
         }
         self.agent_stats["statistician:0"] = _new_stats()
         self.regime_agent_stats: dict[str, dict[str, Any]] = {}
+        self.regime_layer_stats: dict[str, dict[str, Any]] = {}
         self.pending: dict[str, Any] | None = None
         self.total_staged = 0
         self.total_resolved = 0
@@ -143,9 +144,10 @@ class RegimeIntelligence:
             "layers": {name: _layer_summary(stats) for name, stats in self.layer_stats.items()},
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
-            "decision_effect": "DIAGNOSTIC_ONLY",
-            "influence_enabled": False,
+            "decision_effect": "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY",
+            "influence_enabled": True,
             "sample_gate_enabled": False,
+            "adaptive_policy": self.adaptive_policy([], [], 0.5, "WAIT"),
             "warning": "O monitor inicia no primeiro tick; a confiança aumenta somente com resultados observados.",
         }
 
@@ -163,6 +165,7 @@ class RegimeIntelligence:
 
     def _agent_feedback(self) -> dict[str, Any]:
         output: dict[str, Any] = {}
+        weight_map = self.adaptive_agent_weight_map()
         for agent_id, stats in self.agent_stats.items():
             global_summary = _layer_summary(stats)
             regime_key = f"{self.regime_id}|{agent_id}"
@@ -175,6 +178,8 @@ class RegimeIntelligence:
                 "regime_samples": regime_summary["samples"],
                 "regime_accuracy": regime_summary["lifetime_accuracy"],
                 "regime_brier": regime_summary["brier"],
+                "adaptive_weight_multiplier": float(weight_map.get(agent_id, 1.0)),
+                "influence_active": agent_id != "statistician:0",
                 "status": "REGIME_BASELINE_STARTING" if not regime_summary["samples"] else "REGIME_FEEDBACK_AVAILABLE",
             }
         return output
@@ -205,6 +210,10 @@ class RegimeIntelligence:
                 "window": max(0, int(item.get("window", 0) or 0)),
                 "p_even": float(probability),
                 "vote": str(item.get("vote", "NEUTRAL"))[:12],
+                "ria_weight_multiplier": (
+                    _clamp(float(item.get("ria_weight_multiplier")), 0.65, 1.35)
+                    if _finite(item.get("ria_weight_multiplier")) else 1.0
+                ),
             })
         return clean
 
@@ -407,6 +416,222 @@ class RegimeIntelligence:
                 self.alert_active = False
         return self.regime_id
 
+    @staticmethod
+    def _stats_brier(stats: Any) -> tuple[float, int]:
+        """Brier suavizado por evidência recente; ausência de dados usa 0,25."""
+        if not isinstance(stats, dict):
+            return 0.25, 0
+        n = max(0, int(stats.get("n", 0) or 0))
+        if n <= 0:
+            return 0.25, 0
+        brier_sum = float(stats.get("brier_sum", 0.0) or 0.0)
+        if not math.isfinite(brier_sum) or not 0.0 <= brier_sum <= float(n) + 1e-9:
+            return 0.25, 0
+        lifetime = _clamp(brier_sum / float(n))
+        recent_rows = stats.get("recent", [])
+        recent = [
+            float(row["brier"])
+            for row in recent_rows[-40:]
+            if isinstance(row, dict) and _finite(row.get("brier"))
+            and 0.0 <= float(row["brier"]) <= 1.0
+        ] if isinstance(recent_rows, list) else []
+        estimate = (
+            0.70 * lifetime + 0.30 * (math.fsum(recent) / len(recent))
+            if recent else lifetime
+        )
+        return _clamp(estimate), n
+
+    def _adaptive_multipliers(
+        self,
+        identifiers: list[str],
+        global_stats: dict[str, dict[str, Any]],
+        regime_stats: dict[str, dict[str, Any]],
+    ) -> dict[str, float]:
+        """Converte Brier prequential já observado em multiplicadores conservadores."""
+        unique_ids = list(dict.fromkeys(str(item) for item in identifiers if str(item)))
+        if not unique_ids:
+            return {}
+        estimates: dict[str, float] = {}
+        sample_counts: dict[str, int] = {}
+        for identifier in unique_ids:
+            global_brier, global_n = self._stats_brier(global_stats.get(identifier))
+            local_brier, local_n = self._stats_brier(
+                regime_stats.get(f"{self.regime_id}|{identifier}")
+            )
+            if local_n:
+                estimate = (8.0 * global_brier + float(local_n) * local_brier) / (8.0 + float(local_n))
+            else:
+                estimate = global_brier
+            estimates[identifier] = _clamp(estimate)
+            sample_counts[identifier] = global_n
+
+        reference_brier = math.fsum(estimates.values()) / len(estimates)
+        raw: dict[str, float] = {}
+        for identifier, estimate in estimates.items():
+            n = sample_counts[identifier]
+            maturity = float(n) / (float(n) + 4.0) if n else 0.0
+            log_skill = _clamp((reference_brier - estimate) * 2.5, -0.50, 0.50)
+            raw[identifier] = math.exp(log_skill * maturity)
+
+        raw_mean = math.fsum(raw.values()) / len(raw)
+        if not math.isfinite(raw_mean) or raw_mean <= 0.0:
+            return {identifier: 1.0 for identifier in unique_ids}
+        clipped = {
+            identifier: _clamp(value / raw_mean, 0.65, 1.35)
+            for identifier, value in raw.items()
+        }
+        clipped_mean = math.fsum(clipped.values()) / len(clipped)
+        if not math.isfinite(clipped_mean) or clipped_mean <= 0.0:
+            return {identifier: 1.0 for identifier in unique_ids}
+        return {
+            identifier: _clamp(value / clipped_mean, 0.65, 1.35)
+            for identifier, value in clipped.items()
+        }
+
+    def adaptive_agent_weight_map(self, agent_predictions: Any = None) -> dict[str, float]:
+        """Multiplicadores para os mesmos 18 agentes; o especialista não ganha voto."""
+        identifiers_by_group = {
+            group: [f"{group}:{window}" for window in WINDOWS]
+            for group in GROUPS
+        }
+        for row in self._clean_agents(agent_predictions):
+            group = row["group"]
+            if row["agent_id"] not in identifiers_by_group[group]:
+                identifiers_by_group[group].append(row["agent_id"])
+        output: dict[str, float] = {}
+        for identifiers in identifiers_by_group.values():
+            output.update(self._adaptive_multipliers(
+                identifiers, self.agent_stats, self.regime_agent_stats
+            ))
+        return output
+
+    def adaptive_layer_weights(self) -> dict[str, float]:
+        """Pesos normalizados das cinco camadas, aprendidos pelos próprios resultados."""
+        names = list(LAYER_NAMES[:-1])
+        multipliers = self._adaptive_multipliers(
+            names, self.layer_stats, self.regime_layer_stats
+        )
+        total = math.fsum(multipliers.values())
+        if not math.isfinite(total) or total <= 0.0:
+            return {name: 1.0 / len(names) for name in names}
+        return {name: multipliers[name] / total for name in names}
+
+    def adaptive_policy(
+        self,
+        history: list[int] | deque[int],
+        agent_predictions: Any,
+        base_probability: float,
+        decision: str,
+        *,
+        agent_weight_multipliers: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Overlay atual, calculado exclusivamente com feedback resolvido no passado."""
+        digits = [
+            int(value) for value in list(history)[-1000:]
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 9
+        ]
+        agents = self._clean_agents(agent_predictions)
+        base = _clamp(float(base_probability)) if _finite(base_probability) else 0.5
+        side = decision if decision in ("EVEN", "ODD", "WAIT") else "WAIT"
+        multipliers = self.adaptive_agent_weight_map(agents)
+        if isinstance(agent_weight_multipliers, dict):
+            for agent_id in multipliers:
+                supplied = agent_weight_multipliers.get(agent_id)
+                if _finite(supplied):
+                    multipliers[agent_id] = _clamp(float(supplied), 0.65, 1.35)
+
+        group_probabilities: dict[str, float] = {}
+        group_mix = {"core": 0.60, "direction": 0.20, "counter": 0.20}
+        for group in GROUPS:
+            rows = [row for row in agents if row["group"] == group]
+            weighted = [
+                (float(row["p_even"]), float(multipliers.get(row["agent_id"], 1.0)))
+                for row in rows
+            ]
+            total = math.fsum(weight for _, weight in weighted)
+            if weighted and math.isfinite(total) and total > 0.0:
+                group_probabilities[group] = _clamp(
+                    math.fsum(probability * weight for probability, weight in weighted) / total
+                )
+
+        available_mix = {group: group_mix[group] for group in group_probabilities}
+        mix_total = math.fsum(available_mix.values())
+        agent_probability = (
+            _clamp(math.fsum(group_probabilities[group] * available_mix[group]
+                             for group in group_probabilities) / mix_total)
+            if mix_total > 0.0 else base
+        )
+
+        distribution = _distribution(digits[-100:])
+        layer_probabilities = {
+            "parity": _p_even(digits[-25:]),
+            "digit_distribution": _clamp(math.fsum(distribution[::2])),
+            "transition": self._transition_probability(digits),
+            "consensus": (
+                _clamp(math.fsum(float(row["p_even"]) for row in agents if row["group"] in GROUPS)
+                       / max(1, sum(row["group"] in GROUPS for row in agents)))
+                if any(row["group"] in GROUPS for row in agents) else base
+            ),
+            "ensemble": base,
+        }
+        layer_weights = self.adaptive_layer_weights()
+        layer_probability = _clamp(math.fsum(
+            layer_probabilities[name] * layer_weights[name] for name in layer_probabilities
+        ))
+
+        resolved_n = max(0, int(self.total_resolved))
+        overlay_strength = 0.05 + 0.20 * (
+            float(resolved_n) / (float(resolved_n) + 8.0)
+        )
+        target_probability = _clamp(0.65 * agent_probability + 0.35 * layer_probability)
+        blended_probability = _clamp(
+            (1.0 - overlay_strength) * base + overlay_strength * target_probability
+        )
+
+        reliability_stats = self.layer_stats["ensemble_reliability"]
+        reliability_n = max(0, int(reliability_stats.get("n", 0) or 0))
+        reliability_correct = max(0, int(reliability_stats.get("correct", 0) or 0))
+        reliability_posterior = float(reliability_correct + 2) / float(reliability_n + 4)
+        reliability_maturity = float(reliability_n) / (float(reliability_n) + 8.0)
+        target_scale = _clamp(0.75 + 0.50 * reliability_posterior, 0.75, 1.15)
+        confidence_scale = 1.0 + reliability_maturity * (target_scale - 1.0)
+        adjusted = _clamp(
+            0.5 + (blended_probability - 0.5) * confidence_scale,
+            0.000001, 0.999999,
+        )
+        direction_locked = False
+        if side == "EVEN" and adjusted < 0.5000001:
+            adjusted, direction_locked = 0.5000001, True
+        elif side == "ODD" and adjusted > 0.4999999:
+            adjusted, direction_locked = 0.4999999, True
+
+        return {
+            "enabled": True,
+            "status": "ADAPTIVE_FROM_FIRST_FEEDBACK" if resolved_n else "LIVE_PRIOR_NO_FEEDBACK_YET",
+            "decision_effect": "ADAPTIVE_AGENT_WEIGHTS_AND_PROBABILITY",
+            "prequential_only": True,
+            "resolved_samples": resolved_n,
+            "regime_id": self.regime_id,
+            "agent_weight_multipliers": multipliers,
+            "layer_weights": layer_weights,
+            "group_probabilities": group_probabilities,
+            "agent_probability": agent_probability,
+            "layer_probabilities": layer_probabilities,
+            "layer_probability": layer_probability,
+            "target_probability": target_probability,
+            "base_probability": base,
+            "blended_probability": blended_probability,
+            "adjusted_probability": adjusted,
+            "overlay_strength": overlay_strength,
+            "reliability_samples": reliability_n,
+            "reliability_accuracy_posterior": reliability_posterior,
+            "confidence_scale": confidence_scale,
+            "direction_locked_to_quorum": direction_locked,
+            "quorum_direction": side,
+            "weight_bounds": [0.65, 1.35],
+            "note": "Probabilidades e pesos são atualizados somente após o sucessor exato observado; o quórum direcional 4/6 permanece intacto.",
+        }
+
     def stage_forecast(
         self,
         seq: int,
@@ -414,6 +639,8 @@ class RegimeIntelligence:
         agent_predictions: Any,
         ensemble_probability: float,
         decision: str,
+        *,
+        applied_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Analyse immediately and freeze layer/agent forecasts for the next tick."""
         if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1 or seq <= self.last_seq:
@@ -426,6 +653,11 @@ class RegimeIntelligence:
         agents = self._clean_agents(agent_predictions)
         ensemble_p = float(ensemble_probability) if _finite(ensemble_probability) else 0.5
         ensemble_p = _clamp(ensemble_p)
+        policy_snapshot = (
+            dict(applied_policy)
+            if isinstance(applied_policy, dict) and applied_policy.get("enabled") is True
+            else self.adaptive_policy(digits, agents, ensemble_p, decision)
+        )
         if self.pending is not None:
             self.total_unpaired += 1
             self.pending = None
@@ -482,6 +714,7 @@ class RegimeIntelligence:
             "layer_forecasts": dict(layer_forecasts),
             "reliability_forecast": reliability_p,
             "agent_predictions": [dict(item) for item in agents],
+            "adaptive_policy": policy_snapshot,
         }
         self.last_seq = int(seq)
         self.total_staged += 1
@@ -519,12 +752,13 @@ class RegimeIntelligence:
             },
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
-            "decision_effect": "DIAGNOSTIC_ONLY",
-            "influence_enabled": False,
+            "adaptive_policy": policy_snapshot,
+            "decision_effect": "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY",
+            "influence_enabled": True,
             "sample_gate_enabled": False,
             "warning": (
-                "O RIA analisa desde o primeiro tick. Alertas são sinais de mudança, "
-                "não prova de previsibilidade nem autorização para operar."
+                "O RIA adapta pesos e probabilidade desde o primeiro tick. Cada atualização "
+                "usa somente resultados do sucessor exato já observado; o quórum 4/6 é preservado."
             ),
         }
         self.last_report = report
@@ -543,6 +777,7 @@ class RegimeIntelligence:
             return None
         target_even = actual_digit % 2 == 0
         target = 1.0 if target_even else 0.0
+        regime_id = str(pending.get("regime_id") or self.regime_id)
         layer_results: dict[str, Any] = {}
         for name, probability in pending["layer_forecasts"].items():
             p = _clamp(float(probability))
@@ -551,6 +786,10 @@ class RegimeIntelligence:
             log_loss = -math.log(safe_p if target_even else 1.0 - safe_p)
             hit = int((p >= 0.5) == target_even)
             self._record_stats(self.layer_stats[name], hit, brier, log_loss)
+            regime_layer_key = f"{regime_id}|{name}"
+            if regime_layer_key not in self.regime_layer_stats:
+                self.regime_layer_stats[regime_layer_key] = _new_stats()
+            self._record_stats(self.regime_layer_stats[regime_layer_key], hit, brier, log_loss)
             layer_results[name] = {"p_even": p, "hit": bool(hit), "brier": brier, "log_loss": log_loss}
 
         reliability_p = _clamp(float(pending.get("reliability_forecast", 0.5)))
@@ -578,7 +817,6 @@ class RegimeIntelligence:
         }
 
         agent_results: dict[str, Any] = {}
-        regime_id = str(pending.get("regime_id") or self.regime_id)
         for item in pending.get("agent_predictions", []):
             agent_id = str(item["agent_id"])
             p = _clamp(float(item["p_even"]))
@@ -595,7 +833,12 @@ class RegimeIntelligence:
                     self.regime_agent_stats.pop(next(iter(self.regime_agent_stats)))
                 self.regime_agent_stats[regime_key] = _new_stats()
             self._record_stats(self.regime_agent_stats[regime_key], hit, brier, log_loss)
-            agent_results[agent_id] = {"hit": bool(hit), "brier": brier, "p_even": p}
+            agent_results[agent_id] = {
+                "hit": bool(hit),
+                "brier": brier,
+                "p_even": p,
+                "ria_weight_multiplier": float(item.get("ria_weight_multiplier", 1.0)),
+            }
 
         self.total_resolved += 1
         self.pending = None
@@ -608,6 +851,9 @@ class RegimeIntelligence:
             "layers": layer_results,
             "agents": agent_results,
             "agent_count": len(agent_results),
+            "adaptive_policy_used": pending.get("adaptive_policy", {}),
+            "adaptive_weights_after_resolution": self.adaptive_agent_weight_map(),
+            "adaptive_layer_weights_after_resolution": self.adaptive_layer_weights(),
         }
         return self.last_resolution
 
@@ -672,12 +918,13 @@ class RegimeIntelligence:
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
             "prequential_training_from_seed": False,
-            "decision_effect": "DIAGNOSTIC_ONLY",
-            "influence_enabled": False,
+            "adaptive_policy": self.adaptive_policy(digits, [], 0.5, "WAIT"),
+            "decision_effect": "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY",
+            "influence_enabled": True,
             "sample_gate_enabled": False,
             "warning": (
-                "O contexto histórico é analisado imediatamente, mas não é usado "
-                "como previsão ao vivo nem pontuado como feedback prequential."
+                "O contexto histórico é analisado imediatamente, sem fabricar resultados. "
+                "O aprendizado adaptativo começa no primeiro sucessor observado ao vivo."
             ),
         }
         return {
@@ -695,6 +942,12 @@ class RegimeIntelligence:
         })
         report["agent_feedback"] = self._agent_feedback()
         report["prequential"] = self._prequential_summary()
+        if not isinstance(report.get("adaptive_policy"), dict):
+            report["adaptive_policy"] = self.adaptive_policy(
+                list(self.history_tail), [], 0.5, "WAIT"
+            )
+        report["decision_effect"] = "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY"
+        report["influence_enabled"] = True
         report["regime_id"] = self.regime_id
         report["regime_number"] = self.regime_number
         report["total_resolved"] = self.total_resolved
@@ -712,6 +965,7 @@ class RegimeIntelligence:
             "layer_stats": self.layer_stats,
             "agent_stats": self.agent_stats,
             "regime_agent_stats": self.regime_agent_stats,
+            "regime_layer_stats": self.regime_layer_stats,
             "pending": self.pending,
             "total_staged": self.total_staged,
             "total_resolved": self.total_resolved,
@@ -756,6 +1010,11 @@ class RegimeIntelligence:
             for key, raw in list(saved_regime.items())[-MAX_REGIME_AGENT_ROWS:]:
                 if isinstance(key, str):
                     self.regime_agent_stats[key[:180]] = self._validated_stats(raw)
+        saved_regime_layers = data.get("regime_layer_stats", {})
+        if isinstance(saved_regime_layers, dict):
+            for key, raw in list(saved_regime_layers.items())[-MAX_REGIME_AGENT_ROWS:]:
+                if isinstance(key, str):
+                    self.regime_layer_stats[key[:180]] = self._validated_stats(raw)
         pending = data.get("pending")
         if isinstance(pending, dict):
             try:
@@ -778,6 +1037,10 @@ class RegimeIntelligence:
                         "layer_forecasts": valid_layers,
                         "reliability_forecast": reliability,
                         "agent_predictions": agents,
+                        "adaptive_policy": (
+                            dict(pending.get("adaptive_policy"))
+                            if isinstance(pending.get("adaptive_policy"), dict) else {}
+                        ),
                     }
             except (KeyError, TypeError, ValueError, OverflowError):
                 self.pending = None
