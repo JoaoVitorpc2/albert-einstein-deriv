@@ -375,6 +375,7 @@ class RunnerStatusRequest(BaseModel):
     runner_id: str = Field(min_length=32, max_length=64)
     control_token: str = Field(min_length=32, max_length=160)
     since_event_seq: int = Field(default=0, ge=0)
+    include_neural: bool = Field(default=False)
 
 
 class RunnerWorkerLeaseRequest(BaseModel):
@@ -5112,9 +5113,11 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
                 "details": result_details if isinstance(result_details, dict) else {},
             })
         session_state["trade_results"] = trade_results
-        # Estado do worker, cursor do journal e previsão neural são lidos sob o mesmo lock.
-        neural_sync = NEURAL.runner_sync_snapshot(
-            item["client_id"], item["symbol"], forecast_limit=40
+        # O snapshot neural completo só é montado na restauração inicial solicitada
+        # pelo painel. Polls normais não competem pelo lock usado nos ticks.
+        neural_sync = (
+            NEURAL.runner_sync_snapshot(item["client_id"], item["symbol"], forecast_limit=40)
+            if payload.include_neural else None
         )
     return JSONResponse(
         content={
