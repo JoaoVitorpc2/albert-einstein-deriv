@@ -488,7 +488,7 @@ class EinsteinEngineTests(unittest.TestCase):
         reason = main._trade_block_reason(**base)
         self.assertIn("Previsão final disponível: PAR", reason)
         self.assertIn("diagnósticos, não vetos", reason)
-        self.assertNotIn("Brier", reason)
+        self.assertIn("Brier, Máquina do Tempo e Arena são diagnósticos, não vetos", reason)
         self.assertNotIn("EV Gate", reason)
 
         base["decision"] = "WAIT"
