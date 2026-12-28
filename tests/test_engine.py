@@ -389,6 +389,96 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(restored_default.brier_policy_initialized)
         self.assertFalse(restored_default.require_brier_improvement)
 
+    def test_process_tick_eligibility_uses_quorum_without_ev_brier_or_50_sample_gate(self):
+        from unittest.mock import patch
+
+        session = main.NeuralSession(
+            self.client_id, self.symbol,
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.require_brier_improvement = True
+        session.brier_policy_initialized = True
+
+        agent_predictions = [
+            {
+                "agent_id": f"{group}:{window}",
+                "group": group,
+                "window": window,
+                "p_even": 0.75,
+                "vote": "EVEN",
+            }
+            for group in ("core", "direction", "counter")
+            for window in main.WINDOWS
+        ]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.75,
+                "p_odd": 0.25,
+                "vote": "EVEN",
+                "samples": 0,
+                "ensemble_weight": 1.0 / 6.0,
+                "specialization": "test",
+                "feature_scales": [],
+            }
+            for window in main.WINDOWS
+        ]
+        shadow = {
+            "direction": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                          "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "counter": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                        "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "comparison": {"alignment": "NEUTRAL", "consensus": "WAIT"},
+        }
+        ensemble = {
+            "p_even": 0.75,
+            "p_odd": 0.25,
+            "confidence": 0.75,
+            "decision": "EVEN",
+            "votes_even": 4,
+            "votes_odd": 2,
+            "votes_neutral": 0,
+            "votes_required": 4,
+            "vote_agreement": 4.0 / 6.0,
+            "decision_probability": 0.75,
+            "active_windows": 6,
+            "full_ensemble": True,
+            "weights": {str(window): 1.0 / 6.0 for window in main.WINDOWS},
+            "professor": {
+                "context_key": "test-context",
+                "agent_predictions": agent_predictions,
+                "baseline_p_even": 0.75,
+                "challenger_p_even": 0.76,
+                "agent_weights": {},
+                "active_model": "baseline",
+            },
+            "digit_analyst": {"forecast": {"combined_p_even": 0.75}},
+            "digit_statistician": {},
+        }
+
+        with (
+            patch.object(session, "_module_predictions", return_value=modules),
+            patch.object(session, "_shadow_predictions", return_value=shadow),
+            patch.object(session, "_predict_ensemble", return_value=ensemble),
+            patch.object(session, "_math_guard", return_value=True),
+            patch.object(
+                session, "_live_intelligence_report",
+                return_value={"ev_reference": {"ready": False, "reason": "sem evidência"}},
+            ),
+        ):
+            result = session.process_tick(1, 2)
+
+        self.assertEqual(session.ensemble_n, 0)
+        self.assertTrue(result["math_guard"]["ok"])
+        self.assertEqual(result["ensemble"]["decision"], "EVEN")
+        self.assertTrue(result["eligible_for_demo_trade"])
+        self.assertFalse(result["ev_evidence_ready"])
+        self.assertTrue(result["statistical_diagnostics_can_veto"] is False)
+        self.assertIn("Previsão final disponível: PAR", result["trade_block_reason"])
+        self.assertNotIn("EV Gate", result["trade_block_reason"])
+
     def test_trade_block_reason_has_no_statistical_warmup_or_brier_or_ev_veto(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
