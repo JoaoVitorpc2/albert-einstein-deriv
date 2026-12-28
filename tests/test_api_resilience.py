@@ -19,6 +19,7 @@ class ApiResilienceTests(unittest.TestCase):
             "/api/neural/tick",
             "/api/neural/tick_batch",
             "/api/neural/state",
+            "/api/neural/restore_client",
             "/api/neural/settings",
             "/api/neural/forecasts",
             "/api/neural/trade_result",
