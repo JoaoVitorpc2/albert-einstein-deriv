@@ -70,16 +70,18 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
 
-    def test_worker_generates_a_prediction_event_for_every_processed_tick(self):
+    def test_worker_processes_ticks_without_logging_predictions_as_events(self):
         tick = source_block(
             RUNNER,
-            "async def handle_tick(self, tick:",
+            "async def handle_tick(",
             "def _observe_trade_task",
         )
-        self.assertIn('self.record_event(\n            "PREDICTION"', tick)
-        self.assertIn('state["lastPrediction"] = prediction', tick)
         self.assertIn('await self.api_post("/api/neural/tick"', tick)
-        self.assertNotIn("lastPredictionEventAt", tick)
+        self.assertIn('state["lastPrediction"] = prediction', tick)
+        self.assertIn('"worker_arrival_interval_ms": arrival_interval_ms', tick)
+        self.assertIn('"worker_queue_wait_ms": queue_wait_ms', tick)
+        self.assertNotIn('"PREDICTION"', tick)
+        self.assertNotIn("lastPredictionEventAt", RUNNER)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", RUNNER)
 
     def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
@@ -93,55 +95,57 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
 
-    def test_worker_synchronizes_prediction_trade_state_and_event_history_every_two_seconds(self):
+    def test_cloud_panel_uses_live_websocket_instead_of_fast_snapshot_polling(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn("CONTROL_POLL_SECONDS = 2.0", RUNNER)
-        self.assertIn("setInterval(()=>pollServerRunner(false),250)", UI)
-        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", UI)
-        self.assertIn("const runnerEventCursor=state.lastRunnerEventRunnerId===String(state.cloudRunner.runnerId||'')", UI)
-        self.assertIn("syncCredentials.since_event_seq=runnerEventCursor", UI)
-        self.assertIn("payload.neural_sync", UI)
+        self.assertIn('@app.websocket("/ws/runner/{runner_id}")', backend)
+        self.assertIn("_broadcast_runner_stream(payload.runner_id, live_message)", backend)
+        self.assertIn("WebSocketDisconnect", backend)
+        self.assertIn("worker_arrival_interval_ms", backend)
+        self.assertIn("server_processing_ms", backend)
+        self.assertIn("persistence_ms", backend)
         self.assertIn("def runner_sync_snapshot(", backend)
         self.assertIn('"forecast_history": forecasts', backend)
         self.assertIn('"last_prediction": previous', backend)
         self.assertIn('"operation_prequential":', backend)
-        self.assertIn("CREATE TABLE IF NOT EXISTS runner_events", backend)
-        self.assertIn("since_event_seq: int = Field(default=0, ge=0)", backend)
-        self.assertIn('"event_seq": event_seq', backend)
-        self.assertIn('session_state["events"] = synced_events', backend)
-        self.assertIn('"persisted_event_seq": persisted_event_seq', backend)
+        self.assertIn('setInterval(()=>pollServerRunner(false),5000)', UI)
+        self.assertIn("startRunnerLiveStream()", UI)
+        self.assertIn("applyLiveRunnerPrediction(payload)", UI)
+        self.assertNotIn("setInterval(()=>pollServerRunner(false),250)", UI)
+        self.assertIn("function renderTickTelemetry(timing,seq)", UI)
 
-    def test_trade_pipeline_does_not_block_tick_ingestion_and_rejects_stale_signal(self):
+    def test_worker_receives_ticks_while_neural_processing_runs_in_order(self):
+        stream = source_block(
+            RUNNER,
+            "async def stream_loop(self)",
+            "async def handle_tick(",
+        )
+        processor = source_block(
+            RUNNER,
+            "async def _tick_processing_loop(self)",
+            "async def stream_loop(self)",
+        )
         tick = source_block(
             RUNNER,
-            "async def handle_tick(self, tick:",
-            "def settings(self)",
+            "async def handle_tick(",
+            "def _observe_trade_task",
         )
         trade = source_block(
             RUNNER,
             "async def maybe_trade(self, result:",
             "async def _pause_on_server",
         )
-        self.assertIn("asyncio.create_task(", tick)
-        self.assertIn("self.trade_task", tick)
-        self.assertNotIn("await self.maybe_trade(", tick)
-        self.assertNotIn("await self.update(", tick)
-        control = source_block(
-            RUNNER,
-            "async def stream_loop(self)",
-            "async def handle_tick(self, tick:",
-        )
-        self.assertIn("await self.update(", control)
-        self.assertLess(control.index("await self.update("), control.index("lease = await self.get_lease()"))
-        self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
+        self.assertIn("asyncio.create_task(self._tick_processing_loop())", stream)
+        self.assertIn("self.tick_queue.put_nowait(", stream)
+        self.assertIn("await self.handle_tick(", processor)
+        self.assertIn("self.tick_queue.task_done()", processor)
+        self.assertIn("await self.api_post(\"/api/neural/tick\"", tick)
+        self.assertIn('"deriv_epoch": deriv_epoch', tick)
+        self.assertIn('"deriv_tick_id": tick_id', tick)
+        self.assertIn('"worker_received_at": received_at', tick)
         self.assertIn("self.seq != prediction_seq", trade)
+        self.assertIn("latest_received_tick_counter", trade)
         self.assertIn("Cotação descartada: chegou um novo tick antes da compra", trade)
-        self.assertIn('state["lastTradeSeq"] = prediction_seq', trade)
         self.assertEqual(trade.count("await self.get_lease()"), 1)
-        self.assertLess(
-            trade.index('"proposal": 1'),
-            trade.index("lease = await self.get_lease()"),
-        )
 
     def test_browser_never_reuses_previous_forecast_after_settlement(self):
         settlement = source_block(
@@ -172,25 +176,24 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("frozen_agent_p_win_vs_settled_contract_outcome", auditor)
         self.assertIn("operation_weight_multipliers", (ROOT / "main.py").read_text(encoding="utf-8"))
 
-    def test_two_second_poll_never_dispatches_a_purchase_by_itself(self):
-        polling = source_block(
-            UI,
-            "async function pollServerRunner(forceNeural=false){",
-            "async function restoreServerRunner(){",
-        )
-        self.assertIn("apiPost('/api/runner/status'", polling)
-        self.assertIn("applyNeuralSnapshot(payload.neural_sync)", polling)
-        self.assertNotIn("maybeRequestTrade(", polling)
-        self.assertIn("setInterval(()=>pollServerRunner(false),250)", UI)
-        # A compra permanece associada a uma previsão nova, não ao temporizador.
-        purchase = source_block(
-            UI,
-            "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
-        )
-        self.assertIn("predictionSeq<=state.lastTradeTick", purchase)
-        self.assertIn("state.activeContract", purchase)
-        self.assertIn("state.pendingSettlement", purchase)
+    def test_purchase_history_contains_only_purchase_events_and_results_are_separate(self):
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn('"TRADE_OPENED"', backend)
+        self.assertIn('"ENTRY_REJECTED"', backend)
+        self.assertIn('{"TRADE_SETTLED"}', backend)
+        self.assertIn('event_type IN ({placeholders})', backend)
+        self.assertIn('event_type=\'TRADE_SETTLED\'', backend)
+        self.assertIn('session_state["trade_results"] = trade_results', backend)
+        self.assertIn("RUNNER_PURCHASE_EVENT_TYPES=new Set(['TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED'])", UI)
+        self.assertIn('id="purchaseHistoryTab"', UI)
+        self.assertIn('id="tradeResultsTab"', UI)
+        self.assertIn('id="tradeResultsPane"', UI)
+        self.assertIn("function addPurchaseLog(", UI)
+        self.assertIn("function renderTradeResults(incoming)", UI)
+        self.assertIn("loadTradeResults();renderTradeResults(state.tradeResults)", UI)
+        add_log = source_block(UI, "function addLog(message,type='info'){", "function escapeHtml")
+        self.assertIn("state.systemLog.unshift", add_log)
+        self.assertNotIn("$('eventLog')", add_log)
 
     def test_termux_forecast_restore_is_attempted_before_neural_seed(self):
         restore = UI.index('apiPost("/api/neural/restore_client"')
