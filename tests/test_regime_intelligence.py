@@ -1,0 +1,197 @@
+import math
+import random
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import main
+from regime_intelligence import RegimeIntelligence
+
+
+def agent_rows(probability=0.7):
+    rows = []
+    for group in ("core", "direction", "counter"):
+        for window in (10, 25, 50, 75, 100, 1000):
+            rows.append({
+                "agent_id": f"{group}:{window}",
+                "group": group,
+                "window": window,
+                "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD",
+            })
+    return rows
+
+
+class RegimeIntelligenceTests(unittest.TestCase):
+    def test_monitor_starts_on_first_tick_without_sample_gate(self):
+        ria = RegimeIntelligence("R_10")
+        report = ria.stage_forecast(1, [7], [], 0.5, "WAIT")
+
+        self.assertTrue(report["monitoring_active"])
+        self.assertTrue(report["monitoring_started_without_sample_gate"])
+        self.assertFalse(report["sample_gate_enabled"])
+        self.assertEqual(report["history_samples"], 1)
+        self.assertEqual(report["status"], "EARLY_MONITORING")
+        self.assertEqual(report["prequential"]["pending_seq"], 1)
+        self.assertEqual(report["prequential"]["resolved"], 0)
+
+    def test_all_six_layers_are_frozen_then_scored_only_by_successor(self):
+        ria = RegimeIntelligence("R_10")
+        agents = agent_rows(0.8)
+        report = ria.stage_forecast(10, [2, 4, 6, 8, 1], agents, 0.8, "EVEN")
+
+        self.assertEqual(
+            set(report["layers"]["live_forecasts"]),
+            {"parity", "digit_distribution", "transition", "consensus", "ensemble", "ensemble_reliability"},
+        )
+        for name in ("parity", "digit_distribution", "transition", "consensus", "ensemble"):
+            forecast = report["layers"]["live_forecasts"][name]
+            self.assertTrue(math.isfinite(forecast["p_even"]))
+            self.assertAlmostEqual(forecast["p_even"] + forecast["p_odd"], 1.0)
+            self.assertEqual(ria.layer_stats[name]["n"], 0)
+
+        # Modifying caller-owned rows after staging must not change the frozen forecast.
+        agents[0]["p_even"] = 0.01
+        resolution = ria.resolve_pending(11, 8)
+
+        self.assertIsNotNone(resolution)
+        self.assertEqual(resolution["forecast_seq"], 10)
+        self.assertEqual(resolution["resolved_seq"], 11)
+        self.assertEqual(ria.layer_stats["parity"]["n"], 1)
+        self.assertEqual(ria.layer_stats["ensemble"]["n"], 1)
+        self.assertEqual(ria.layer_stats["ensemble_reliability"]["n"], 1)
+        self.assertEqual(ria.agent_stats["core:10"]["n"], 1)
+        self.assertEqual(ria.agent_stats["core:10"]["correct"], 1)
+        self.assertEqual(ria.total_resolved, 1)
+
+    def test_every_original_agent_receives_regime_feedback_from_start(self):
+        ria = RegimeIntelligence("R_100")
+        report = ria.stage_forecast(1, [1], agent_rows(), 0.7, "EVEN")
+        feedback = report["agent_feedback"]
+
+        self.assertEqual(len([key for key in feedback if key != "statistician:0"]), 18)
+        for agent_id in (
+            "core:10", "core:25", "core:50", "core:75", "core:100", "core:1000",
+            "direction:10", "direction:25", "direction:50", "direction:75", "direction:100", "direction:1000",
+            "counter:10", "counter:25", "counter:50", "counter:75", "counter:100", "counter:1000",
+        ):
+            self.assertIn(agent_id, feedback)
+            self.assertEqual(feedback[agent_id]["regime_samples"], 0)
+            self.assertEqual(feedback[agent_id]["status"], "REGIME_BASELINE_STARTING")
+
+        ria.resolve_pending(2, 2)
+        next_report = ria.stage_forecast(2, [1, 2], agent_rows(0.8), 0.8, "EVEN")
+        self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_samples"], 1)
+        self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_accuracy"], 1.0)
+
+    def test_non_successor_tick_discards_without_scoring(self):
+        ria = RegimeIntelligence("R_10")
+        ria.stage_forecast(4, [2, 3, 4], agent_rows(), 0.7, "EVEN")
+
+        result = ria.resolve_pending(6, 8)
+
+        self.assertIsNone(result)
+        self.assertIsNone(ria.pending)
+        self.assertEqual(ria.total_resolved, 0)
+        self.assertEqual(ria.total_unpaired, 1)
+        self.assertEqual(ria.layer_stats["ensemble"]["n"], 0)
+        self.assertEqual(ria.agent_stats["core:10"]["n"], 0)
+
+    def test_feedback_is_prequential_and_serializable_with_pending_forecast(self):
+        ria = RegimeIntelligence("R_10")
+        ria.stage_forecast(1, [2, 3, 4], agent_rows(0.75), 0.75, "EVEN")
+        ria.resolve_pending(2, 8)
+        ria.stage_forecast(2, [2, 3, 4, 8], agent_rows(0.65), 0.65, "EVEN")
+
+        restored = RegimeIntelligence("R_10")
+        restored.load_dict(ria.to_dict())
+
+        self.assertEqual(restored.total_resolved, 1)
+        self.assertEqual(restored.layer_stats["ensemble"]["n"], 1)
+        self.assertEqual(restored.pending["seq"], 2)
+        resolution = restored.resolve_pending(3, 7)
+        self.assertIsNotNone(resolution)
+        self.assertEqual(restored.layer_stats["ensemble"]["n"], 2)
+
+    def test_all_scores_remain_finite_and_bounded_on_adversarial_histories(self):
+        ria = RegimeIntelligence("R_10")
+        rng = random.Random(20261228)
+        history = []
+        for seq in range(1, 400):
+            if seq % 3:
+                digit = rng.randrange(10)
+            else:
+                digit = 8
+            history.append(digit)
+            report = ria.stage_forecast(
+                seq, history[-1000:], agent_rows(0.95 if seq % 2 else 0.05),
+                0.95 if seq % 2 else 0.05,
+                "EVEN" if seq % 2 else "ODD",
+            )
+            score = report["change_score"]
+            confidence = report["confidence"]
+            self.assertTrue(math.isfinite(score))
+            self.assertTrue(math.isfinite(confidence))
+            self.assertGreaterEqual(score, 0.0)
+            self.assertLessEqual(score, 1.0)
+            self.assertGreaterEqual(confidence, 0.0)
+            self.assertLessEqual(confidence, 1.0)
+            if seq < 399:
+                ria.resolve_pending(seq + 1, rng.randrange(10))
+
+    def test_neural_session_exposes_ria_and_scores_exact_next_tick(self):
+        session = main.NeuralSession(
+            "ria-integration-test", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        first = session.process_tick(1, 4)
+        self.assertTrue(first["regime_intelligence"]["monitoring_active"])
+        self.assertFalse(first["regime_intelligence"]["sample_gate_enabled"])
+        self.assertEqual(first["regime_intelligence"]["prequential"]["pending_seq"], 1)
+        self.assertIn("regime_intelligence", first["professor"])
+
+        second = session.process_tick(2, 7)
+        ria = second["regime_intelligence"]
+        self.assertEqual(ria["prequential"]["resolved"], 1)
+        self.assertEqual(ria["prequential"]["pending_seq"], 2)
+        self.assertEqual(ria["layers"]["parity"]["samples"], 1)
+        self.assertEqual(ria["layers"]["ensemble"]["samples"], 1)
+        self.assertIn("core:10", ria["agent_feedback"])
+        self.assertIn("regime_intelligence", second["professor"])
+
+    def test_neural_session_gap_discards_ria_pending_forecast(self):
+        session = main.NeuralSession(
+            "ria-gap-test", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.process_tick(1, 4)
+        gap = session.process_tick(3, 7)
+
+        self.assertEqual(gap["regime_intelligence"]["prequential"]["resolved"], 0)
+        self.assertEqual(gap["regime_intelligence"]["prequential"]["unpaired"], 1)
+        self.assertEqual(gap["regime_intelligence"]["prequential"]["pending_seq"], 3)
+        self.assertEqual(gap["regime_intelligence"]["layers"]["ensemble"]["samples"], 0)
+
+    def test_neural_session_persists_and_restores_ria_state(self):
+        session = main.NeuralSession(
+            "ria-state-test", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.process_tick(1, 5)
+        session.process_tick(2, 8)
+
+        restored = main.NeuralSession.from_state_dict(session.state_dict())
+
+        self.assertEqual(restored.regime_intelligence.total_resolved, 1)
+        self.assertEqual(restored.regime_intelligence.layer_stats["ensemble"]["n"], 1)
+        self.assertEqual(restored.regime_intelligence.pending["seq"], 2)
+        self.assertIn("regime_intelligence", restored.auditor.snapshot())
+
+
+if __name__ == "__main__":
+    unittest.main()
