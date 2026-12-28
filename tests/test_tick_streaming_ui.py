@@ -9,7 +9,7 @@ class TickStreamingUiTests(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "static" / "index.html"
         ).read_text(encoding="utf-8")
         start = cls.html.index("function processPendingNeuralDigits(){")
-        end = cls.html.index("function queueNeuralTick(digit){", start)
+        end = cls.html.index("function queueNeuralTick(tick){", start)
         cls.queue_processor = cls.html[start:end]
 
     def test_live_queue_sends_one_deriv_tick_per_neural_request(self):
