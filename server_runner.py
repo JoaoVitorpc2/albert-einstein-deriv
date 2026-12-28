@@ -242,6 +242,8 @@ class DemoRunner:
         self.settling_contracts: set[str] = set()
         self.pending_meta: dict[str, Any] | None = None
         self.trade_tasks: dict[int, asyncio.Task] = {}
+        self.settlement_tasks: dict[str, asyncio.Task] = {}
+        self.update_lock = asyncio.Lock()
         self.shutdown_requested = False
 
     async def api_post(self, path: str, payload: dict[str, Any], *, internal: bool = False) -> dict[str, Any]:
@@ -271,57 +273,59 @@ class DemoRunner:
         return item if isinstance(item, dict) else None
 
     async def update(self, status: str, *, error: str | None = None, desired_state: str | None = None) -> None:
-        if not self.session:
-            return
-        self._sync_active_contract_state()
-        worker_state = self.session.get("state", {})
-        worker_state = worker_state if isinstance(worker_state, dict) else {}
-        persisted_event_seq = int(worker_state.get("persistedEventSeq", 0) or 0)
-        persisted_telemetry_seq = int(worker_state.get("persistedTelemetrySeq", 0) or 0)
-        pending_events = [
-            item for item in worker_state.get("events", [])
-            if isinstance(item, dict) and int(item.get("id", 0) or 0) > persisted_event_seq
-        ] if isinstance(worker_state.get("events"), list) else []
-        pending_telemetry = [
-            item for item in worker_state.get("tickTelemetryHistory", [])
-            if isinstance(item, dict) and int(item.get("seq", 0) or 0) > persisted_telemetry_seq
-        ] if isinstance(worker_state.get("tickTelemetryHistory"), list) else []
-        state_payload = {
-            **worker_state,
-            "events": pending_events,
-            "tickTelemetryHistory": pending_telemetry,
-        }
-        payload: dict[str, Any] = {
-            "runner_id": self.session["runner_id"],
-            "worker_id": WORKER_ID,
-            "status": status,
-            "state": state_payload,
-            "balance": self.balance,
-            "currency": self.currency,
-            "active_contract": self.active_contract,
-            "last_tick_at": self.last_tick_at or None,
-        }
-        payload["last_error"] = (
-            str(error).replace("Bearer ", "Bearer [oculto] ")[:240]
-            if error is not None else None
-        )
-        if desired_state is not None:
-            payload["desired_state"] = desired_state
-        response = await self.api_post("/api/runner/internal/update", payload, internal=True)
-        acknowledged_event_seq = finite_number(response.get("persisted_event_seq"))
-        if acknowledged_event_seq is not None:
-            acknowledged_seq = int(acknowledged_event_seq)
-            worker_state["persistedEventSeq"] = max(
-                persisted_event_seq, acknowledged_seq
+        """Serialize snapshots so concurrent buys and settlements cannot overwrite event cursors."""
+        async with self.update_lock:
+            if not self.session:
+                return
+            self._sync_active_contract_state()
+            worker_state = self.session.get("state", {})
+            worker_state = worker_state if isinstance(worker_state, dict) else {}
+            persisted_event_seq = int(worker_state.get("persistedEventSeq", 0) or 0)
+            persisted_telemetry_seq = int(worker_state.get("persistedTelemetrySeq", 0) or 0)
+            pending_events = [
+                item for item in worker_state.get("events", [])
+                if isinstance(item, dict) and int(item.get("id", 0) or 0) > persisted_event_seq
+            ] if isinstance(worker_state.get("events"), list) else []
+            pending_telemetry = [
+                item for item in worker_state.get("tickTelemetryHistory", [])
+                if isinstance(item, dict) and int(item.get("seq", 0) or 0) > persisted_telemetry_seq
+            ] if isinstance(worker_state.get("tickTelemetryHistory"), list) else []
+            state_payload = {
+                **worker_state,
+                "events": pending_events,
+                "tickTelemetryHistory": pending_telemetry,
+            }
+            payload: dict[str, Any] = {
+                "runner_id": self.session["runner_id"],
+                "worker_id": WORKER_ID,
+                "status": status,
+                "state": state_payload,
+                "balance": self.balance,
+                "currency": self.currency,
+                "active_contract": self.active_contract,
+                "last_tick_at": self.last_tick_at or None,
+            }
+            payload["last_error"] = (
+                str(error).replace("Bearer ", "Bearer [oculto] ")[:240]
+                if error is not None else None
             )
-            worker_state["eventSeq"] = max(
-                int(worker_state.get("eventSeq", 0) or 0), acknowledged_seq
-            )
-        acknowledged_telemetry_seq = finite_number(response.get("persisted_telemetry_seq"))
-        if acknowledged_telemetry_seq is not None:
-            worker_state["persistedTelemetrySeq"] = max(
-                persisted_telemetry_seq, int(acknowledged_telemetry_seq)
-            )
+            if desired_state is not None:
+                payload["desired_state"] = desired_state
+            response = await self.api_post("/api/runner/internal/update", payload, internal=True)
+            acknowledged_event_seq = finite_number(response.get("persisted_event_seq"))
+            if acknowledged_event_seq is not None:
+                acknowledged_seq = int(acknowledged_event_seq)
+                worker_state["persistedEventSeq"] = max(
+                    persisted_event_seq, acknowledged_seq
+                )
+                worker_state["eventSeq"] = max(
+                    int(worker_state.get("eventSeq", 0) or 0), acknowledged_seq
+                )
+            acknowledged_telemetry_seq = finite_number(response.get("persisted_telemetry_seq"))
+            if acknowledged_telemetry_seq is not None:
+                worker_state["persistedTelemetrySeq"] = max(
+                    persisted_telemetry_seq, int(acknowledged_telemetry_seq)
+                )
 
     async def create_otp_url(self) -> str:
         token = self.fernet.decrypt(self.session["token_ciphertext"].encode()).decode()
@@ -661,6 +665,32 @@ class DemoRunner:
             finally:
                 self.tick_queue.task_done()
 
+    def _observe_settlement_task(self, contract_id: str, task: asyncio.Task) -> None:
+        if self.settlement_tasks.get(contract_id) is task:
+            self.settlement_tasks.pop(contract_id, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            log.warning(
+                "Falha ao registrar liquidação do contrato %s: %s",
+                contract_id,
+                str(error)[:220],
+            )
+
+    def _schedule_contract_update(self, contract: dict[str, Any]) -> None:
+        contract_id = str(contract.get("contract_id") or "")
+        if not contract_id:
+            return
+        current = self.settlement_tasks.get(contract_id)
+        if current is not None and not current.done():
+            return
+        task = asyncio.create_task(self.handle_contract(contract))
+        self.settlement_tasks[contract_id] = task
+        task.add_done_callback(
+            lambda completed, key=contract_id: self._observe_settlement_task(key, completed)
+        )
+
     async def stream_loop(self) -> None:
         if not self.connection:
             return
@@ -721,7 +751,9 @@ class DemoRunner:
                         "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
                     )
                 elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
-                    await self.handle_contract(message["proposal_open_contract"])
+                    # A gravação do resultado não pode bloquear o recebimento do
+                    # próximo tick. Cada contrato liquida em sua própria tarefa.
+                    self._schedule_contract_update(message["proposal_open_contract"])
         finally:
             if not processor.done():
                 processor.cancel()
@@ -1239,9 +1271,11 @@ class DemoRunner:
             meta = legacy_meta
             self.active_contracts[contract_id] = meta
         status = str(contract.get("status", "")).lower()
+        sold_flag = finite_number(contract.get("is_sold")) == 1.0
+        expired_flag = finite_number(contract.get("is_expired")) == 1.0
         settled = (
-            contract.get("is_sold") is True
-            or contract.get("is_expired") is True
+            sold_flag
+            or expired_flag
             or status in {"won", "lost", "sold", "expired", "settled", "closed"}
         )
         if not settled:
