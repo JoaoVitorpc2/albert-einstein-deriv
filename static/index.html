@@ -1053,6 +1053,10 @@
   function subscribeActiveContract(){
     const contractId=String(state.activeContract||'');
     if(!contractId||state.mode!=='demo')return false;
+    if(Date.now()<state.rateLimitUntil){
+      scheduleContractSubscriptionRetry(state.rateLimitUntil-Date.now());
+      return false;
+    }
     if(state.contractSubscribedForId===contractId&&state.contractSubscriptionId)return true;
     if(state.contractSubscribePendingForId===contractId)return true;
     state.contractSubscribePendingForId=contractId;
