@@ -2434,7 +2434,7 @@
         if(result.cadence_valid!==true){
           // O tick real continua resolvendo a previsão anterior, mas a previsão
           // deste tick foi descartada no backend e não pode chegar ao painel nem à compra.
-          state.neuralResult=result;
+          state.neuralResult=null;
           state.lastPrediction=null;
           renderNeuralStats(result);
           updateSavedForecastsFromTick(result);
