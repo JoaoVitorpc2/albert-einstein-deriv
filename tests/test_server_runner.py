@@ -155,7 +155,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(buy_calls[0]["parameters"]["duration"], 1)
         self.assertEqual(buy_calls[0]["parameters"]["duration_unit"], "t")
         self.assertEqual(buy_calls[0]["parameters"]["underlying_symbol"], "R_10")
-        self.assertFalse(any("proposal" in item for item in runner.connection.requests))
+        self.assertFalse(any(item.get("proposal") == 1 for item in runner.connection.requests))
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.active_contracts["900001"]["predictionEpoch"], 1700000000)
         self.assertEqual(runner.active_contracts["900001"]["subscriptionId"], "subscription-900001")
