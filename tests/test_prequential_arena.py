@@ -98,6 +98,25 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertEqual(arena.total_resolved, 1)
         self.assertEqual(arena.agent_stats["core:10"]["n"], 1)
 
+    def test_begin_sequence_epoch_discards_pending_and_preserves_evidence(self):
+        arena = PrequentialArena(expected_agent_count=18)
+        arena.stage_forecast(_forecast("epoch-one", 80))
+        arena.resolve(observed_seq=81, actual_digit=2)
+        arena.stage_forecast(_forecast("epoch-one-pending", 82))
+
+        epoch = arena.begin_sequence_epoch("HISTORICAL_RESYNC")
+        self.assertEqual(epoch["sequence_epoch"], 1)
+        self.assertEqual(epoch["abandoned_forecast"]["forecast_id"], "epoch-one-pending")
+        self.assertEqual(arena.last_forecast_seq, 0)
+        self.assertEqual(arena.last_resolved_seq, 0)
+        self.assertIsNone(arena.pending)
+        self.assertEqual(arena.total_resolved, 1)
+        self.assertEqual(arena.total_unpaired, 1)
+
+        restarted = arena.stage_forecast(_forecast("epoch-two", 1))
+        self.assertEqual(restarted["status"], "STAGED")
+        self.assertEqual(arena.snapshot()["sequence_epoch"], 1)
+
     def test_gap_discard_does_not_score_the_pending_forecast(self):
         arena = PrequentialArena()
         arena.stage_forecast(_forecast("gap", 5))
@@ -253,18 +272,19 @@ class PrequentialArenaEngineIntegrationTests(unittest.TestCase):
                 f"INSERT INTO forecasts ({columns}) "
                 f"VALUES ({','.join(['?'] * 18)})"
             )
-            for index in range(3):
-                seq = index * 2 + 1
+            source_sequences = [1, 2, 1, 2, 3]
+            for index, seq in enumerate(source_sequences):
                 actual_digit = 2 if index % 2 == 0 else 3
                 audit = {
                     "context_key": "R_10|replay-context",
                     "agent_predictions": _agents_18(0.7),
                 }
+                created_at = float(index + 1)
                 row = (
-                    f"stored-{index}", "testclient123", "R_10", seq, float(seq),
+                    f"stored-{index}", "testclient123", "R_10", seq, created_at,
                     0.7, 0.3, "EVEN", "[]", "EVALUATED", actual_digit,
                     "EVEN" if actual_digit % 2 == 0 else "ODD",
-                    int(actual_digit % 2 == 0), 0.09, float(seq + 1),
+                    int(actual_digit % 2 == 0), 0.09, created_at + 0.1,
                     main.ARCHITECTURE_VERSION, json.dumps(audit), seq + 1,
                 )
                 registry.db.execute(insert, row)
@@ -273,12 +293,13 @@ class PrequentialArenaEngineIntegrationTests(unittest.TestCase):
             first = registry.prequential_arena_replay("testclient123", "R_10", 50)
             second = registry.prequential_arena_replay("testclient123", "R_10", 50)
 
-            self.assertEqual(first["total_resolved"], 3)
-            self.assertEqual(first["replay"]["rows_available"], 3)
-            self.assertEqual(first["replay"]["valid_snapshots"], 3)
+            self.assertEqual(first["total_resolved"], 5)
+            self.assertEqual(first["replay"]["rows_available"], 5)
+            self.assertEqual(first["replay"]["valid_snapshots"], 5)
             self.assertEqual(first["replay"]["replay_source"], "persisted_forecasts")
+            self.assertEqual(first["replay"]["chronology"], "created_at_ascending_with_source_successor_validation")
             self.assertEqual(first["event_digest"], second["event_digest"])
-            self.assertEqual(first["complete_coverage_forecasts"], 3)
+            self.assertEqual(first["complete_coverage_forecasts"], 5)
             self.assertEqual(first["decision_effect"], "DIAGNOSTIC_ONLY")
             self.assertFalse(first["influence_enabled"])
             registry.db.close()
