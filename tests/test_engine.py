@@ -563,9 +563,17 @@ class EinsteinEngineTests(unittest.TestCase):
              "brier": None, "recent_n": 0}
             for i, w in enumerate(main.WINDOWS)
         ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
         shadow = {
-            "direction": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
-            "counter": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
+            "direction": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": direction_agents},
+            "counter": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": counter_agents},
         }
         result = session._predict_ensemble(modules, shadow)
         self.assertAlmostEqual(result["combined_agents_probability_even"], 0.72, places=6)
@@ -595,14 +603,22 @@ class EinsteinEngineTests(unittest.TestCase):
             }
             for index, window in enumerate(main.WINDOWS)
         ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
         shadow = {
             "direction": {
                 "active": 6, "votes_even": 6, "votes_odd": 0,
-                "mean_p_even": 0.90, "agents": [],
+                "mean_p_even": 0.90, "agents": direction_agents,
             },
             "counter": {
                 "active": 6, "votes_even": 6, "votes_odd": 0,
-                "mean_p_even": 0.90, "agents": [],
+                "mean_p_even": 0.90, "agents": counter_agents,
             },
         }
 
