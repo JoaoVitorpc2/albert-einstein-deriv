@@ -476,6 +476,7 @@
   const DERIV_TRADE_BUCKET_KEY='derivTradeApiCalls_v1';
   const DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS=30000;
   const DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000;
+  const MIN_TRADE_INTERVAL_MS=2000;
   const state = {
     ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null,
     lastRunnerEventSeq:0, lastRunnerEventRunnerId:null,
@@ -484,6 +485,7 @@
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
+    lastTradeRequestAt:0, lastBuyRequestAt:0,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
@@ -2858,13 +2860,14 @@
   function maybeRequestTrade(pred){
     if(state.neuralBlocked||state.martingalePersistenceBlocked||!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'||state.tradeOutbox.length||state.pendingSettlement||state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
-    // Envia a proposta assim que há uma previsão nova e o contrato anterior
-    // foi liquidado e protegido. Não há timer/cooldown artificial entre operações.
-    // A trava de contrato/proposta evita sobreposição e duplicidade; a espera pela
-    // proposta e liquidação é parte obrigatória do protocolo da Deriv.
+    // O processamento neural continua em todos os ticks. A execução, porém,
+    // respeita um intervalo mínimo fixo de 2 s entre propostas de operação.
+    // Sinais que chegarem durante a trava são descartados, nunca enfileirados.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
     if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return;
-    if(Date.now()<state.rateLimitUntil)return;
+    const now=Date.now();
+    if(now-state.lastTradeRequestAt<MIN_TRADE_INTERVAL_MS)return;
+    if(now<state.rateLimitUntil)return;
     const maxLoss=Math.abs(Number($('maxLoss').value));
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){pauseBot('Limite de perda da sessão atingido.');return;}
     const step=Number(state.session.martingaleStep)||0;
@@ -2890,6 +2893,7 @@
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();return;
     }
+    state.lastTradeRequestAt=Date.now();
     state.lastTradeTick=predictionSeq;
   }
   function handleProposal(data){
@@ -2917,6 +2921,11 @@
       releaseDerivTradeReservation();
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
+    if(Date.now()-state.lastBuyRequestAt<MIN_TRADE_INTERVAL_MS){
+      releaseDerivTradeReservation();
+      addLog('Compra descartada pela trava fixa de 2 segundos; aguardando uma nova previsão.');
+      return;
+    }
     state.session.lastStake=pending.amount;
     state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
     updateResetPLButton();
@@ -2925,6 +2934,8 @@
     if(!send({buy:p.id,price:ask,req_id:nextId()})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
+    }else{
+      state.lastBuyRequestAt=Date.now();
     }
   }
   function handleBuy(data){
