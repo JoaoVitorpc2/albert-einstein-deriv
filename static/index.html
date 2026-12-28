@@ -3555,6 +3555,7 @@
       pendingBuy.uncertain=true;
       pendingBuy.statementReqId=null;
       persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(),500);
       return;
     }
     if(!pendingBuy&&(!rawContractId||!state.openedContractIds.has(rawContractId))){
