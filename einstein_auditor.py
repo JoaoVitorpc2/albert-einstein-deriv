@@ -203,8 +203,9 @@ class ProfessorEinstein:
                 raw = math.exp(_clamp((0.25 - global_brier) * 6.0, -0.8, 0.8))
                 maturity = min(1.0, sample_n / 75.0)
                 base_weight = _clamp(1.0 + (raw - 1.0) * maturity, 0.60, 1.50)
-        operation_weight = self.operation_weight_multipliers().get(agent_id, 1.0)
-        return _clamp(base_weight * operation_weight, 0.50, 1.75)
+        # O peso operacional é composto uma única vez pelo ensemble junto
+        # ao multiplicador RIA, evitando dupla aplicação em CORE/CHALLENGER.
+        return base_weight
 
     def weighted_probability(
         self,
