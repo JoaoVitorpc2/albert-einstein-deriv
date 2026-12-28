@@ -2176,7 +2176,7 @@ class NeuralSession:
                 )
                 if regime_resolution is not None:
                     self.auditor.last_regime_feedback = self.regime_intelligence.snapshot()
-            except (ArithmeticError, OverflowError, ValueError, TypeError, KeyError, AttributeError):
+            except Exception:
                 # O Sentinela e observador; uma falha nunca interrompe o treino
                 # dos 18 agentes, o cálculo do ensemble ou o tick principal.
                 self.regime_intelligence.discard_pending("RIA_RESOLUTION_ERROR")
@@ -2484,7 +2484,7 @@ class NeuralSession:
                     float(ensemble.get("p_even", 0.5)),
                     str(ensemble.get("decision", "WAIT")),
                 )
-            except (ArithmeticError, OverflowError, ValueError, TypeError, KeyError, AttributeError) as ria_error:
+            except Exception as ria_error:
                 self.regime_intelligence.discard_pending("RIA_STAGE_ERROR")
                 regime_report = self.regime_intelligence.snapshot()
                 regime_report["status"] = "RIA_ERROR"
