@@ -932,6 +932,7 @@ class DemoRunner:
                 forecast_id=prediction.get("forecastId"),
                 ask_price=ask,
                 available_balance=self.balance,
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
