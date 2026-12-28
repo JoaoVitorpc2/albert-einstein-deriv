@@ -654,6 +654,31 @@ class EinsteinEngineTests(unittest.TestCase):
             "baseline_brier": 0.22,
             "challenger_brier": 0.10,
         })
+        session.digit_analyst.transition_pairs.extend([(1, 2), (2, 3)])
+        session.digit_analyst.paired.append({
+            "base_brier": 0.25,
+            "analyst_brier": 0.20,
+            "challenger_brier": 0.24,
+            "blended_brier": 0.24,
+            "actual_digit": 2,
+        })
+        session.digit_analyst.total_evaluated = 250
+        session.digit_analyst.blend_active = True
+        session.digit_analyst.pending_forecast = {
+            "base_p_even": 0.60,
+            "analyst_p_even": 0.70,
+            "candidate_p_even": 0.70,
+            "combined_p_even": 0.605,
+            "candidate_blend_weight": 0.05,
+            "blend_weight": 0.05,
+            "condition_digit": 2,
+        }
+        session.time_machine_report = {
+            "passed": True,
+            "validates_active_model": True,
+            "test_forecasts": 300,
+            "method": "walk_forward_prequential",
+        }
         session.prequential_arena.stage_forecast({
             "forecast_id": "old-mix-pending",
             "seq": 90,
@@ -689,6 +714,16 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(restored.prequential_arena.total_staged, 1)
         self.assertEqual(restored.prequential_arena.total_unpaired, 1)
         self.assertIsNone(restored.prequential_arena.pending)
+        self.assertEqual(len(restored.digit_analyst.transition_pairs), 2)
+        self.assertEqual(len(restored.digit_analyst.paired), 0)
+        self.assertEqual(restored.digit_analyst.total_evaluated, 0)
+        self.assertFalse(restored.digit_analyst.blend_active)
+        self.assertIsNone(restored.digit_analyst.pending_forecast)
+        self.assertFalse(restored.time_machine_report["validates_active_model"])
+        self.assertEqual(
+            restored.time_machine_report["validation_scope"],
+            "legacy_ensemble_policy_diagnostic_only",
+        )
 
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)
