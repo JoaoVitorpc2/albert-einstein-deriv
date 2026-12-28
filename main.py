@@ -4895,9 +4895,11 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
     with NEURAL.lock:
         row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
         item = _runner_row_to_dict(row)
-    neural_sync = NEURAL.runner_sync_snapshot(
-        item["client_id"], item["symbol"], forecast_limit=40
-    )
+        # Leitura do worker, sequência de eventos e snapshot neural no mesmo lock:
+        # a resposta representa um único ponto de sincronização do painel.
+        neural_sync = NEURAL.runner_sync_snapshot(
+            item["client_id"], item["symbol"], forecast_limit=40
+        )
     return JSONResponse(
         content={
             "ok": True,
