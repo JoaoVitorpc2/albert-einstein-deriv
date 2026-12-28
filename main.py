@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
+from prequential_arena import PrequentialArena
 from digit_analyst import DigitStatisticalAnalyst, DigitStatistician
 from einstein_intelligence import (
     build_intelligence_report,
@@ -1212,6 +1213,8 @@ class NeuralSession:
         self.council = CouncilMeta()
         self.contextual_bandit = ContextualBandit()
         self.auditor = ProfessorEinstein()
+        # Camada independente e somente diagnóstica; nunca controla o sinal.
+        self.prequential_arena = PrequentialArena(expected_agent_count=18)
         self.digit_analyst = DigitStatisticalAnalyst()
         self.digit_statistician = DigitStatistician()
         self.digit_statistician_report: dict[str, Any] = self.digit_statistician.analyze([])
@@ -2063,9 +2066,13 @@ class NeuralSession:
             self._correlation_dirty = False
         return self._correlation_cache
 
-    def _record_previous_outcome(self, digit: int) -> dict[str, Any] | None:
-        # O rótulo do analista só é revelado depois da previsão do tick anterior.
+    def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
+        # O rótulo só é revelado após a previsão; a Arena exige o tick sucessor exato.
         self.digit_analyst.resolve(int(digit))
+        arena_resolution = (
+            self.prequential_arena.resolve(int(current_seq), int(digit))
+            if current_seq is not None else None
+        )
         target = 1 if digit % 2 == 0 else 0
         resolved_forecast: dict[str, Any] | None = None
         for model in self.models.values():
@@ -2192,7 +2199,9 @@ class NeuralSession:
                 "brier": float(brier),
                 "resolved_at": time.time(),
                 "status": "EVALUATED",
+                "target_seq": int(current_seq) if current_seq is not None else int(self.ensemble_pending.get("seq", 0)) + 1,
                 "professor_audit": professor_audit,
+                "prequential_arena": arena_resolution,
             }
             self.ensemble_pending = None
         return resolved_forecast
@@ -2322,7 +2331,8 @@ class NeuralSession:
         sequence_gap = bool(self.last_seq and seq != self.last_seq + 1)
         if sequence_gap:
             self.tick_gaps += abs(seq - self.last_seq - 1)
-            # Nunca pontuar uma previsão contra um tick que não é seu sucessor.
+            # Nunca pontuar previsões contra ticks que não são seus sucessores.
+            self.prequential_arena.discard_pending("SEQUENCE_GAP")
             self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
@@ -2333,7 +2343,7 @@ class NeuralSession:
             self.ensemble_pending = None
 
         try:
-            resolved_forecast = self._record_previous_outcome(digit)
+            resolved_forecast = self._record_previous_outcome(digit, current_seq=int(seq))
             if self.enable_live_time_machine_monitor:
                 self._refresh_live_validation()
             self.digit_analyst.observe_digit(int(digit), continuity=not sequence_gap)
@@ -2432,6 +2442,21 @@ class NeuralSession:
                 }
             else:
                 self.ensemble_pending = None
+
+            # Congela as 18 previsões após o cálculo do sinal. A Arena não participa
+            # da composição da previsão nem da política de execução.
+            if new_forecast is not None:
+                arena_stage = self.prequential_arena.stage_forecast({
+                    "forecast_id": new_forecast["forecast_id"],
+                    "seq": new_forecast["seq"],
+                    "created_at": new_forecast["created_at"],
+                    "context_key": audit_snapshot["context_key"],
+                    "agent_predictions": audit_snapshot["agent_predictions"],
+                })
+                new_forecast["prequential_arena_stage"] = arena_stage
+                if isinstance(new_forecast.get("audit"), dict):
+                    new_forecast["audit"]["prequential_arena_stage"] = arena_stage
+
             self.last_seq = seq
             self.updated_at = time.time()
             rolling = list(self.ensemble_rolling)
@@ -2521,6 +2546,7 @@ class NeuralSession:
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
                 "professor": self.auditor.snapshot(),
+                "prequential_arena": self.prequential_arena.snapshot(),
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "digit_statistician": ensemble.get("digit_statistician") or self.digit_statistician_report,
                 "time_machine": self.time_machine_report,
@@ -2563,6 +2589,7 @@ class NeuralSession:
             self.math_errors += 1
             # Falha matematica sempre bloqueia recomendacao; nao tenta inventar sinal.
             self.ensemble_pending = None
+            self.prequential_arena.discard_pending("PROCESSING_ERROR")
             self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
@@ -2623,6 +2650,7 @@ class NeuralSession:
             "ensemble_correct": self.ensemble_correct,
             "ensemble_rolling": list(self.ensemble_rolling),
             "ensemble_pending": self.ensemble_pending,
+            "prequential_arena": self.prequential_arena.to_dict(),
             "tick_gaps": self.tick_gaps,
             "math_errors": self.math_errors,
             "require_brier_improvement": self.require_brier_improvement,
@@ -2843,6 +2871,14 @@ class NeuralSession:
             session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
         session.resync_count = max(0, int(data.get("resync_count", 0)))
         session.last_response = None if not compatible else data.get("last_response")
+        saved_arena = data.get("prequential_arena")
+        if compatible and isinstance(saved_arena, dict):
+            try:
+                session.prequential_arena.load_dict(saved_arena)
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                session.prequential_arena = PrequentialArena(expected_agent_count=18)
+        elif not compatible:
+            session.prequential_arena.discard_pending("ARCHITECTURE_MIGRATION")
         session.updated_at = float(data.get("updated_at", time.time()))
         return session
 
@@ -2964,7 +3000,8 @@ class NeuralRegistry:
                 brier DOUBLE PRECISION,
                 resolved_at DOUBLE PRECISION,
                 architecture_version INTEGER NOT NULL DEFAULT 2,
-                audit_json TEXT NOT NULL DEFAULT '{}'
+                audit_json TEXT NOT NULL DEFAULT '{}',
+                resolved_seq BIGINT
             )
         """)
         if connection.backend == "sqlite":
@@ -2980,12 +3017,19 @@ class NeuralRegistry:
                 connection.execute(
                     "ALTER TABLE forecasts ADD COLUMN audit_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if "resolved_seq" not in columns:
+                connection.execute(
+                    "ALTER TABLE forecasts ADD COLUMN resolved_seq BIGINT"
+                )
         else:
             connection.execute(
                 "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS architecture_version INTEGER NOT NULL DEFAULT 2"
             )
             connection.execute(
                 "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS audit_json TEXT NOT NULL DEFAULT '{}'"
+            )
+            connection.execute(
+                "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS resolved_seq BIGINT"
             )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
@@ -3353,8 +3397,8 @@ class NeuralRegistry:
                 )
             if resolved:
                 self.db.execute(
-                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?
-                       WHERE forecast_id=? AND client_id=? AND symbol=?""",
+                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?, resolved_seq=?
+                       WHERE forecast_id=? AND client_id=? AND symbol=? AND status='PENDING'""",
                     (
                         str(resolved.get("status", "EVALUATED")),
                         int(resolved["actual_digit"]),
@@ -3362,6 +3406,7 @@ class NeuralRegistry:
                         1 if resolved.get("hit") else 0,
                         float(resolved["brier"]),
                         float(resolved["resolved_at"]),
+                        int(resolved.get("target_seq", int(resolved.get("seq", 0)) + 1)),
                         str(resolved["forecast_id"]), client_id, symbol,
                     ),
                 )
@@ -3413,7 +3458,7 @@ class NeuralRegistry:
             ).fetchone()[0]
             rows = self.db.execute(
                 """SELECT forecast_id, seq, created_at, p_even, p_odd, prediction, modules_json,
-                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version, audit_json
+                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version, audit_json, resolved_seq
                    FROM forecasts WHERE client_id=? AND symbol=?
                    ORDER BY created_at DESC LIMIT ?""",
                 (client_id, symbol, limit),
@@ -3436,6 +3481,7 @@ class NeuralRegistry:
                     "brier": row[11], "resolved_at": row[12],
                     "architecture_version": row[13],
                     "audit": audit,
+                    "target_seq": row[15],
                 })
             return forecasts, int(total)
         except Exception as exc:
@@ -3880,6 +3926,7 @@ class NeuralRegistry:
                 "ensemble": last_ensemble,
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
+                "prequential_arena": session.prequential_arena.snapshot(),
                 "digit_analyst": digit_analyst_report,
                 "intelligence": intelligence,
                 "time_machine": session.time_machine_report,
