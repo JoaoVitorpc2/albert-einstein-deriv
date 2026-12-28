@@ -989,6 +989,25 @@ class EinsteinEngineTests(unittest.TestCase):
                 sqlite_path=database_path,
                 legacy_state_paths=[],
             )
+            session = registry.get(self.client_id, self.symbol)
+            frozen_forecast = {
+                "forecast_id": "forecast-audit-1",
+                "seq": 40,
+                "created_at": 123456.0,
+                "p_even": 0.7,
+                "p_odd": 0.3,
+                "prediction": "EVEN",
+                "modules": [],
+                "audit": {
+                    "context_key": "R_10|balanced|convergent",
+                    "votes_even": 5,
+                    "votes_odd": 1,
+                    "agent_predictions": [],
+                },
+            }
+            self.assertTrue(registry._write_prediction_events(
+                self.client_id, self.symbol, None, frozen_forecast, session=session
+            ))
             result = registry.record_trade_outcome(
                 self.client_id,
                 self.symbol,
