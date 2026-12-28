@@ -2813,7 +2813,9 @@
     state.serverRunnerPolling=true;
     try{
       const syncCredentials=runnerCredentials();
-      syncCredentials.since_event_seq=Number(state.lastRunnerEventSeq||0);
+      const runnerEventCursor=state.lastRunnerEventRunnerId===String(state.cloudRunner.runnerId||'')
+        ?Number(state.lastRunnerEventSeq||0):0;
+      syncCredentials.since_event_seq=runnerEventCursor;
       const payload=await apiPost('/api/runner/status',syncCredentials);
       applyServerRunnerStatus(payload);
       if(state.cloudRunner&&payload.neural_sync){
