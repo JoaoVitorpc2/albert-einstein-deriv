@@ -480,7 +480,7 @@
     lastCorrelationRenderSeq:null,
     tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
     tradeOutboxReady:false, tradeOutboxStorage:'checking', tradeOutboxLoadPromise:null,
-    pendingSettlement:null, settlingContractIds:new Set(), martingalePersistenceBlocked:false,
+    pendingSettlement:null, settlingContractIds:new Set(), martingalePersistenceBlocked:false, lastFinancialError:'',
     digitStatsWindow:1000
   };
   const STORE_KEY='derivEvenOddAI_v1';
@@ -756,12 +756,14 @@
       const pending=state.pendingSettlement;
       const saved=await recordDemoTradeOutcome(pending.meta,pending.contractId,pending.profit);
       if(!saved){
-        pauseBot('O armazenamento ainda não aceitou o resultado liquidado. O contrato continua pendente e nenhuma nova entrada será enviada.');
+        const reason=state.lastFinancialError||'Servidor e armazenamento local não confirmaram a liquidação.';
+        addLog('Liquidação ainda pendente: '+reason,'warn');
+        pauseBot(reason+' O contrato continua pendente; nenhuma nova entrada será enviada.');
         renderTradeOutboxStatus();return;
       }
       state.pendingSettlement=null;
       await finalizeDemoContractSettlement(pending.contractId,pending.profit);
-      addLog('Resultado pendente protegido localmente; envio ao Professor Einstein iniciado.');
+      addLog('Resultado pendente confirmado pelo servidor ou protegido na fila local.');
     }
     if(state.martingalePersistenceBlocked){
       const martingaleSaved=await persistMartingaleState();
@@ -2625,9 +2627,28 @@
     addLog(`Contrato demo ${buy.contract_id} comprado. Stake confirmada: ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
     send({proposal_open_contract:1,contract_id:buy.contract_id,subscribe:1,req_id:nextId()});
   }
+  function normalizeSettledContractMeta(meta,contract){
+    const source=meta&&typeof meta==='object'?meta:{};
+    const rawType=String(
+      source.type||source.contractType||contract?.contract_type||contract?.contractType||''
+    ).trim().toUpperCase();
+    const rawDirection=String(source.direction||'').trim().toUpperCase();
+    const type=rawType.includes('EVEN')||rawDirection==='EVEN'?'DIGITEVEN'
+      :rawType.includes('ODD')||rawDirection==='ODD'?'DIGITODD':'';
+    const rawAmount=source.amount??contract?.buy_price??state.session.lastStake;
+    const amount=Number(rawAmount);
+    return {
+      ...source,
+      type,
+      symbol:source.symbol||state.symbol,
+      amount:Number.isFinite(amount)&&amount>0?amount:null
+    };
+  }
   function buildDemoTradeOutcomePayload(meta,contractId,profit){
     if(!meta||!meta.symbol||!Number.isFinite(Number(meta.amount))||Number(meta.amount)<=0||!Number.isFinite(Number(profit)))return null;
-    const direction=meta.type==='DIGITEVEN'?'EVEN':meta.type==='DIGITODD'?'ODD':null;
+    const rawDirection=String(meta.direction||meta.type||'').trim().toUpperCase();
+    const direction=rawDirection==='EVEN'||rawDirection.includes('DIGITEVEN')?'EVEN'
+      :rawDirection==='ODD'||rawDirection.includes('DIGITODD')?'ODD':null;
     if(!direction)return null;
     return {
       client_id:state.neuralClientId,symbol:meta.symbol,contract_id:String(contractId),
@@ -2641,20 +2662,37 @@
   }
   async function recordDemoTradeOutcome(meta,contractId,profit){
     const payload=buildDemoTradeOutcomePayload(meta,contractId,profit);
-    if(!payload)return false;
-    // No Termux, o servidor grava diretamente no SQLite persistente. Isso evita
-    // depender do IndexedDB/localStorage para proteger primeiro uma liquidação.
+    if(!payload){
+      state.lastFinancialError='Dados do contrato incompletos: confira direção PAR/ÍMPAR, ativo e valor da stake. O painel não descartou a liquidação.';
+      addLog(state.lastFinancialError+' Contrato '+String(contractId)+'.','warn');
+      return false;
+    }
     try{
       const result=await apiPost('/api/neural/trade_result',payload);
       if(!result||result.ok!==true)throw new Error('O servidor não confirmou o resultado financeiro.');
       if(result.professor)renderProfessorEinstein(result.professor);
       if(result.persistence)state.persistenceStatus=result.persistence;
+      state.lastFinancialError='';
       return true;
     }catch(serverError){
-      addLog('O servidor ainda não confirmou a liquidação; tentando proteger o resultado na fila local. '+String(serverError&&serverError.message||serverError),'warn');
+      const serverMessage=String(serverError&&serverError.message||'Falha de comunicação com o servidor.');
+      const serverStatus=Number(serverError&&serverError.status)||0;
+      const serverReason=(serverStatus?'HTTP '+serverStatus+': ':'')+serverMessage;
+      addLog('O servidor não confirmou a liquidação ('+serverReason+'); tentando proteger o resultado na fila local.','warn');
       // Contingência para falha de rede/servidor. O envio posterior é idempotente
       // pelo identificador do contrato, inclusive quando a resposta anterior se perdeu.
-      return await enqueueDemoTradeResult(payload);
+      let queued=false;
+      try{queued=await enqueueDemoTradeResult(payload);}catch(queueError){
+        state.lastFinancialError=serverReason+' A fila local também falhou: '+String(queueError&&queueError.message||queueError);
+        return false;
+      }
+      if(queued){
+        state.lastFinancialError='';
+        return true;
+      }
+      state.lastFinancialError=serverReason+' A fila local também recusou a gravação (armazenamento: '+String(state.tradeOutboxStorage||'desconhecido')+').';
+      addLog(state.lastFinancialError,'warn');
+      return false;
     }
   }
   async function finalizeDemoContractSettlement(contractId,profit){
@@ -2705,7 +2743,7 @@
       addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; aguardando atualização.`, 'warn');
       return;
     }
-    const settledMeta={...(state.activeContractMeta||{})};
+    const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
     state.settlingContractIds.add(contractId);
     state.pendingSettlement={contractId,meta:settledMeta,profit};
     renderTradeOutboxStatus();
