@@ -78,7 +78,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async function finalizeDemoContractSettlement",
             "async function handleContract",
         )
-        self.assertIn("maybeRequestTrade(state.lastPrediction)", settlement)
+        self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
+        self.assertIn("previsão gerada por um novo tick", settlement)
         self.assertNotIn("setTimeout", settlement)
 
         self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
@@ -103,6 +104,40 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"event_seq": event_seq', backend)
         self.assertIn('session_state["events"] = synced_events', backend)
         self.assertIn('"persisted_event_seq": persisted_event_seq', backend)
+
+    def test_trade_pipeline_does_not_block_tick_ingestion_and_rejects_stale_signal(self):
+        tick = source_block(
+            RUNNER,
+            "async def handle_tick(self, tick:",
+            "def settings(self)",
+        )
+        trade = source_block(
+            RUNNER,
+            "async def maybe_trade(self, result:",
+            "async def _pause_on_server",
+        )
+        self.assertIn("asyncio.create_task(", tick)
+        self.assertIn("self.trade_task", tick)
+        self.assertNotIn("await self.maybe_trade(", tick)
+        self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
+        self.assertIn("self.seq != prediction_seq", trade)
+        self.assertIn("Cotação descartada: chegou um novo tick antes da compra", trade)
+        self.assertIn('state["lastTradeSeq"] = prediction_seq', trade)
+
+    def test_browser_never_reuses_previous_forecast_after_settlement(self):
+        settlement = source_block(
+            UI,
+            "async function finalizeDemoContractSettlement",
+            "async function handleContract",
+        )
+        self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
+        proposal = source_block(
+            UI,
+            "function handleProposal(data){",
+            "function handleBuy(data){",
+        )
+        self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
+        self.assertNotIn("ageTicks>5", proposal)
 
     def test_professor_exposes_operation_level_prequential_learning(self):
         self.assertIn("operationPrequential=trades.operation_prequential||{}", UI)
@@ -185,7 +220,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         for safeguard in (
             "state.mode!=='demo'",
             "state.neuralBlocked",
-            "ageTicks>5",
+            "state.tickCount!==pending.marketTickCount",
             "pending.martingaleStep",
             "state.balance",
             "send({buy:p.id,price:ask",
