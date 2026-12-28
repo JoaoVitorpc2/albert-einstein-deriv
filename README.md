@@ -8,7 +8,7 @@ Aplicação web mobile-first para análise de contratos Digit Even / Digit Odd n
 
 O motor possui 18 MLPs online independentes (19 entradas, 8 neurônios ocultos e 1 saída): seis agentes principais e doze agentes-sombra (seis direcionais e seis de contestação), distribuídos pelas janelas de 10, 25, 50, 75, 100 e 1.000 ticks. Cada rede possui máscara de características, escalas e hiperparâmetros próprios. O feedback é prequential: o modelo só recebe o rótulo real depois de a previsão ter sido emitida.
 
-Os seis agentes principais preservam o quorum direcional original: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência; eles não criam uma segunda regra de entrada.
+Os seis agentes principais preservam o quorum direcional: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os seis têm o mesmo peso no modelo-base. Além da contagem, o motor calcula a mediana das seis probabilidades (robusta a um valor extremo isolado), a média, o desvio absoluto mediano (MAD) e um índice de consenso. O índice combina 70% da fração de votos e 30% do suporte direcional da mediana; é um indicador de concordância, **não** uma probabilidade de acerto ou lucro. A mediana precisa confirmar o lado aprovado pelos votos. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência, mas não votam no quorum.
 
 ### Fila financeira durável no navegador
 
@@ -24,7 +24,7 @@ O módulo avalia em paralelo uma mistura candidata de 5% (analista + 95% probabi
 
 ### Conselho Einstein e aprendizado contextual
 
-O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real, e pode recomendar abstenção, mas não inverter sozinho a direção aprovada pelo quorum 4/6.
+O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real e exibe uma recomendação diagnóstica; não tem autoridade para vetar nem alterar uma direção aprovada pelo quorum 4/6. A decisão direcional continua pertencendo exclusivamente ao sinal combinado dos seis agentes principais.
 
 ### Professor Einstein — auditoria e meta-aprendizado
 
@@ -36,7 +36,7 @@ A Arena congela os 18 snapshots de previsão (seis principais, seis direcionais 
 
 O relatório mede cada agente e cada contexto separadamente por número de previsões, acurácia, Brier, log loss e calibração por faixas (ECE). Também mantém uma memória limitada de erros, marcando erros de alta confiança. Cada snapshot recebe um hash e os eventos resolvidos alimentam um digest encadeado. O endpoint `POST /api/neural/arena` reexecuta o histórico salvo em ordem crescente de sequência; o painel permite solicitar esse replay e comparar seu digest.
 
-A qualificação de 250 amostras é um rótulo de evidência, não uma autorização de influência. A Arena permanece `DIAGNOSTIC_ONLY`: não ajusta pesos, não muda a previsão, não interfere no quorum 4/6 e não autoriza nem bloqueia compras. O banco armazena a sequência-alvo em `resolved_seq` para auditoria temporal. Registros antigos sem snapshots de agentes são identificados como incompletos, não reconstruídos por inferência.
+A qualificação de 250 amostras é um rótulo de evidência, não uma autorização de influência. A Arena permanece `DIAGNOSTIC_ONLY`: não ajusta pesos, não muda a previsão, não interfere no quorum 4/6 e não autoriza nem bloqueia compras. Sua entrega imediata é uma melhoria de observabilidade e disciplina de avaliação, não uma melhoria de acurácia já demonstrada. O banco armazena a sequência-alvo em `resolved_seq` para auditoria temporal. Registros antigos sem snapshots de agentes são identificados como incompletos, não reconstruídos por inferência.
 
 #### Digit Statistician — especialista em estatística de dígitos
 
