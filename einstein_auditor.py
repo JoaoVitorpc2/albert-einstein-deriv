@@ -74,6 +74,7 @@ class ProfessorEinstein:
             for group in GROUPS for window in WINDOWS
         }
         self.operation_feedback_ids: deque[str] = deque(maxlen=MAX_TRADES)
+        self.operation_feedback_total = 0
         self.active_model = "baseline"
         self.regime_status = "WARMUP"
         self.regime_delta: float | None = None
@@ -494,6 +495,7 @@ class ProfessorEinstein:
             return {"status": "DUPLICATE_FEEDBACK", "samples": 0, "brier": None}
         if outcome == "BREAKEVEN":
             self.operation_feedback_ids.append(trade_id)
+            self.operation_feedback_total += 1
             return {"status": "BREAKEVEN_NOT_SCORED", "samples": 0, "brier": None}
         if outcome not in ("WIN", "LOSS"):
             return {"status": "INVALID_OUTCOME", "samples": 0, "brier": None}
@@ -538,6 +540,7 @@ class ProfessorEinstein:
             scores.append(brier)
             scored += 1
         self.operation_feedback_ids.append(trade_id)
+        self.operation_feedback_total += 1
         return {
             "status": "SCORED" if scored else "NO_VALID_AGENT_SNAPSHOT",
             "samples": scored,
@@ -742,7 +745,7 @@ class ProfessorEinstein:
                 "operation_prequential": {
                     "agent_samples": sum(int(stats.get("n", 0) or 0) for stats in self.trade_agent_stats.values()),
                     "agent_count": len(self.trade_agent_stats),
-                    "scored_contracts": len(self.operation_feedback_ids),
+                    "scored_contracts": self.operation_feedback_total,
                     "agent_brier": {
                         agent_id: (
                             float(stats.get("brier_sum", 0.0)) / int(stats["n"])
@@ -785,6 +788,7 @@ class ProfessorEinstein:
             "trade_history": list(self.trade_history),
             "trade_agent_stats": self.trade_agent_stats,
             "operation_feedback_ids": list(self.operation_feedback_ids),
+            "operation_feedback_total": self.operation_feedback_total,
             "seen_trade_ids": list(self.seen_trade_ids),
             "trade_totals": self.trade_totals,
             "trade_context_stats": self.trade_context_stats,
@@ -889,6 +893,10 @@ class ProfessorEinstein:
                 }
         for item in data.get("operation_feedback_ids", [])[-MAX_TRADES:] if isinstance(data.get("operation_feedback_ids", []), list) else []:
             self.operation_feedback_ids.append(str(item)[:80])
+        self.operation_feedback_total = max(
+            len(self.operation_feedback_ids),
+            int(data.get("operation_feedback_total", len(self.operation_feedback_ids)) or 0),
+        )
         for item in data.get("seen_trade_ids", [])[-1000:] if isinstance(data.get("seen_trade_ids", []), list) else []:
             self.seen_trade_ids.append(str(item)[:80])
         totals = data.get("trade_totals", {})
