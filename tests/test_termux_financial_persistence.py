@@ -63,5 +63,34 @@ class TermuxFinancialPersistenceTests(unittest.TestCase):
         self.assertIn("armazenamento privado do Termux", html)
 
 
+    def test_settlement_recovers_direction_and_stake_from_deriv_contract(self):
+        html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        start = html.index("function normalizeSettledContractMeta")
+        end = html.index("async function recordDemoTradeOutcome", start)
+        source = html[start:end]
+        self.assertIn("contract?.contract_type", source)
+        self.assertIn("contract?.buy_price", source)
+        self.assertIn("source.symbol||state.symbol", source)
+        self.assertIn("meta.direction||meta.type", source)
+
+    def test_failed_settlement_displays_server_and_local_storage_reasons(self):
+        html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("state.lastFinancialError", html)
+        self.assertIn("serverStatus?'HTTP '+serverStatus", html)
+        self.assertIn("fila local também recusou a gravação", html)
+        self.assertIn("Liquidação ainda pendente:", html)
+
+    def test_backend_includes_safe_database_error_in_settlement_response(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Falha ao confirmar o resultado financeiro DEMO no banco:", source)
+        self.assertIn("O contrato continua pendente e pode ser reenviado.", source)
+
+
 if __name__ == "__main__":
     unittest.main()
