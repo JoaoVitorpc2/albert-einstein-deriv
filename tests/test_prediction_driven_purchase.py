@@ -19,7 +19,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
         )
         self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
         self.assertNotIn("eligible_for_demo_trade", request)
@@ -57,11 +57,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
         )
         proposal = source_block(
             UI,
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
             "function handleBuy(data){",
         )
         self.assertNotIn("MIN_TRADE_INTERVAL_MS", UI)
@@ -100,7 +100,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         request = source_block(
             UI,
             "function reportTradeBlock(reason,key){",
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
         )
         for reason in (
             "motor neural ainda não está sincronizado",
@@ -262,7 +262,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
         proposal = source_block(
             UI,
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
             "function handleBuy(data){",
         )
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
@@ -313,7 +313,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
         )
         display = source_block(
             UI,
@@ -329,11 +329,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
         )
         proposal = source_block(
             UI,
-            "function handleProposal(data){",
+            "async function handleProposal(data){",
             "function handleBuy(data){",
         )
         for safeguard in (

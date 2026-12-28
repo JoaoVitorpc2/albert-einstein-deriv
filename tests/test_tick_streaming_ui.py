@@ -31,9 +31,195 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
         self.assertIn("renderNeuralModules(null)", self.queue_processor)
         self.assertIn("state.neuralResult=null", self.queue_processor)
-        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs})", self.html)
+        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic})", self.html)
         self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
+
+    def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
+        on_tick = self.html[
+            self.html.index("function onTick(tick){"):
+            self.html.index("function onHistory(data){")
+        ]
+        freshness = self.html[
+            self.html.index("function isCurrentDerivTickSignal(signal){"):
+            self.html.index("function maybeRequestTrade(pred){")
+        ]
+        request = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function handleProposal(data){")
+        ]
+        proposal = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        self.assertIn("if(intervalMs<=0)return", on_tick)
+        self.assertIn("state.lastDerivEpoch=tickEpoch", on_tick)
+        self.assertIn("receivedMonotonic", on_tick)
+        self.assertIn("sourceEpoch===state.lastDerivEpoch", freshness)
+        self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("ageMs<DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("!isCurrentDerivTickSignal(pred)", request)
+        self.assertIn("state.tradedForecastIds.has(forecastId)", request)
+        self.assertIn("!isCurrentDerivTickSignal(pending)", proposal)
+        self.assertIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
+        self.assertIn("positiveDerivEpoch(p.spot_time)", proposal)
+        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
+
+    def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
+        buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        outcome = self.html[
+            self.html.index("function buildDemoTradeOutcomePayload("):
+            self.html.index("async function recordDemoTradeOutcome(")
+        ]
+        settlement = self.html[
+            self.html.index("async function finalizeDemoContractSettlement("):
+            self.html.index("async function handleContract(")
+        ]
+        handle_contract = self.html[
+            self.html.index("async function handleContract("):
+            self.html.index("function pauseBot(")
+        ]
+        self.assertIn("state.openedContractIds.has(contractId)", buy)
+        self.assertIn("buy.purchase_time??buy.start_time", buy)
+        self.assertIn("'local-buy:'+contractId", buy)
+        self.assertIn("at:displayEpoch", settlement)
+        self.assertIn("settled_epoch:settledEpoch", settlement)
+        self.assertIn("tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined", settlement)
+        self.assertIn("contract?.exit_spot_time", settlement)
+        self.assertIn("timestamp_source:settledEpoch!==null?'deriv':'local_received'", settlement)
+        self.assertIn("const displayEpoch=settledEpoch!==null?settledEpoch:Date.now()/1000", settlement)
+        self.assertIn("timestampNote=String(details.timestamp_source||'').toLowerCase()==='local_received'", self.html)
+        self.assertIn("purchaseToSettlementMs=purchaseEpoch!==null&&settledEpoch!==null", settlement)
+        self.assertIn("source.entryEpoch", self.html)
+        self.assertIn("purchaseToSettlementRaw", self.html)
+        self.assertIn("entry_epoch:positiveDerivEpoch(meta.entryEpoch)", outcome)
+        self.assertIn("settled_epoch:positiveDerivEpoch(meta.settledEpoch)", outcome)
+        self.assertIn("finalizeDemoContractSettlement(contractId,profit,c)", handle_contract)
+        retry = self.html[
+            self.html.index("async function retryBlockedTradeResults(){"):
+            self.html.index("loadTradeResultOutbox();")
+        ]
+        self.assertIn("...(pending.meta||{})", retry)
+        self.assertIn("pending.contractTiming||{}", retry)
+        self.assertIn("state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta}", handle_contract)
+        self.assertIn("contractTiming:{", handle_contract)
+
+    def test_uncertain_buy_is_persisted_and_blocks_duplicate_entries_until_statement_reconciliation(self):
+        persistence = self.html[
+            self.html.index("async function persistMartingaleState(){"):
+            self.html.index("async function loadMartingaleState(")
+        ]
+        restore = self.html[
+            self.html.index("async function loadMartingaleState("):
+            self.html.index("function isApiTrue(")
+        ]
+        gate = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function handleProposal(data){")
+        ]
+        proposal = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        handle_buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        statement = self.html[
+            self.html.index("function reconcilePendingBuyStatement("):
+            self.html.index("function maybeResumeAutoAfterNeuralSync(")
+        ]
+        self.assertIn("pendingBuyMeta:state.pendingBuyMeta", persistence)
+        self.assertIn("saved.pendingBuyMeta", restore)
+        self.assertIn("uncertain:true", restore)
+        self.assertIn("legacyCreatedAt=Number(restoredPending.createdAt)", restore)
+        self.assertIn("restoredPending.buySentAtEpoch=Math.floor(legacyCreatedAt/1000)", restore)
+        self.assertIn("restoredPending.buyReqId=nextId()", restore)
+        self.assertIn("restoredPending.accountId=String(restoredPending.accountId||accountId||'')", restore)
+        self.assertIn("state.pendingBuyMeta)return reportTradeBlock", gate)
+        self.assertIn("buyReqId", proposal)
+        self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
+        self.assertIn("buySentAtEpoch", proposal)
+        durable_save = proposal.index("const buyStatePersisted=await persistMartingaleState();")
+        buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
+        self.assertLess(durable_save, buy_send)
+        self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
+        self.assertIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
+        self.assertIn("action_type:\"buy\"", statement)
+        self.assertIn("statement:1", statement)
+        self.assertIn("if(!data.statement||!Array.isArray(data.statement.transactions))", statement)
+        self.assertIn("Extrato incompleto", statement)
+        self.assertIn("sameApp(tx)", statement)
+        self.assertIn("sameAmount(tx)", statement)
+        self.assertIn("appIdMatchesOrUnknown(tx)", statement)
+        self.assertIn("amountMatchesOrUnknown(tx)", statement)
+        self.assertIn("shortcode.includes(expectedSymbol)", statement)
+        self.assertIn("shortcode.includes(expectedDirection)", statement)
+        self.assertIn("const predictionEpoch=positiveDerivEpoch(pending.derivEpoch)", statement)
+        self.assertIn("deltaMs>=0&&deltaMs<DERIV_TICK_INTERVAL_MS", statement)
+        self.assertIn("matchesSourceTick(tx)", statement)
+        self.assertIn("nearRequestTime(tx)", statement)
+        self.assertIn("date_from:Math.max(0,Math.floor(sourceEpoch)-10)", statement)
+        self.assertIn("at<=predictionEpoch+90", statement)
+        self.assertIn("strictMatches.length===1", statement)
+        self.assertIn("handleBuy({", statement)
+        self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
+        self.assertIn("reconciliationAttempts", statement)
+        self.assertIn("pending.statementReqId=null", statement)
+        self.assertIn("tickToPurchaseMs===null", self.html)
+        self.assertIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
+
+    def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
+        on_message = self.html[
+            self.html.index("ws.onmessage=(event)=>{"):
+            self.html.index("ws.onerror=()=>{")
+        ]
+        on_close = self.html[
+            self.html.index("ws.onclose=()=>{"):
+            self.html.index("async function connectPublic(")
+        ]
+        on_open = self.html[
+            self.html.index("ws.onopen=()=>{"):
+            self.html.index("ws.onmessage=(event)=>{")
+        ]
+        switch = self.html[
+            self.html.index("async function switchSymbol(){"):
+            self.html.index("$('connectMarket').addEventListener")
+        ]
+        self.assertIn("matchesBuyError", on_message)
+        handle_buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        self.assertIn("String(responseReqId)!==String(pendingBuy.buyReqId)", handle_buy)
+        self.assertIn("pendingBuy.uncertain=true", handle_buy)
+        self.assertIn("setTimeout(()=>reconcilePendingBuyStatement(),500)", handle_buy)
+        self.assertIn("String(errorReqId)===String(state.pendingBuyMeta.buyReqId)", on_message)
+        self.assertIn("matchesStatementError", on_message)
+        self.assertIn("state.pendingBuyMeta.uncertain=true", on_close)
+        self.assertIn("reconcilePendingBuyStatement(ws)", on_open)
+        self.assertIn("data.msg_type==='statement'", on_message)
+        self.assertIn("String(data.req_id??data.echo_req?.req_id)", on_message)
+        self.assertIn("handleProposal(data).catch(error=>", on_message)
+        self.assertIn("proposalResponseReqId=data.req_id??data.echo_req?.req_id", on_message)
+        self.assertIn("data.msg_type==='proposal'", on_message)
+        self.assertIn("data.msg_type==='buy'", on_message)
+        self.assertIn("data.msg_type==='buy'){handleBuy(data);return;", on_message)
+        self.assertIn("state.pendingBuyMeta", switch)
+        connect_demo = self.html[
+            self.html.index("async function connectDemo(){"):
+        ]
+        self.assertIn("allowSameAccountRecovery", connect_demo)
+        self.assertIn("pendingAccountId===String(accountId)", connect_demo)
+        self.assertIn("accountId:String(state.demoAuth?.accountId||state.demoAccountId||'')", self.html)
+        auto_resume = self.html[
+            self.html.index("function maybeResumeAutoAfterNeuralSync(){"):
+            self.html.index("function beginNeuralRecovery(")
+        ]
+        self.assertIn("state.pendingBuyMeta||state.activeContract", auto_resume)
 
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)

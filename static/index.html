@@ -486,6 +486,7 @@
   const MAX_MARTINGALE_MULTIPLIER = 10.00;
   const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
+  const DERIV_TICK_INTERVAL_MS = 2000;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
   const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
@@ -514,7 +515,7 @@
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribedForId:null, contractSubscribePendingForId:null,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
-    contractSubscriptionId:null, settledContractIds:new Set(),
+    contractSubscriptionId:null, settledContractIds:new Set(), tradedForecastIds:new Set(), openedContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
     neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualHiddenKeys:new Set(), lastTradeBlockReason:'', lastTradeBlockLogAt:0, lastCadenceNoticeAt:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
@@ -802,8 +803,9 @@
         pauseBot(reason+' O contrato continua pendente; nenhuma nova entrada será enviada.');
         renderTradeOutboxStatus();return;
       }
+      state.activeContractMeta={...(state.activeContractMeta||{}),...(pending.meta||{})};
       state.pendingSettlement=null;
-      await finalizeDemoContractSettlement(pending.contractId,pending.profit);
+      await finalizeDemoContractSettlement(pending.contractId,pending.profit,pending.contractTiming||{});
       addLog('Resultado pendente confirmado pelo servidor ou protegido na fila local.');
     }
     if(state.martingalePersistenceBlocked){
@@ -928,7 +930,11 @@
       pl:state.session.pl,lossStreak:state.session.lossStreak,
       martingaleStep:state.session.martingaleStep,lastStake:state.session.lastStake,
       activeContract:state.activeContract,activeContractMeta:state.activeContractMeta,
-      settledIds:Array.from(state.settledContractIds).slice(-50),savedAt:Date.now()
+      pendingBuyMeta:state.pendingBuyMeta?{...state.pendingBuyMeta}:null,
+      settledIds:Array.from(state.settledContractIds).slice(-50),
+      openedIds:Array.from(state.openedContractIds).slice(-500),
+      tradedForecastIds:Array.from(state.tradedForecastIds).slice(-500),
+      savedAt:Date.now()
     };
     let localSaved=false,indexedDbSaved=false;
     try{localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));localSaved=true;}
@@ -948,7 +954,8 @@
   async function loadMartingaleState(accountId,symbol){
     state.martingaleStorageKey=makeMartingaleStorageKey(accountId,symbol);
     state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
-    state.activeContract=null;state.activeContractMeta=null;state.settledContractIds=new Set();
+    state.activeContract=null;state.activeContractMeta=null;state.pendingBuyMeta=null;state.settledContractIds=new Set();
+    state.openedContractIds=new Set();state.tradedForecastIds=new Set();
     let localSaved=null,indexedSaved=null;
     try{localSaved=JSON.parse(localStorage.getItem(state.martingaleStorageKey)||'null');}catch(_){}
     try{indexedSaved=await readFinancialIndexedRecord('martingale:'+state.martingaleStorageKey);}catch(_){}
@@ -962,7 +969,25 @@
       if(Number.isSafeInteger(step)&&step>=0)state.session.martingaleStep=step;
       if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
       if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
+      if(saved.pendingBuyMeta&&typeof saved.pendingBuyMeta==='object'){
+        const restoredPending={...saved.pendingBuyMeta};
+        const legacyCreatedAt=Number(restoredPending.createdAt);
+        if((!Number.isFinite(Number(restoredPending.buySentAtEpoch))||Number(restoredPending.buySentAtEpoch)<=0)
+          &&Number.isFinite(legacyCreatedAt)&&legacyCreatedAt>0){
+          restoredPending.buySentAtEpoch=Math.floor(legacyCreatedAt/1000);
+        }
+        if(restoredPending.buyReqId===null||restoredPending.buyReqId===undefined){
+          restoredPending.buyReqId=nextId();
+        }
+        restoredPending.appId=String(restoredPending.appId||state.demoAuth?.appId||'');
+        restoredPending.accountId=String(restoredPending.accountId||accountId||'');
+        state.pendingBuyMeta={...restoredPending,statementReqId:null,uncertain:true};
+        state.pendingBuyMeta.reconciliationAttempts=Number(state.pendingBuyMeta.reconciliationAttempts)||0;
+        addLog('Foi recuperada uma compra DEMO sem confirmação final. Novas entradas bloqueadas até conferir o extrato oficial da Deriv.','warn');
+      }
       if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
+      if(Array.isArray(saved.openedIds))state.openedContractIds=new Set(saved.openedIds.map(String).slice(-500));
+      if(Array.isArray(saved.tradedForecastIds))state.tradedForecastIds=new Set(saved.tradedForecastIds.map(String).slice(-500));
       addLog(`Martingale automático restaurado para ${symbol}: nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}.`);
     }else addLog(`Martingale iniciado na stake-base para ${symbol}.`);
     const storageVerified=await persistMartingaleState();
@@ -970,6 +995,10 @@
     renderStats();
   }
   function isApiTrue(value){return value===true||value===1||value==='1';}
+  function positiveDerivEpoch(value){
+    const parsed=Number(value);
+    return Number.isFinite(parsed)&&parsed>0?parsed:null;
+  }
   function isContractSettled(contract){
     const status=String(contract.status||'').toLowerCase();
     return isApiTrue(contract.is_sold)||isApiTrue(contract.is_expired)||
@@ -1102,10 +1131,20 @@
       const profitText=Number.isFinite(profit)?(profit>0?'+':'')+profit.toFixed(2):'—';
       const timingHtml=details.timing&&typeof details.timing==='object'
         ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
+      const tickAudit=details.tick_audit&&typeof details.tick_audit==='object'?details.tick_audit:{};
+      const tickAuditParts=[];
+      const tickToPurchaseRaw=tickAudit.tick_to_purchase_ms;
+      const entryToSettlementRaw=tickAudit.entry_to_settlement_ms;
+      const purchaseToSettlementRaw=tickAudit.purchase_to_settlement_ms;
+      if(tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickToPurchaseRaw))+' ms');
+      if(purchaseToSettlementRaw!==null&&purchaseToSettlementRaw!==undefined&&Number.isFinite(Number(purchaseToSettlementRaw)))tickAuditParts.push('compra→liquidação '+Math.round(Number(purchaseToSettlementRaw))+' ms');
+      if(entryToSettlementRaw!==null&&entryToSettlementRaw!==undefined&&Number.isFinite(Number(entryToSettlementRaw)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(entryToSettlementRaw))+' ms');
+      const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
       const when=formatSaoPauloDateTime(at);
+      const timestampNote=String(details.timestamp_source||'').toLowerCase()==='local_received'?' · horário local de recebimento (sem timestamp Deriv)':'';
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      return `<div class="logitem"><span class="muted">${escapeHtml(when+timestampNote)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2355,9 +2394,136 @@
     return state.neuralQueue;
   }
 
+  function reconcilePendingBuyStatement(ws=state.ws){
+    const pending=state.pendingBuyMeta;
+    if(!pending||state.mode!=="demo"||!ws||state.ws!==ws||ws.readyState!==WebSocket.OPEN)return false;
+    if(pending.statementReqId!==null&&pending.statementReqId!==undefined)return false;
+    const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const sourceEpoch=positiveDerivEpoch(pending.derivEpoch)||sentAtEpoch;
+    const appId=String(pending.appId||state.demoAuth?.appId||"");
+    if(sourceEpoch===null||!appId){
+      pauseBot("Não foi possível identificar com segurança a tentativa de compra pendente. Nenhuma nova entrada será permitida.");
+      addLog("Compra sem confirmação: faltam o horário ou App ID para conciliar com o extrato da Deriv.","warn");
+      return false;
+    }
+    const reqId=nextId();
+    pending.statementReqId=reqId;
+    pending.uncertain=true;
+    pending.reconciliationAttempts=(Number(pending.reconciliationAttempts)||0)+1;
+    persistMartingaleState();
+    const sent=send({
+      statement:1,
+      action_type:"buy",
+      date_from:Math.max(0,Math.floor(sourceEpoch)-10),
+      date_to:Math.max(Math.floor(Date.now()/1000)+5,Math.floor(sourceEpoch)+90),
+      description:1,
+      limit:999,
+      req_id:reqId
+    });
+    if(!sent){
+      pending.statementReqId=null;
+      persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(ws),2500);
+      return false;
+    }
+    addLog("Conferindo o extrato oficial da Deriv para localizar uma compra cuja confirmação WebSocket foi perdida.","warn");
+    return true;
+  }
+
+  function handlePendingBuyStatement(data){
+    const pending=state.pendingBuyMeta;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    if(!pending||responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pending.statementReqId))return false;
+    pending.statementReqId=null;
+    if(!data.statement||!Array.isArray(data.statement.transactions)){
+      pending.lastReconciliationError='Resposta statement sem statement.transactions; consulta inconclusiva.';
+      persistMartingaleState();
+      pauseBot('A Deriv respondeu à consulta do extrato sem uma lista válida de transações. A compra permanece pendente e nenhuma nova entrada será liberada.');
+      addLog('Extrato incompleto: a tentativa continua bloqueada até uma resposta statement completa.','warn');
+      if(Number(pending.reconciliationAttempts||0)<3)setTimeout(()=>reconcilePendingBuyStatement(),3000);
+      return false;
+    }
+    const transactions=data.statement.transactions;
+    const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const predictionEpoch=positiveDerivEpoch(pending.derivEpoch)||sentAtEpoch;
+    const expectedAmount=Number(pending.amount);
+    const expectedAppId=String(pending.appId||state.demoAuth?.appId||"");
+    const expectedSymbol=String(pending.symbol||state.symbol).toUpperCase();
+    const expectedDirection=pending.type==="DIGITEVEN"?"DIGITEVEN":"DIGITODD";
+    // Primeiro localiza compras candidatas pelo horário da tentativa, App ID e valor.
+    // A associação final exige que a transação pertença ao mesmo tick de origem.
+    const nearRequestTime=tx=>{
+      const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
+      return at!==null&&predictionEpoch!==null&&at>=predictionEpoch-10&&at<=predictionEpoch+90;
+    };
+    const matchesSourceTick=tx=>{
+      const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
+      const deltaMs=at!==null&&predictionEpoch!==null?(at-predictionEpoch)*1000:null;
+      return deltaMs!==null&&deltaMs>=0&&deltaMs<DERIV_TICK_INTERVAL_MS;
+    };
+    const sameApp=tx=>String(tx?.app_id??"")===expectedAppId;
+    const sameAmount=tx=>{
+      const amount=Math.abs(Number(tx?.amount));
+      return Number.isFinite(amount)&&Number.isFinite(expectedAmount)&&Math.abs(amount-expectedAmount)<=0.0100001;
+    };
+    const appIdMatchesOrUnknown=tx=>tx?.app_id===null||tx?.app_id===undefined||sameApp(tx);
+    const amountMatchesOrUnknown=tx=>{
+      const raw=tx?.amount;
+      return raw===null||raw===undefined||raw===""||!Number.isFinite(Number(raw))||sameAmount(tx);
+    };
+    const buyRows=transactions.filter(tx=>String(tx?.action_type||"").toLowerCase()==="buy"
+      &&Boolean(tx?.contract_id)&&appIdMatchesOrUnknown(tx)&&amountMatchesOrUnknown(tx)&&nearRequestTime(tx));
+    const strictMatches=buyRows.filter(tx=>{
+      const shortcode=String(tx.shortcode||"").toUpperCase();
+      return sameApp(tx)&&sameAmount(tx)
+        &&shortcode.includes(expectedSymbol)
+        &&shortcode.includes(expectedDirection)
+        &&matchesSourceTick(tx);
+    });
+    if(strictMatches.length===1){
+      const tx=strictMatches[0];
+      const contractId=String(tx.contract_id);
+      const purchaseEpoch=positiveDerivEpoch(tx.transaction_time??tx.purchase_time);
+      addLog("Compra localizada no extrato da Deriv após perda da confirmação WebSocket. Contrato "+contractId+" será acompanhado; nenhuma nova compra será enviada.");
+      handleBuy({
+        req_id:pending.buyReqId,
+        buy:{
+          contract_id:tx.contract_id,
+          buy_price:Math.abs(Number(tx.amount)),
+          purchase_time:purchaseEpoch,
+          start_time:positiveDerivEpoch(tx.start_time)||purchaseEpoch,
+          shortcode:tx.shortcode||null,
+          transaction_id:tx.transaction_id||null
+        }
+      });
+      return true;
+    }
+    if(strictMatches.length>1||buyRows.length>0){
+      const reason=strictMatches.length>1
+        ?"O extrato retornou mais de uma compra compatível com a tentativa pendente."
+        :"Há compras com valor e horário compatíveis, mas sem identificação inequívoca de ativo/direção no extrato.";
+      pauseBot(reason+" A tentativa ficará bloqueada para evitar abrir um segundo contrato.");
+      addLog(reason+" Verifique o extrato e o contrato antes de retomar o automático.","warn");
+      persistMartingaleState();
+      return false;
+    }
+    if(Number(pending.reconciliationAttempts||0)<2){
+      addLog("Primeira consulta ao extrato sem compra correspondente. Repetindo a conferência antes de liberar novas entradas.","warn");
+      persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(),1500);
+      return false;
+    }
+    state.pendingBuyMeta=null;
+    persistMartingaleState();
+    releaseDerivTradeReservation();
+    addLog("Duas consultas ao extrato da Deriv não encontraram compra correspondente (App ID, stake, ativo/direção e horário). A tentativa foi descartada; o sinal antigo não será reenviado.");
+    maybeResumeAutoAfterNeuralSync();
+    return true;
+  }
+
   function maybeResumeAutoAfterNeuralSync(){
     if(!state.autoResumeAfterNeuralRecovery||state.paused||state.manualDisconnect)return false;
-    if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
+    if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.pendingBuyMeta||state.activeContract||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
     state.auto=true;
     $("autoTrade").checked=true;
     state.autoResumeAfterNeuralRecovery=false;
@@ -2454,6 +2620,7 @@
         const digit=tick&&typeof tick==="object"?tick.digit:null;
         const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
         const derivTickIntervalMs=tick&&Number.isFinite(tick.intervalMs)?tick.intervalMs:null;
+        const tickReceivedMonotonic=tick&&Number.isFinite(tick.receivedMonotonic)?Number(tick.receivedMonotonic):null;
         if(!Number.isInteger(digit)||digit<0||digit>9)continue;
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
@@ -2499,6 +2666,10 @@
         const latestCreatedForecast=result.new_forecast||null;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
+          derivEpoch,
+          derivTickIntervalMs,
+          cadenceValid:result.cadence_valid===true,
+          tickReceivedMonotonic,
           pEven:Number(result.ensemble.p_even),
           decision:result.ensemble.decision||"WAIT",
           votesEven:Number(result.ensemble.votes_even||0),
@@ -2626,28 +2797,30 @@
   }
   function onTick(tick){
     if(tick.symbol&&tick.symbol!==state.symbol)return;
+    const receivedMonotonic=performance.now();
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
     const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
-    const quoteValue=Number(tick.quote);
-    if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
-    state.history.push(digit);if(state.history.length>1200)state.history.shift();
-    state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
-    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     const epochValue=Number(tick.epoch);
-    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>=0?epochValue:null;
+    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>0?epochValue:null;
     let intervalMs=null;
     if(tickEpoch===null){
       state.lastDerivEpoch=null;
     }else{
       if(Number.isSafeInteger(state.lastDerivEpoch)){
         intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
+        // Um epoch repetido ou regressivo não é um novo tick da fonte.
+        // Não avança sequência, não resolve previsão e não entra na fila neural.
+        if(intervalMs<=0)return;
       }
-      if(!Number.isSafeInteger(state.lastDerivEpoch)||tickEpoch>state.lastDerivEpoch){
-        state.lastDerivEpoch=tickEpoch;
-      }
+      state.lastDerivEpoch=tickEpoch;
     }
+    const quoteValue=Number(tick.quote);
+    if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
+    state.history.push(digit);if(state.history.length>1200)state.history.shift();
+    state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
+    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     renderDigits();renderStats();
-    queueNeuralTick({digit,epoch:tickEpoch,intervalMs});
+    queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic});
   }
   function onHistory(data){
     const h=data.history||{};const prices=h.prices||[];
@@ -2704,6 +2877,7 @@
       startConnectionKeepalive(ws);
       requestFeed();
       if(mode==='demo'&&state.activeContract)subscribeActiveContract();
+      if(mode==='demo'&&state.pendingBuyMeta)setTimeout(()=>{if(state.ws===ws)reconcilePendingBuyStatement(ws);},1000);
     };
     ws.onmessage=(event)=>{
       if(state.ws!==ws)return;
@@ -2724,9 +2898,33 @@
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
           if(isRateLimited)scheduleContractSubscriptionRetry(retryDelay);
         }
-        if(state.pendingProposal)state.pendingProposal=null;
-        if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
-        releaseDerivTradeReservation();
+        const errorReqId=data.req_id??data.echo_req?.req_id;
+        const matchesProposalError=Boolean(state.pendingProposal&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingProposal.proposalReqId));
+        const matchesBuyError=Boolean(state.pendingBuyMeta&&(
+          (errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.buyReqId))
+          ||String(data.echo_req?.buy||'')===String(state.pendingBuyMeta.proposalId||'')
+        ));
+        const matchesStatementError=Boolean(state.pendingBuyMeta&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.statementReqId));
+        if(matchesProposalError){
+          state.pendingProposal=null;
+          releaseDerivTradeReservation();
+          addLog('A Deriv rejeitou a proposta correspondente. Nenhuma compra foi enviada para esse sinal.','warn');
+        }
+        if(matchesBuyError){
+          state.pendingBuyMeta=null;
+          persistMartingaleState();
+          releaseDerivTradeReservation();
+          addLog('A Deriv retornou erro para o req_id exato da compra; nenhuma operação foi criada. A tentativa foi descartada sem reenviar o sinal.','warn');
+        }else if(matchesStatementError){
+          state.pendingBuyMeta.statementReqId=null;
+          state.pendingBuyMeta.lastReconciliationError=errorCode+' '+errorText;
+          persistMartingaleState();
+          if(Number(state.pendingBuyMeta.reconciliationAttempts||0)<3){
+            setTimeout(()=>reconcilePendingBuyStatement(),3000);
+          }else{
+            pauseBot('Não foi possível consultar o extrato para reconciliar uma compra incerta. A proteção continuará bloqueando novas entradas.');
+          }
+        }
         updateResetPLButton();
         return;
       }
@@ -2746,8 +2944,25 @@
         }
         return;
       }
-      if(data.msg_type==='proposal'&&state.pendingProposal){handleProposal(data);return;}
-      if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
+      if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id??data.echo_req?.req_id)===String(state.pendingBuyMeta.statementReqId)){
+        handlePendingBuyStatement(data);return;
+      }
+      if(data.msg_type==='proposal'&&state.pendingProposal){
+        const proposalResponseReqId=data.req_id??data.echo_req?.req_id;
+        if(proposalResponseReqId===undefined||proposalResponseReqId===null||String(proposalResponseReqId)!==String(state.pendingProposal.proposalReqId))return;
+        handleProposal(data).catch(error=>{
+          if(state.pendingBuyMeta){
+            state.pendingBuyMeta.uncertain=true;
+            state.pendingBuyMeta.statementReqId=null;
+            persistMartingaleState();
+            setTimeout(()=>reconcilePendingBuyStatement(),500);
+          }
+          pauseBot('Falha ao proteger a tentativa de compra: '+String(error&&error.message||error)+'.');
+          addLog('A tentativa de compra foi preservada para conciliação; o automático foi pausado.','warn');
+        });
+        return;
+      }
+      if(data.msg_type==='buy'){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
         const contractId=String(data.proposal_open_contract.contract_id||state.activeContract||'');
         state.contractSubscribePendingForId=null;
@@ -2775,6 +2990,12 @@
       }
       state.ws=null;clearConnectionTimers();
       state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+      if(state.pendingBuyMeta){
+        state.pendingBuyMeta.uncertain=true;
+        state.pendingBuyMeta.statementReqId=null;
+        persistMartingaleState();
+        addLog('A conexão caiu após o envio de uma compra sem confirmação. A tentativa foi preservada e será conciliada no extrato antes de permitir outra entrada.','warn');
+      }
       releaseDerivTradeReservation();
       setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
@@ -2815,6 +3036,9 @@
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim(),accountId=$('account').value;
     if(!token||!appId||!accountId){addLog('Preencha o App ID, o PAT e selecione uma conta demo.','warn');return;}
     if(state.cloudRunner){addLog('Já existe um worker DEMO associado a este painel. Desconecte a sessão atual primeiro.','warn');return;}
+    const pendingAccountId=String(state.pendingBuyMeta?.accountId||state.demoAccountId||'');
+    const allowSameAccountRecovery=Boolean(pendingAccountId&&pendingAccountId===String(accountId)&&(!state.ws||state.ws.readyState!==WebSocket.OPEN));
+    if((state.pendingBuyMeta||state.activeContract)&&!allowSameAccountRecovery){addLog('Não é possível trocar de conta enquanto houver compra não conciliada ou contrato DEMO aberto. Reconecte a mesma conta para concluir a reconciliação/liquidação.','warn');return;}
     if(!applyMartingaleConfig())return;
     const stake=getBaseStake();
     let maxLoss=Math.abs(Number($('maxLoss').value));
@@ -3248,6 +3472,20 @@
       addLog('Entrada DEMO não enviada: '+reason+'.','warn');
     }
   }
+  function isCurrentDerivTickSignal(signal){
+    const sourceEpoch=Number(signal?.derivEpoch);
+    const intervalMs=Number(signal?.derivTickIntervalMs);
+    const receivedRaw=signal?.tickReceivedMonotonic;
+    const receivedMonotonic=Number(receivedRaw);
+    const ageMs=performance.now()-receivedMonotonic;
+    return signal?.cadenceValid===true
+      &&Number.isSafeInteger(sourceEpoch)&&sourceEpoch>0
+      &&sourceEpoch===state.lastDerivEpoch
+      &&intervalMs===DERIV_TICK_INTERVAL_MS
+      &&receivedRaw!==null&&receivedRaw!==undefined
+      &&Number.isFinite(receivedMonotonic)
+      &&Number.isFinite(ageMs)&&ageMs>=0&&ageMs<DERIV_TICK_INTERVAL_MS;
+  }
 
   function maybeRequestTrade(pred){
     if(state.neuralBlocked)return reportTradeBlock('motor neural ainda não está sincronizado','neural');
@@ -3257,10 +3495,16 @@
     if(state.tradeOutbox.length)return reportTradeBlock(state.tradeOutbox.length+' resultado(s) financeiro(s) aguardam confirmação antes de novas entradas','outbox-pending');
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
     if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
+    if(state.pendingBuyMeta)return reportTradeBlock('existe uma compra enviada sem confirmação; o extrato da Deriv precisa ser conciliado antes de qualquer nova entrada','buy-confirmation-pending');
     if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
+    if(state.cloudRunner)return reportTradeBlock('o worker associado controla as compras; o caminho local foi bloqueado para evitar dupla execução','runner-active');
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
+    if(!isCurrentDerivTickSignal(pred))return reportTradeBlock('a previsão não pertence mais ao último tick Deriv válido de 2.000 ms ou já ultrapassou sua janela de 2 segundos','stale-source-tick');
+    const forecastId=String(pred.forecastId||'');
+    if(!forecastId)return reportTradeBlock('a previsão não possui forecast_id confirmado; compra bloqueada','forecast-id-missing');
+    if(state.tradedForecastIds.has(forecastId))return reportTradeBlock('este forecast_id já teve uma proposta enviada; duplicidade bloqueada','duplicate-forecast-'+forecastId);
     // A proposta acompanha a previsão do tick atual; sem cooldown temporal.
     // A sequência, a proposta pendente e os controles de segurança evitam duplicidade.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
@@ -3285,15 +3529,18 @@
       return;
     }
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    const proposalReqId=nextId();
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
-    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
+    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
     state.lastTradeTick=predictionSeq;
+    state.tradedForecastIds.add(forecastId);
+    persistMartingaleState();
   }
-  function handleProposal(data){
+  async function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
     updateResetPLButton();
@@ -3303,13 +3550,23 @@
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
-    if(state.tickCount!==pending.marketTickCount){
+    if(state.tickCount!==pending.marketTickCount||state.lastDerivEpoch!==pending.derivEpoch||!isCurrentDerivTickSignal(pending)){
       releaseDerivTradeReservation();
-      addLog('Proposta descartada: chegou um novo tick antes da confirmação; nenhuma compra será feita com previsão atrasada.');
+      addLog('Proposta descartada: o tick de origem mudou ou ultrapassou 2.000 ms antes da confirmação. Nenhuma compra será feita com previsão atrasada.','warn');
+      return;
+    }
+    const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
+    if(proposalSpotEpoch===null||proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)){
+      releaseDerivTradeReservation();
+      addLog('Proposta cancelada: spot_time da cotação Deriv ('+(proposalSpotEpoch===null?'ausente':proposalSpotEpoch)+') não corresponde ao epoch da previsão ('+String(pending.derivEpoch)+'). Nenhuma compra será enviada.','warn');
       return;
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    if(state.martingalePersistenceBlocked){
+      releaseDerivTradeReservation();
+      addLog('Compra cancelada: a proteção persistente do martingale não foi confirmada.','warn');return;
+    }
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
       releaseDerivTradeReservation();
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
@@ -3319,22 +3576,128 @@
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
     state.session.lastStake=pending.amount;
-    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
+    const buyReqId=nextId();
+    const buySentAt=Date.now();
+    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
-    persistMartingaleState();
+    const buyStatePersisted=await persistMartingaleState();
+    if(!buyStatePersisted){
+      state.pendingBuyMeta=null;
+      releaseDerivTradeReservation();
+      updateResetPLButton();
+      addLog('Compra cancelada: a tentativa não pôde ser salva de forma durável antes do envio. Nenhum buy foi enviado à Deriv.','warn');
+      return;
+    }
+    if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked
+      ||state.tickCount!==pending.marketTickCount
+      ||state.lastDerivEpoch!==pending.derivEpoch
+      ||!isCurrentDerivTickSignal(pending)){
+      state.pendingBuyMeta=null;
+      await persistMartingaleState();
+      releaseDerivTradeReservation();
+      updateResetPLButton();
+      addLog('Compra cancelada: o tick perdeu a validade durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
+      return;
+    }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
-    if(!send({buy:p.id,price:ask,req_id:nextId()})){
+    if(!send({buy:p.id,price:ask,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
     }else{
     }
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addPurchaseLog('A Deriv não confirmou a compra.','warn');return;}
-    state.session.trades+=1;state.activeContract=String(buy.contract_id);
-    state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    const buy=data?.buy;
+    const pendingBuy=state.pendingBuyMeta;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    const rawContractId=buy?.contract_id?String(buy.contract_id):'';
+    if(pendingBuy&&(responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pendingBuy.buyReqId))){
+      if(rawContractId&&state.openedContractIds.has(rawContractId)){
+        addLog('Confirmação atrasada ignorada para contrato já conhecido '+rawContractId+'. A compra pendente atual permanece protegida.');
+        return;
+      }
+      pauseBot('A Deriv enviou uma confirmação buy sem corresponder ao req_id da tentativa pendente. Verifique o extrato antes de continuar.');
+      addLog('Confirmação buy não correlacionada; contrato '+(rawContractId||'sem ID')+'. O estado pendente foi preservado para conciliação, sem atribuir o contrato à previsão atual.','warn');
+      pendingBuy.uncertain=true;
+      pendingBuy.statementReqId=null;
+      persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(),500);
+      return;
+    }
+    if(!pendingBuy&&(!rawContractId||!state.openedContractIds.has(rawContractId))){
+      pauseBot('A Deriv enviou uma confirmação buy sem uma tentativa correspondente registrada. Verifique o extrato antes de continuar.');
+      addLog('Confirmação buy sem tentativa pendente correspondente ignorada; contrato '+(rawContractId||'sem ID')+'.','warn');
+      return;
+    }
+    if(!buy?.contract_id){
+      if(pendingBuy){
+        pendingBuy.uncertain=true;
+        pendingBuy.statementReqId=null;
+        persistMartingaleState();
+        addLog('A resposta buy não trouxe contract_id. A tentativa será conciliada pelo extrato; nenhuma nova compra será liberada.','warn');
+        setTimeout(()=>reconcilePendingBuyStatement(),500);
+      }else{
+        addPurchaseLog('A Deriv não confirmou a compra.','warn');
+      }
+      return;
+    }
+    const contractId=String(buy.contract_id);
+    if(state.openedContractIds.has(contractId)){
+      if(state.settledContractIds.has(contractId)){
+        state.pendingBuyMeta=null;
+        persistMartingaleState();
+        releaseDerivTradeReservation();
+        addLog('Confirmação repetida ignorada para contrato já liquidado '+contractId+'.');
+        return;
+      }
+      if(state.activeContract&&state.activeContract!==contractId){
+        pauseBot('A Deriv confirmou um contrato já conhecido, diferente do contrato atualmente acompanhado. Verifique o histórico antes de continuar.');
+        addLog('Confirmação repetida em conflito: '+contractId+'; contrato atual '+state.activeContract+'.','warn');
+        return;
+      }
+      if(!state.activeContract){
+        state.activeContract=contractId;
+        state.activeContractMeta={...(state.pendingBuyMeta||{}),contractId};
+      }
+      state.pendingBuyMeta=null;
+      persistMartingaleState();
+      releaseDerivTradeReservation();
+      addLog('Confirmação repetida reconciliada para o contrato '+contractId+'. Nenhuma segunda operação foi contabilizada.');
+      subscribeActiveContract();
+      return;
+    }
+    state.openedContractIds.add(contractId);
+    const pendingMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    const actualStake=Number(buy.buy_price);
+    const purchaseEpoch=positiveDerivEpoch(buy.purchase_time??buy.start_time);
+    const predictionEpoch=positiveDerivEpoch(pendingMeta.derivEpoch);
+    const tickToPurchaseMs=purchaseEpoch!==null&&predictionEpoch!==null
+      ?(purchaseEpoch-predictionEpoch)*1000:null;
+    state.session.trades+=1;state.activeContract=contractId;
+    state.activeContractMeta={
+      ...pendingMeta,
+      amount:Number.isFinite(actualStake)&&actualStake>0?actualStake:Number(pendingMeta.amount),
+      contractId,
+      predictionEpoch,
+      purchaseEpoch,
+      tickToPurchaseMs
+    };
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
-    addPurchaseLog(`Compra confirmada pela Deriv · contrato ${buy.contract_id} · stake ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
+    const sourceLabel=predictionEpoch!==null?' · previsão tick '+formatSaoPauloDateTime(predictionEpoch):'';
+    const delayLabel=tickToPurchaseMs!==null?' · previsão→compra '+Math.round(tickToPurchaseMs)+' ms':'';
+    addPurchaseLog(
+      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${sourceLabel}${delayLabel}.`,
+      'info',
+      'local-buy:'+contractId,
+      purchaseEpoch
+    );
+    if(tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)||tickToPurchaseMs<0||tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS){
+      const reason=tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)
+        ?'A Deriv confirmou a compra '+contractId+' sem um horário de compra confiável para validar a janela de 2.000 ms.'
+        :'A Deriv confirmou a compra '+contractId+' fora da janela de 2.000 ms do tick previsto ('+Math.round(tickToPurchaseMs)+' ms).';
+      addLog(reason+' O robô foi pausado para não repetir entradas com sinal vencido ou sem auditoria temporal.','warn');
+      pauseBot(reason);
+    }
     subscribeActiveContract();
   }
   function normalizeSettledContractMeta(meta,contract){
@@ -3351,7 +3714,9 @@
       ...source,
       type,
       symbol:source.symbol||state.symbol,
-      amount:Number.isFinite(amount)&&amount>0?amount:null
+      amount:Number.isFinite(amount)&&amount>0?amount:null,
+      entryEpoch:positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(source.entryEpoch),
+      settledEpoch:positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(source.settledEpoch)
     };
   }
   function buildDemoTradeOutcomePayload(meta,contractId,profit){
@@ -3367,6 +3732,8 @@
       ask_price:meta.askPrice!==null&&meta.askPrice!==undefined&&Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
       payout:meta.payout!==null&&meta.payout!==undefined&&Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
       votes_for:meta.votesFor!==null&&meta.votesFor!==undefined&&Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
+      entry_epoch:positiveDerivEpoch(meta.entryEpoch),
+      settled_epoch:positiveDerivEpoch(meta.settledEpoch),
       stake:Number(meta.amount),profit:Number(profit)
     };
   }
@@ -3405,7 +3772,7 @@
       return false;
     }
   }
-  async function finalizeDemoContractSettlement(contractId,profit){
+  async function finalizeDemoContractSettlement(contractId,profit,contract={}){
     if(state.settledContractIds.has(String(contractId)))return;
     state.settledContractIds.add(String(contractId));
     if(state.contractSubscriptionId)send({forget:state.contractSubscriptionId,req_id:nextId()});
@@ -3413,18 +3780,42 @@
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
 
     const settledMeta=state.activeContractMeta||{};
+    const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
+    const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
+    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
+    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
+    const displayEpoch=settledEpoch!==null?settledEpoch:Date.now()/1000;
+    const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
+    const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
+      :predictionEpoch!==null&&purchaseEpoch!==null?(purchaseEpoch-predictionEpoch)*1000:null;
+    const entryToSettlementMs=entryEpoch!==null&&settledEpoch!==null?(settledEpoch-entryEpoch)*1000:null;
+    const purchaseToSettlementMs=purchaseEpoch!==null&&settledEpoch!==null?(settledEpoch-purchaseEpoch)*1000:null;
     const outcome=profit>0.0000001?'WIN':profit< -0.0000001?'LOSS':'BREAKEVEN';
     renderTradeResults([...state.tradeResults,{
       id:String(contractId),
       event_id:'local:'+String(contractId),
-      at:Date.now()/1000,
+      at:displayEpoch,
       details:{
         contract_id:String(contractId),
         direction:settledMeta.direction||settledMeta.type||'',
         stake:Number(settledMeta.amount??state.session.lastStake),
         profit:Number(profit),
         outcome,
-        symbol:settledMeta.symbol||state.symbol
+        symbol:settledMeta.symbol||state.symbol,
+        prediction_epoch:predictionEpoch,
+        purchase_epoch:purchaseEpoch,
+        entry_epoch:entryEpoch,
+        settled_epoch:settledEpoch,
+        timestamp_source:settledEpoch!==null?'deriv':'local_received',
+        tick_audit:{
+          prediction_epoch:predictionEpoch,
+          purchase_epoch:purchaseEpoch,
+          entry_epoch:entryEpoch,
+          settled_epoch:settledEpoch,
+          tick_to_purchase_ms:tickToPurchaseMs,
+          entry_to_settlement_ms:entryToSettlementMs,
+          purchase_to_settlement_ms:purchaseToSettlementMs
+        }
       }
     }]);
 
@@ -3465,8 +3856,17 @@
       return;
     }
     const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
+    state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta};
     state.settlingContractIds.add(contractId);
-    state.pendingSettlement={contractId,meta:settledMeta,profit};
+    state.pendingSettlement={
+      contractId,meta:settledMeta,profit,
+      contractTiming:{
+        entry_spot_time:positiveDerivEpoch(c.entry_spot_time),
+        exit_spot_time:positiveDerivEpoch(c.exit_spot_time),
+        date_expiry:positiveDerivEpoch(c.date_expiry),
+        sell_time:positiveDerivEpoch(c.sell_time)
+      }
+    };
     renderTradeOutboxStatus();
     try{
       const protectedLocally=await recordDemoTradeOutcome(settledMeta,contractId,profit);
@@ -3477,7 +3877,7 @@
         return;
       }
       state.pendingSettlement=null;
-      await finalizeDemoContractSettlement(contractId,profit);
+      await finalizeDemoContractSettlement(contractId,profit,c);
       addLog('Resultado financeiro confirmado no servidor ou protegido na fila local antes de atualizar o P/L.');
     }catch(error){
       pauseBot('Falha ao proteger o resultado financeiro: '+String(error&&error.message||'erro de armazenamento')+'.');
@@ -3503,7 +3903,7 @@
   }
   async function switchSymbol(){
     if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
-    if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
+    if(state.activeContract||state.pendingProposal||state.pendingBuyMeta){addLog('Não altere o ativo enquanto houver contrato aberto, proposta pendente ou compra aguardando confirmação do extrato da Deriv.','warn');$('symbol').value=state.symbol;return;}
     state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;state.forecastVisualHiddenKeys=new Set();
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
