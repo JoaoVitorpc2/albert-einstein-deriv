@@ -385,9 +385,25 @@
         <p class="hint">O servidor registra cada previsão e seu resultado posterior. O painel recupera automaticamente o histórico ao abrir, usando o mesmo navegador/identificador de sessão.</p>
       </section>
 
-      <section class="card">
-        <div class="topline"><h2>Histórico de eventos</h2><button class="secondary small" id="clearLog">Limpar tela</button></div>
-        <div class="log" id="eventLog"><div class="muted">Os eventos aparecerão aqui.</div></div>
+      <section class="card" id="operationHistory">
+        <div class="topline"><h2>Operações</h2><span class="tag">DEMO</span></div>
+        <div class="buttons" style="margin-top:8px">
+          <button class="secondary small" id="purchaseHistoryTab" type="button" aria-pressed="true">Compras</button>
+          <button class="secondary small" id="tradeResultsTab" type="button" aria-pressed="false">Resultados</button>
+        </div>
+        <div id="purchaseHistoryPane">
+          <div class="topline"><h3>Notificações de compra</h3><button class="secondary small" id="clearLog" type="button">Limpar tela</button></div>
+          <div class="log" id="eventLog"><div class="muted">As compras confirmadas aparecerão aqui.</div></div>
+        </div>
+        <div id="tradeResultsPane" class="hidden">
+          <div class="topline"><h3>Resultados das operações</h3><span class="tag" id="tradeResultsCount">0 operações</span></div>
+          <div class="metrics" id="tradeResultsSummary">
+            <div class="metric"><b>0</b><small>Vitórias</small></div>
+            <div class="metric"><b>0</b><small>Derrotas</small></div>
+            <div class="metric"><b>0,00</b><small>P/L registrado</small></div>
+          </div>
+          <div class="log" id="tradeResultsList"><div class="muted">Os resultados liquidados aparecerão aqui.</div></div>
+        </div>
       </section>
     </main>
 
@@ -478,12 +494,13 @@
   const DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000;
   const state = {
     ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null,
-    lastRunnerEventSeq:0, lastRunnerEventRunnerId:null,
+    runnerLiveSocket:null, runnerLiveReconnectTimer:null, runnerLiveSeq:0,
+    lastRunnerEventSeq:0, lastRunnerEventRunnerId:null, seenRunnerEventIds:new Set(),
     mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
-    log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
+    log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
@@ -998,10 +1015,85 @@
     return String(read(value)||fallback).replace(/Bearer\s+\S+/gi,'Bearer [oculto]').slice(0,500);
   }
   function addLog(message,type='info'){
+    // Mensagens gerais, análises e avisos não pertencem ao histórico de compras.
     const time=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    message=formatUiMessage(message);
-    state.log.unshift({time,message,type}); state.log=state.log.slice(0,45);
-    $('eventLog').innerHTML=state.log.map(x=>`<div class="logitem"><span class="muted">${x.time}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted'}">${x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':''}</b></div>`).join('');
+    state.systemLog.unshift({time,message:formatUiMessage(message),type});
+    state.systemLog=state.systemLog.slice(0,100);
+  }
+  function renderPurchaseLog(){
+    const list=$('eventLog');
+    if(!list)return;
+    list.innerHTML=state.log.length
+      ?state.log.map(x=>`<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='warn'?'':'muted'}">${x.type==='warn'?'!':'COMPRA'}</b></div>`).join('')
+      :'<div class="muted">Nenhuma compra confirmada nesta sessão.</div>';
+  }
+  function addPurchaseLog(message,type='info',eventId=null,at=null){
+    const key=eventId?String(eventId):null;
+    if(key&&state.seenRunnerEventIds.has(key))return;
+    if(key)state.seenRunnerEventIds.add(key);
+    const epoch=Number(at);
+    const time=Number.isFinite(epoch)&&epoch>0
+      ?new Date(epoch*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
+      :new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    state.log.unshift({time,message:formatUiMessage(message),type});
+    state.log=state.log.slice(0,45);
+    renderPurchaseLog();
+  }
+  function tradeResultsStorageKey(){
+    return 'albertEinsteinTradeResults_v1:'+String(state.neuralClientId||'unknown-client');
+  }
+  function loadTradeResults(){
+    try{
+      const saved=JSON.parse(localStorage.getItem(tradeResultsStorageKey())||'[]');
+      state.tradeResults=Array.isArray(saved)?saved.slice(0,300):[];
+    }catch(_){state.tradeResults=[];}
+  }
+  function renderTradeResults(incoming){
+    const rows=Array.isArray(incoming)?incoming:[];
+    const merged=new Map();
+    for(const item of [...state.tradeResults,...rows]){
+      if(!item||typeof item!=='object')continue;
+      const details=item.details&&typeof item.details==='object'?item.details:{};
+      const key=String(details.contract_id||item.contract_id||item.event_id||item.id||'');
+      if(!key)continue;
+      merged.set(key,{...(merged.get(key)||{}),...item,details:{...((merged.get(key)||{}).details||{}),...details}});
+    }
+    state.tradeResults=Array.from(merged.values()).sort((a,b)=>{
+      const at=Number(a.at||a.created_at||0),bt=Number(b.at||b.created_at||0);
+      return bt-at;
+    }).slice(0,300);
+    try{localStorage.setItem(tradeResultsStorageKey(),JSON.stringify(state.tradeResults));}catch(_){}
+    const wins=state.tradeResults.filter(item=>String(item.details?.outcome||'').toUpperCase()==='WIN').length;
+    const losses=state.tradeResults.filter(item=>String(item.details?.outcome||'').toUpperCase()==='LOSS').length;
+    const net=state.tradeResults.reduce((sum,item)=>{
+      const value=Number(item.details?.profit);
+      return sum+(Number.isFinite(value)?value:0);
+    },0);
+    $('tradeResultsCount').textContent=state.tradeResults.length+' operações';
+    $('tradeResultsSummary').innerHTML=
+      `<div class="metric"><b>${wins}</b><small>Vitórias</small></div><div class="metric"><b>${losses}</b><small>Derrotas</small></div><div class="metric"><b>${net.toFixed(2).replace('.',',')}</b><small>P/L registrado</small></div>`;
+    const list=$('tradeResultsList');
+    if(!state.tradeResults.length){
+      list.innerHTML='<div class="muted">Nenhum resultado liquidado foi registrado ainda.</div>';
+      return;
+    }
+    list.innerHTML=state.tradeResults.map(item=>{
+      const details=item.details&&typeof item.details==='object'?item.details:{};
+      const rawDirection=String(details.direction||details.type||'').toUpperCase();
+      const side=rawDirection.includes('EVEN')?'PAR':rawDirection.includes('ODD')?'ÍMPAR':'—';
+      const rawStake=Number(details.stake??details.amount??details.ask_price);
+      const stake=Number.isFinite(rawStake)?rawStake.toFixed(2)+(state.currency?' '+escapeHtml(state.currency):''):'—';
+      const profit=Number(details.profit);
+      const outcome=String(details.outcome||'').toUpperCase();
+      const result=outcome==='WIN'?'VITÓRIA':outcome==='LOSS'?'DERROTA':outcome==='BREAKEVEN'?'EMPATE'
+        :Number.isFinite(profit)?(profit>0?'VITÓRIA':profit<0?'DERROTA':'EMPATE'):'RESULTADO';
+      const klass=result==='VITÓRIA'?'win':result==='DERROTA'?'loss':'muted';
+      const profitText=Number.isFinite(profit)?(profit>0?'+':'')+profit.toFixed(2):'—';
+      const at=Number(item.at||item.created_at||0);
+      const when=at>0?new Date(at*1000).toLocaleString('pt-BR'):'—';
+      const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
+      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+    }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');const marketDot=document.querySelector('.market-live-dot');if(marketDot)marketDot.classList.toggle('on',Boolean(on));}
