@@ -98,7 +98,17 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_panel_uses_live_websocket_instead_of_fast_snapshot_polling(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn('@app.websocket("/ws/runner/{runner_id}")', backend)
-        self.assertIn("_broadcast_runner_stream(payload.runner_id, live_message)", backend)
+        tick_route = source_block(
+            backend,
+            '@app.post("/api/neural/tick")',
+            '@app.post("/api/neural/tick_batch")',
+        )
+        self.assertIn('_broadcast_runner_stream(payload.runner_id, {', tick_route)
+        self.assertLess(
+            tick_route.index("_broadcast_runner_stream("),
+            tick_route.index("NEURAL._write_prediction_events("),
+        )
+        self.assertIn('"server_compute_ms": round(server_compute_ms, 2)', tick_route)
         self.assertIn("WebSocketDisconnect", backend)
         self.assertIn("worker_arrival_interval_ms", backend)
         self.assertIn("server_processing_ms", backend)
@@ -112,6 +122,22 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("applyLiveRunnerPrediction(payload)", UI)
         self.assertNotIn("setInterval(()=>pollServerRunner(false),250)", UI)
         self.assertIn("function renderTickTelemetry(timing,seq)", UI)
+
+    def test_live_prediction_is_pushed_before_database_persistence(self):
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        tick_route = source_block(
+            backend,
+            '@app.post("/api/neural/tick")',
+            '@app.post("/api/neural/tick_batch")',
+        )
+        self.assertLess(
+            tick_route.index("_broadcast_runner_stream("),
+            tick_route.index("NEURAL._write_prediction_events("),
+        )
+        self.assertIn('"persistence_ms": None', tick_route)
+        self.assertIn('"server_total_ms": None', tick_route)
+        self.assertIn('"server_compute_ms": round(server_compute_ms, 2)', tick_route)
+        self.assertIn("persistence_ms = (time.perf_counter() - persistence_started)", tick_route)
 
     def test_worker_receives_ticks_while_neural_processing_runs_in_order(self):
         stream = source_block(
