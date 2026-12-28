@@ -445,7 +445,10 @@ class RegimeIntelligence:
         history_accuracy = (int(recent_ensemble.get("correct", 0)) + 2.0) / (
             int(recent_ensemble.get("n", 0)) + 4.0
         )
-        votes = [str(item.get("vote", "NEUTRAL")) for item in agents]
+        votes = [
+            str(item.get("vote", "NEUTRAL"))
+            for item in agents if item["group"] in GROUPS
+        ]
         directional_votes = [vote for vote in votes if vote in ("EVEN", "ODD")]
         agreement = (
             max(directional_votes.count("EVEN"), directional_votes.count("ODD")) / len(directional_votes)
