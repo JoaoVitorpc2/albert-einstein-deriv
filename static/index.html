@@ -2429,7 +2429,7 @@
     const expectedDirection=pending.type==="DIGITEVEN"?"DIGITEVEN":"DIGITODD";
     const inTimeWindow=tx=>{
       const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
-      return at!==null&&sentAtEpoch!==null&&at>=sentAtEpoch-10&&at<=Math.max(sentAtEpoch+90,nowEpoch+5);
+      return at!==null&&sentAtEpoch!==null&&at>=sentAtEpoch-10&&at<=sentAtEpoch+90;
     };
     const sameApp=tx=>String(tx?.app_id??"")===expectedAppId;
     const sameAmount=tx=>{
