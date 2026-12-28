@@ -166,7 +166,14 @@ class RegimeIntelligence:
 
     def _agent_feedback(self) -> dict[str, Any]:
         output: dict[str, Any] = {}
-        weight_map = self.adaptive_agent_weight_map()
+        try:
+            weight_map = self.adaptive_agent_weight_map()
+        except Exception:
+            # O painel de feedback não pode propagar uma falha da política adaptativa.
+            weight_map = {
+                agent_id: 1.0 for agent_id in self.agent_stats
+                if agent_id != "statistician:0"
+            }
         for agent_id, stats in self.agent_stats.items():
             global_summary = _layer_summary(stats)
             regime_key = f"{self.regime_id}|{agent_id}"
