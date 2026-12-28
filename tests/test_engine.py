@@ -1182,6 +1182,68 @@ class EinsteinEngineTests(unittest.TestCase):
             )
             reopened.db.close()
 
+    def test_historical_settlements_are_backfilled_from_frozen_forecast_audit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "operation-backfill.sqlite3"
+            registry = main.NeuralRegistry(
+                database_url="", sqlite_path=database_path, legacy_state_paths=[]
+            )
+            session = registry.get(self.client_id, self.symbol)
+            agent_predictions = [
+                {
+                    "agent_id": f"{group}:{window}",
+                    "group": group,
+                    "window": window,
+                    "p_even": 0.85 if window == 10 else 0.15,
+                }
+                for group in ("core", "direction", "counter")
+                for window in main.WINDOWS
+            ]
+            forecast = {
+                "forecast_id": "forecast-backfill-1",
+                "seq": 50,
+                "created_at": 123450.0,
+                "p_even": 0.85,
+                "p_odd": 0.15,
+                "prediction": "EVEN",
+                "modules": [],
+                "audit": {
+                    "context_key": "historical-frozen-context",
+                    "agent_predictions": agent_predictions,
+                },
+            }
+            self.assertTrue(registry._write_prediction_events(
+                self.client_id, self.symbol, None, forecast, session=session
+            ))
+            registry.db.execute(
+                """INSERT INTO trade_outcomes
+                   (client_id,symbol,contract_id,forecast_id,direction,stake,profit,outcome,settled_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    self.client_id, self.symbol, "contract-backfill-1",
+                    "forecast-backfill-1", "EVEN", 1.0, 0.8, "WIN", 123451.0,
+                ),
+            )
+            registry._upsert_session_state(session)
+            registry.db.commit()
+            registry.db.close()
+
+            restored_registry = main.NeuralRegistry(
+                database_url="", sqlite_path=database_path, legacy_state_paths=[]
+            )
+            restored = restored_registry.get(self.client_id, self.symbol)
+            self.assertEqual(restored.auditor.trade_agent_stats["core:10"]["n"], 1)
+            self.assertEqual(restored.auditor.operation_feedback_total, 1)
+            self.assertEqual(restored.auditor.operation_feedback_scored_total, 1)
+            row = restored_registry.db.execute(
+                "SELECT operation_prequential_json FROM trade_outcomes WHERE contract_id=?",
+                ("contract-backfill-1",),
+            ).fetchone()
+            backfilled = json.loads(row[0])
+            self.assertEqual(backfilled["status"], "SCORED")
+            self.assertEqual(backfilled["forecast_snapshot_status"], "FROZEN_SNAPSHOT_CONFIRMED")
+            restored_registry.db.close()
+
     def test_settled_operation_weights_are_used_in_next_live_ria_forecast(self):
         session = main.NeuralSession(
             "operation-weights-live", "R_10",
