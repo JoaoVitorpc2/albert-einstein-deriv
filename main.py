@@ -1888,6 +1888,8 @@ class NeuralSession:
                 "digit_analyst": self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
             }
 
+        # Mantém o relatório de correlação como diagnóstico; ele não altera os pesos.
+        report = self.correlation_report()
         quorum = self._quorum_signal(active)
         weights = self._ensemble_weights(active)
         for item, weight in zip(active, weights):
