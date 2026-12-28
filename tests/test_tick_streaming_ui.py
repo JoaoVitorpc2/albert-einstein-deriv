@@ -51,6 +51,27 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
 
+
+    def test_forecast_log_clear_is_visual_only_and_live_rows_reappear(self):
+        clear = self.html[
+            self.html.index("function clearForecastLogsVisually(){"):
+            self.html.index("function updateSavedForecastsFromTick(result){")
+        ]
+        render = self.html[
+            self.html.index("function renderSavedForecasts(items,total,persistence){"):
+            self.html.index("function correlationTone(", self.html.index("function renderSavedForecasts(items,total,persistence){"))
+        ]
+        self.assertIn('id="clearForecastLogs"', self.html)
+        self.assertIn("clearForecastLogs').addEventListener", self.html)
+        self.assertIn("state.forecastVisualClearThroughSeq", clear)
+        self.assertIn("renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus)", clear)
+        self.assertNotIn("state.savedForecasts=[]", clear)
+        self.assertNotIn("localStorage.removeItem", clear)
+        self.assertIn("state.savedForecasts", render)
+        self.assertIn("forecastVisualClearThroughSeq", render)
+        self.assertIn("state.savedForecasts.unshift(liveForecast)", self.html)
+        self.assertIn("message.deriv_epoch", self.html)
+
     def test_forecasts_and_operation_results_use_deriv_source_epochs(self):
         self.assertIn("function forecastSourceEpoch(item)", self.html)
         self.assertIn("item?.deriv_epoch", self.html)
