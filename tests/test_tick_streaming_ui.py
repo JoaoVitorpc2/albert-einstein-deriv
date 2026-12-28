@@ -40,6 +40,22 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
+    def test_local_predictions_and_seed_use_only_exact_two_second_deriv_ticks(self):
+        on_tick_start = self.html.index("function onTick(tick){")
+        on_tick_end = self.html.index("function onHistory(data){", on_tick_start)
+        on_tick = self.html[on_tick_start:on_tick_end]
+        self.assertIn("function filterDerivHistoryByCadence(prices,times,pipSize)", self.html)
+        self.assertIn("const cadenceHistory=filterDerivHistoryByCadence(prices,h.times,state.pipSize);", self.html)
+        self.assertIn("state.neuralHistory=cadenceHistory.digits;", self.html)
+        self.assertIn("const epoch=derivEpochSeconds(tick.epoch);", on_tick)
+        self.assertIn("cadenceAccepted=intervalSeconds===2;", on_tick)
+        self.assertIn("if(cadenceAccepted){", on_tick)
+        self.assertIn("queueNeuralTick(digit);", on_tick)
+        self.assertIn("state.neuralHistory.slice(-1000)", self.html)
+        self.assertIn("seedNeuralHistory(state.neuralHistory.slice())", self.html)
+        self.assertIn("Tick descartado sem previsão", on_tick)
+        self.assertNotIn("queueNeuralTick(digit);", on_tick.split("}else{", 1)[1])
+
     def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
         self.assertIn("function telemetryValue(value)", self.html)
         self.assertIn("function telemetrySummary(timing)", self.html)

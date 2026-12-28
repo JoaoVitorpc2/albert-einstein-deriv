@@ -497,7 +497,7 @@
     ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null,
     runnerLiveSocket:null, runnerLiveReconnectTimer:null, runnerLiveSeq:0,
     lastRunnerEventSeq:0, lastRunnerEventRunnerId:null, seenRunnerEventIds:new Set(),
-    mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
+    mode:'off', symbol:'R_10', pipSize:2, history:[], neuralHistory:[], lastDerivEpoch:null, rejectedCadenceTicks:0, priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
@@ -2373,8 +2373,8 @@
           if(!healthResponse.ok||health.status!=="ok"||!health.neural_engine){
             throw new Error("Servidor ainda indisponível (HTTP "+(healthResponse.status||"sem resposta")+").");
           }
-          const snapshot=state.history.slice(-1000);
-          if(!snapshot.length)throw new Error("Aguardando ticks da Deriv para reconstruir o contexto.");
+          const snapshot=state.neuralHistory.slice(-1000);
+          if(!snapshot.length)throw new Error("Aguardando ticks da Deriv com intervalo validado de 2 segundos para reconstruir o contexto.");
           $("neuralGuardian").textContent="Neural Math Guardian: servidor disponível · ressincronizando os agentes.";
           const seeded=await seedNeuralHistory(snapshot,{recovery:true});
           if(!seeded)throw new Error("O servidor não concluiu a reconstrução do estado neural.");
@@ -2562,44 +2562,90 @@
     updateResetPLButton();
     renderAccountBalance();renderMartingaleStatus();
   }
+  function derivEpochSeconds(value){
+    const epoch=Number(value);
+    return Number.isSafeInteger(epoch)&&epoch>0?epoch:null;
+  }
+  function filterDerivHistoryByCadence(prices,times,pipSize){
+    const priceRows=Array.isArray(prices)?prices:[];
+    const timeRows=Array.isArray(times)?times:[];
+    const length=Math.min(priceRows.length,timeRows.length);
+    const acceptedDigits=[];
+    let previousEpoch=null,lastEpoch=null;
+    let discarded=Math.max(0,priceRows.length-length);
+    for(let i=0;i<length;i++){
+      const epoch=derivEpochSeconds(timeRows[i]);
+      const digit=lastDigitFromQuote(priceRows[i],pipSize);
+      if(epoch===null||digit===null){
+        previousEpoch=null;lastEpoch=null;discarded+=1;continue;
+      }
+      if(previousEpoch!==null&&epoch-previousEpoch===2)acceptedDigits.push(digit);
+      else discarded+=1;
+      previousEpoch=epoch;
+      lastEpoch=epoch;
+    }
+    return {digits:acceptedDigits.slice(-1000),lastEpoch,discarded};
+  }
   function onTick(tick){
     if(tick.symbol&&tick.symbol!==state.symbol)return;
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
     const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
+    const epoch=derivEpochSeconds(tick.epoch);
+    let intervalSeconds=null,cadenceAccepted=false;
+    if(epoch===null){
+      state.lastDerivEpoch=null;
+    }else if(state.lastDerivEpoch===null){
+      state.lastDerivEpoch=epoch;
+    }else if(epoch>state.lastDerivEpoch){
+      intervalSeconds=epoch-state.lastDerivEpoch;
+      cadenceAccepted=intervalSeconds===2;
+      state.lastDerivEpoch=epoch;
+    }
     const quoteValue=Number(tick.quote);
     if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
     state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
     if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     renderDigits();renderStats();
-    queueNeuralTick(digit);
+    if(cadenceAccepted){
+      state.neuralHistory.push(digit);if(state.neuralHistory.length>1000)state.neuralHistory.shift();
+      queueNeuralTick(digit);
+    }else{
+      state.rejectedCadenceTicks+=1;
+      state.lastPrediction=null;
+      updatePredictionUI(null);
+      const intervalLabel=intervalSeconds===null?"sem par de epoch válido":String(intervalSeconds*1000)+" ms";
+      $("neuralLatency").textContent="Tick descartado sem previsão: intervalo Deriv "+intervalLabel+" (permitido: 2.000 ms).";
+    }
   }
   function onHistory(data){
     const h=data.history||{};const prices=h.prices||[];
     const pip=data.pip_size??h.pip_size??state.pipSize;state.pipSize=Number(pip)||state.pipSize;
     const digits=prices.map(q=>lastDigitFromQuote(q,state.pipSize)).filter(d=>d!==null);
-    state.history=digits.slice(-1000);state.tickCount=state.history.length;
+    const cadenceHistory=filterDerivHistoryByCadence(prices,h.times,state.pipSize);
+    state.history=digits.slice(-1000);state.neuralHistory=cadenceHistory.digits;
+    state.lastDerivEpoch=cadenceHistory.lastEpoch;state.rejectedCadenceTicks=cadenceHistory.discarded;
+    state.tickCount=state.history.length;
     state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);renderPriceChart();
     state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
     renderDigits();renderStats();renderNeuralModules(null);updatePredictionUI(null);
+    seedNeuralHistory(state.neuralHistory.slice()).then(async()=>{
+      for(let drain=0;drain<10;drain++){
+        await processPendingNeuralDigits();
+        if(state.neuralPendingDigits.length===0)break;
+      }
+      if(state.neuralBlocked||state.neuralPendingDigits.length){
+        addLog("Sincronização neural ainda possui ticks pendentes; novas entradas continuam bloqueadas.","warn");
+        return;
+      }
+      maybeResumeAutoAfterNeuralSync();
+    });
     if(state.history.length){
-      seedNeuralHistory(state.history.slice()).then(async()=>{
-        for(let drain=0;drain<10;drain++){
-          await processPendingNeuralDigits();
-          if(state.neuralPendingDigits.length===0)break;
-        }
-        if(state.neuralBlocked||state.neuralPendingDigits.length){
-          addLog("Sincronização neural ainda possui ticks pendentes; novas entradas continuam bloqueadas.","warn");
-          return;
-        }
-        maybeResumeAutoAfterNeuralSync();
-      });
-      addLog(`${state.history.length} ticks históricos carregados para ${state.symbol}.`);
-    }
-    else addLog('A Deriv não retornou histórico para este ativo.','warn');
+      addLog(`${state.history.length} ticks históricos carregados para ${state.symbol}; ${state.neuralHistory.length} aceitos pela cadência exata de 2 s e ${cadenceHistory.discarded} descartados.`);
+    }else addLog('A Deriv não retornou histórico para este ativo.','warn');
   }
   function requestFeed(){
-    state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
+    state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.neuralHistory=[];state.lastDerivEpoch=null;state.rejectedCadenceTicks=0;state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.pendingProposal=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});

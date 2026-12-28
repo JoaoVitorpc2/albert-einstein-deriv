@@ -679,12 +679,40 @@ class DemoRunner:
 
         if tick_id and tick_id == self.last_deriv_tick_id:
             return
-        if deriv_epoch is not None and self.last_deriv_epoch is not None:
-            if deriv_epoch <= self.last_deriv_epoch:
-                return
-            tick_interval_ms = float(deriv_epoch - self.last_deriv_epoch) * 1000.0
-        else:
-            tick_interval_ms = None
+
+        received_at = received_at if received_at is not None else time.time()
+        received_monotonic = received_monotonic if received_monotonic is not None else time.perf_counter()
+        received_counter = (
+            int(received_counter)
+            if received_counter is not None else int(self.latest_received_tick_counter)
+        )
+        previous_deriv_epoch = self.last_deriv_epoch
+        if deriv_epoch is None:
+            self.last_deriv_epoch = None
+            if tick_id:
+                self.last_deriv_tick_id = tick_id
+            self.last_tick_at = received_at
+            return
+        if previous_deriv_epoch is None:
+            self.last_deriv_epoch = deriv_epoch
+            if tick_id:
+                self.last_deriv_tick_id = tick_id
+            self.last_tick_at = received_at
+            return
+        if deriv_epoch <= previous_deriv_epoch:
+            return
+
+        tick_interval_ms = float(deriv_epoch - previous_deriv_epoch) * 1000.0
+        self.last_deriv_epoch = deriv_epoch
+        if tick_id:
+            self.last_deriv_tick_id = tick_id
+        self.last_tick_at = received_at
+        if tick_interval_ms != 2000.0:
+            log.debug(
+                "Tick descartado antes da previsão: intervalo Deriv %.0f ms (esperado 2000 ms).",
+                tick_interval_ms,
+            )
+            return
 
         quote = finite_number(tick.get("quote"))
         if quote is None:
@@ -693,18 +721,7 @@ class DemoRunner:
         if digit is None:
             raise RunnerError("Não foi possível extrair o último dígito usando pip_size da Deriv.")
 
-        received_at = received_at if received_at is not None else time.time()
-        received_monotonic = received_monotonic if received_monotonic is not None else time.perf_counter()
-        received_counter = (
-            int(received_counter)
-            if received_counter is not None else int(self.latest_received_tick_counter)
-        )
         queue_wait_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
-        self.last_tick_at = received_at
-        if deriv_epoch is not None:
-            self.last_deriv_epoch = deriv_epoch
-        if tick_id:
-            self.last_deriv_tick_id = tick_id
 
         self.seq += 1
         api_started = time.perf_counter()
