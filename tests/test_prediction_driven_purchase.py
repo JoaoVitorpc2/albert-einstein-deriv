@@ -131,6 +131,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("self.seq != prediction_seq", trade)
         self.assertIn("Cotação descartada: chegou um novo tick antes da compra", trade)
         self.assertIn('state["lastTradeSeq"] = prediction_seq', trade)
+        self.assertEqual(trade.count("await self.get_lease()"), 1)
+        self.assertLess(
+            trade.index('"proposal": 1'),
+            trade.index("lease = await self.get_lease()"),
+        )
 
     def test_browser_never_reuses_previous_forecast_after_settlement(self):
         settlement = source_block(
