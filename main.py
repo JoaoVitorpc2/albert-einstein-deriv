@@ -4253,6 +4253,7 @@ class NeuralRegistry:
                 "ensemble": last_ensemble,
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
+                "regime_intelligence": session.regime_intelligence.snapshot(),
                 "prequential_arena": session.prequential_arena.snapshot(),
                 "digit_analyst": digit_analyst_report,
                 "intelligence": intelligence,
