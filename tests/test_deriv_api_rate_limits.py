@@ -44,6 +44,7 @@ class DerivApiRateLimitFrontendTests(unittest.TestCase):
         helper = FRONTEND[start:end]
         self.assertIn("state.contractSubscribedForId===contractId", helper)
         self.assertIn("state.contractSubscribePendingForId===contractId", helper)
+        self.assertIn("Date.now()<state.rateLimitUntil", helper)
         self.assertIn("subscribe:1", helper)
 
     def test_rate_limit_uses_exponential_backoff_and_retries_contract_stream(self):
