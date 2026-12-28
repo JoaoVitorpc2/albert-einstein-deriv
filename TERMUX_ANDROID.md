@@ -101,13 +101,43 @@ $HOME/.local/share/albert-einstein-ai/
 
 Essa pasta é separada do código baixado do GitHub, então atualizar o repositório não substitui o banco SQLite nem o arquivo de estado neural. Desinstalar o Termux pode apagar esses dados; faça cópias de segurança se forem importantes.
 
-## 7. Atualizar o código
+## 7. Recuperar o histórico que estava no Render
+
+O SQLite do Termux é um banco novo e não contém automaticamente as previsões que ficaram no PostgreSQL/Neon usado pelo Render. Para trazer o histórico antigo (incluindo milhares de previsões, resultados financeiros e pesos):
+
+1. Pare o servidor com **CTRL+C**.
+2. Instale o cliente PostgreSQL uma única vez:
+
+~~~bash
+pkg install postgresql
+~~~
+
+3. Execute o importador:
+
+~~~bash
+cd ~/albert-einstein-deriv
+.venv/bin/python scripts/import_render_history_to_termux.py
+~~~
+
+4. Quando solicitado, cole no próprio Termux a connection string **externa/DIRECT** do PostgreSQL antigo do Render ou Neon. A entrada fica oculta e não é enviada ao ChatGPT. Não use uma URL interna que só funciona dentro da rede Render.
+5. O script cria um backup do SQLite atual e importa previsões, resultados financeiros e estados neurais. Ele não apaga o banco antigo e não importa PATs nem sessões de autenticação.
+6. Ao terminar, inicie o servidor e atualize o painel:
+
+~~~bash
+bash scripts/termux-start.sh
+~~~
+
+O painel procura automaticamente o identificador de sessão antigo com mais previsões para o ativo selecionado. Assim, os registros importados deixam de ficar invisíveis por causa do novo identificador criado pelo Chrome no endereço local.
+
+O importador não inventa histórico: se o banco de origem não tiver a tabela `forecasts` ou estiver vazio, ele informará isso. Mantenha a connection string apenas no Termux e guarde o backup que o script criar em `~/.local/share/albert-einstein-ai/`.
+
+## 8. Atualizar o código
 
 Com o servidor parado:
 
 ~~~bash
 cd ~/albert-einstein-deriv
-git pull --ff-only
+git pull --ff-only origin main
 bash scripts/termux-install.sh
 ~~~
 
@@ -120,4 +150,3 @@ Depois, inicie novamente com bash scripts/termux-start.sh.
 - **Página não abre:** confirme que o servidor continua ativo e use exatamente o endereço e a porta mostrados no Termux.
 - **Erro de conexão com a Deriv:** confira App ID, PAT e permissões; selecione apenas conta DEMO.
 - **Dados não aparecem após reiniciar:** confirme que você voltou a abrir o painel no mesmo endereço local. O armazenamento do navegador é separado por origem.
-
