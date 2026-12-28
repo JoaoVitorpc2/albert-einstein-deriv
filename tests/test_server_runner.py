@@ -117,7 +117,6 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
                 },
                 "new_forecast": {"forecast_id": "forecast-telemetry-1"},
                 "cadence_valid": True,
-                "eligible_for_demo_trade": False,
                 "forecast_count": 1,
                 "server_processing_ms": 26.0,
                 "model_processing_ms": 18.0,
