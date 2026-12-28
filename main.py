@@ -5147,8 +5147,20 @@ def runner_internal_update(
             NEURAL._persist_runner_event_rows(
                 payload.runner_id, payload.state.get("events")
             )
+        persisted_event_row = db.execute(
+            "SELECT COALESCE(MAX(event_seq),0) FROM runner_events WHERE runner_id=?",
+            (payload.runner_id,),
+        ).fetchone()
+        persisted_event_seq = int(persisted_event_row[0] or 0)
         db.commit()
-    return JSONResponse(content={"ok": True, "updated_at": now}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        content={
+            "ok": True,
+            "updated_at": now,
+            "persisted_event_seq": persisted_event_seq,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/health")
