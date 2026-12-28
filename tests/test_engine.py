@@ -340,7 +340,10 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertNotIn("EV Gate", result["trade_block_reason"])
         self.assertIn("diagnósticos, não vetos", result["trade_block_reason"])
         self.assertFalse(result["statistical_diagnostics_can_veto"])
-        self.assertFalse(result["ev_evidence_ready"] if not result["intelligence"].get("ev_reference", {}).get("ready") else False)
+        self.assertEqual(
+            result["ev_evidence_ready"],
+            result["intelligence"].get("ev_reference", {}).get("ready") is True,
+        )
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
     def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
