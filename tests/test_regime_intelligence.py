@@ -245,6 +245,40 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertIn("core:10", ria["agent_feedback"])
         self.assertIn("regime_intelligence", second["professor"])
 
+    def test_ria_feedback_reaches_each_model_pending_state(self):
+        session = main.NeuralSession(
+            "ria-agent-delivery", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        result = None
+        for seq in range(1, 31):
+            result = session.process_tick(seq, seq % 10)
+
+        self.assertIsNotNone(result)
+        for group, model in (
+            ("core", session.models[10]),
+            ("direction", session.shadow_models["direction"][10]),
+            ("counter", session.shadow_models["counter"][10]),
+        ):
+            self.assertIsInstance(model.pending, dict)
+            self.assertEqual(model.pending["regime_id"], result["regime_intelligence"]["regime_id"])
+            self.assertIn("regime_feedback", model.pending)
+            self.assertEqual(model.pending["regime_feedback"]["regime_id"], result["regime_intelligence"]["regime_id"])
+
+        for module in result["modules"]:
+            if module["ready"]:
+                self.assertIn("regime_feedback", module)
+        for group in ("direction", "counter"):
+            for shadow_agent in result["ensemble"]["shadow"][group]["agents"]:
+                if shadow_agent["ready"]:
+                    self.assertIn("regime_feedback", shadow_agent)
+
+        professor_agents = result["ensemble"]["professor"]["agent_predictions"]
+        self.assertEqual(len([row for row in professor_agents if row["group"] in ("core", "direction", "counter")]), 18)
+        self.assertTrue(all("regime_feedback" in row for row in professor_agents))
+        self.assertIn("regime_feedback", session.digit_statistician_report)
+
     def test_neural_session_gap_discards_ria_pending_forecast(self):
         session = main.NeuralSession(
             "ria-gap-test", "R_10",
