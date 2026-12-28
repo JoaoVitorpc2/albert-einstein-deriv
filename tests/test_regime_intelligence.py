@@ -222,8 +222,12 @@ class RegimeIntelligenceTests(unittest.TestCase):
         def broken_weights(*args, **kwargs):
             raise RuntimeError("synthetic RIA adaptation failure")
 
+        # Aquece as seis janelas antes de simular a falha no caminho ao vivo.
+        for seq in range(1, 31):
+            result = session.process_tick(seq, seq % 10)
+        session.regime_intelligence.discard_pending("TEST_CLEAR_PENDING")
         session.regime_intelligence.adaptive_agent_weight_map = broken_weights
-        result = session.process_tick(1, 6)
+        result = session.process_tick(31, 6)
 
         self.assertTrue(result["ok"])
         self.assertTrue(result["math_guard"]["ok"])
