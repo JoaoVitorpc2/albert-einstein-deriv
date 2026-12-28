@@ -103,6 +103,10 @@ class TermuxHistoryRestoreTests(unittest.TestCase):
                 if registry.db:
                     registry.db.close()
 
+    def test_importer_adds_repository_root_before_importing_main(self):
+        self.assertEqual(IMPORTER.PROJECT_ROOT, ROOT)
+        self.assertIn(str(ROOT), IMPORTER.sys.path)
+
     def test_importer_uses_the_same_persistent_termux_paths_as_the_server(self):
         with tempfile.TemporaryDirectory() as temporary:
             with patch.object(IMPORTER, "DATA_DIR", Path(temporary)), patch.dict(
