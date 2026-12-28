@@ -53,59 +53,50 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
-    def test_fixed_two_second_interval_limits_ui_trade_attempts(self):
+    def test_ui_prediction_and_trade_path_has_no_artificial_two_second_cooldown(self):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
             "function handleProposal(data){",
         )
-        self.assertIn("const MIN_TRADE_INTERVAL_MS=2000", UI)
-        self.assertIn("now-state.lastTradeRequestAt<MIN_TRADE_INTERVAL_MS", request)
-        self.assertIn("state.lastTradeRequestAt=Date.now()", request)
-        self.assertNotIn("setTimeout", request)
-        self.assertIn("state.activeContract", request)
-        self.assertIn("state.pendingSettlement", request)
-
-    def test_fixed_two_second_interval_limits_actual_buy_requests(self):
         proposal = source_block(
             UI,
             "function handleProposal(data){",
             "function handleBuy(data){",
         )
-        self.assertIn("Date.now()-state.lastBuyRequestAt<MIN_TRADE_INTERVAL_MS", proposal)
-        self.assertIn("state.lastBuyRequestAt=Date.now()", proposal)
+        self.assertNotIn("MIN_TRADE_INTERVAL_MS", UI)
+        self.assertNotIn("lastTradeRequestAt", request)
+        self.assertNotIn("lastBuyRequestAt", proposal)
+        self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
 
-        settlement = source_block(
-            UI,
-            "async function finalizeDemoContractSettlement",
-            "async function handleContract",
-        )
-        self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
-        self.assertIn("previsão gerada por um novo tick", settlement)
-
-        self.assertIn("MIN_ACTION_INTERVAL_SECONDS = 2.0", RUNNER)
-        self.assertIn('now - last_trade_at < MIN_ACTION_INTERVAL_SECONDS', RUNNER)
-        self.assertIn('state["lastTradeAt"] = time.time()', RUNNER)
-        self.assertIn('if self.active_contract or state.get("buyUncertain")', RUNNER)
-        self.assertIn('prediction_seq <= int(state.get("lastTradeSeq"', RUNNER)
-
-    def test_worker_logs_at_most_one_prediction_event_every_two_seconds(self):
+    def test_worker_generates_a_prediction_event_for_every_processed_tick(self):
         tick = source_block(
             RUNNER,
             "async def handle_tick(self, tick:",
-            "def settings(self)",
+            "def _observe_trade_task",
         )
-        self.assertIn("lastPredictionEventAt", tick)
-        self.assertIn("now - last_prediction_event_at >= MIN_ACTION_INTERVAL_SECONDS", tick)
-        self.assertIn('state["lastPredictionEventAt"] = now', tick)
-        self.assertIn("await self.api_post(\"/api/neural/tick\"", tick)
-        self.assertIn("state[\"lastPrediction\"] = prediction", tick)
+        self.assertIn('self.record_event(\n            "PREDICTION"', tick)
+        self.assertIn('state["lastPrediction"] = prediction', tick)
+        self.assertIn('await self.api_post("/api/neural/tick"', tick)
+        self.assertNotIn("lastPredictionEventAt", tick)
+        self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", RUNNER)
+
+    def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
+        trade = source_block(
+            RUNNER,
+            "async def maybe_trade(self, result:",
+            "async def _pause_on_server",
+        )
+        self.assertNotIn("lastTradeAt", trade)
+        self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", trade)
+        self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
+        self.assertIn("self.seq != prediction_seq", trade)
 
     def test_worker_synchronizes_prediction_trade_state_and_event_history_every_two_seconds(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("CONTROL_POLL_SECONDS = 2.0", RUNNER)
-        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", UI)
+        self.assertIn("setInterval(()=>pollServerRunner(false),250)", UI)
         self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", UI)
         self.assertIn("const runnerEventCursor=state.lastRunnerEventRunnerId===String(state.cloudRunner.runnerId||'')", UI)
         self.assertIn("syncCredentials.since_event_seq=runnerEventCursor", UI)
@@ -190,7 +181,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("apiPost('/api/runner/status'", polling)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", polling)
         self.assertNotIn("maybeRequestTrade(", polling)
-        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", UI)
+        self.assertIn("setInterval(()=>pollServerRunner(false),250)", UI)
         # A compra permanece associada a uma previsão nova, não ao temporizador.
         purchase = source_block(
             UI,
