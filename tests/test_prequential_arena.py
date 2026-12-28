@@ -218,9 +218,6 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertIn("nao modifica o quorum 4/6", report["note"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class PrequentialArenaEngineIntegrationTests(unittest.TestCase):
     def test_neural_session_persists_and_restores_arena_pending_forecast(self):
