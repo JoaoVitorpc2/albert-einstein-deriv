@@ -30,7 +30,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         processor = source_block(
             UI,
             "function processPendingNeuralDigits(){",
-            "function queueNeuralTick(digit){",
+            "function queueNeuralTick(tick){",
         )
         self.assertIn(
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);',
@@ -43,7 +43,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         processor = source_block(
             UI,
             "function processPendingNeuralDigits(){",
-            "function queueNeuralTick(digit){",
+            "function queueNeuralTick(tick){",
         )
         dispatch = processor.index(
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);'
@@ -69,6 +69,18 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("lastBuyRequestAt", proposal)
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
+
+    def test_browser_filters_exact_deriv_cadence_before_dispatching_trade(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("if(result.cadence_valid!==true)", processor)
+        self.assertLess(
+            processor.index("if(result.cadence_valid!==true)"),
+            processor.index("maybeRequestTrade(state.lastPrediction)"),
+        )
 
     def test_worker_processes_ticks_without_logging_predictions_as_events(self):
         tick = source_block(
