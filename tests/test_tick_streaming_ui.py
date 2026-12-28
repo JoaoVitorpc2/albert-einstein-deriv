@@ -43,6 +43,7 @@ class TickStreamingUiTests(unittest.TestCase):
     def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
         self.assertIn("function telemetryValue(value)", self.html)
         self.assertIn("function telemetrySummary(timing)", self.html)
+        self.assertIn("worker→servidor", self.html)
         self.assertIn("function applyRunnerTelemetryHistory(rows)", self.html)
         self.assertIn("session.tick_telemetry_history", self.html)
         self.assertIn('class="forecast-telemetry"', self.html)
