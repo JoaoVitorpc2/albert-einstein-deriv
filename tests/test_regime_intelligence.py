@@ -87,6 +87,18 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_samples"], 1)
         self.assertEqual(next_report["agent_feedback"]["core:10"]["regime_accuracy"], 1.0)
 
+    def test_regime_shift_confirmation_requires_two_consecutive_strong_ticks(self):
+        ria = RegimeIntelligence("R_10")
+
+        self.assertEqual(ria._update_regime(1, 0.70), "R_10-R0000")
+        self.assertEqual(ria.alert_candidate_streak, 1)
+        self.assertEqual(ria._update_regime(2, 0.50), "R_10-R0000")
+        self.assertEqual(ria.alert_candidate_streak, 0)
+        self.assertEqual(ria._update_regime(3, 0.70), "R_10-R0000")
+        self.assertEqual(ria._update_regime(4, 0.75), "R_10-R0001")
+        self.assertEqual(ria.regime_started_seq, 4)
+        self.assertTrue(ria.alert_active)
+
     def test_non_successor_tick_discards_without_scoring(self):
         ria = RegimeIntelligence("R_10")
         ria.stage_forecast(4, [2, 3, 4], agent_rows(), 0.7, "EVEN")
