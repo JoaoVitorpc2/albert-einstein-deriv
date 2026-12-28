@@ -1518,12 +1518,14 @@
     if(aggregationNote){
       const delta=aggregate.mean_brier_minus_median_brier;
       const winner=delta===null||delta===undefined?'ainda sem comparação':delta>0?'mediana com Brier menor':delta<0?'média com Brier menor':'empate em Brier';
+      const hac=aggregate.paired_hac_95_recent||{};
       aggregationNote.textContent='Comparação pareada mediana × média · n='+number(aggregate.samples)+
         ' · Brier mediana '+num(aggregate.median_brier,5)+' · Brier média '+num(aggregate.mean_brier,5)+
         ' · acurácia mediana '+pct(aggregate.median_accuracy)+' · acurácia média '+pct(aggregate.mean_accuracy)+
         ' · '+winner+' · vitórias em Brier: mediana '+number(aggregate.median_wins)+', média '+number(aggregate.mean_wins)+', empates '+number(aggregate.ties)+
-        '. Status: '+String(aggregate.evidence_status||'INSUFFICIENT_EVIDENCE')+
-        '. Os dois métodos usam os mesmos ticks e alvos; resultado diagnóstico, sem troca automática do modelo-base.';
+        ' · HAC 95% recente ['+num(hac.lower_95,5)+'; '+num(hac.upper_95,5)+'] ('+number(hac.samples)+' pares, até '+number(hac.max_lag)+' defasagens)'+
+        ' · '+String(aggregate.paired_evidence_status||aggregate.evidence_status||'INSUFFICIENT_EVIDENCE')+
+        '. Mesmos ticks e alvos; o intervalo é Newey–West HAC e não concede influência automática.';
     }
     if(replayMetrics&&replayNote){
       if(!replayReport||typeof replayReport!=='object'){
@@ -1549,11 +1551,13 @@
           const comparison=replayReport.core_aggregation_comparison||{};
           const delta=comparison.mean_brier_minus_median_brier;
           const winner=delta===null||delta===undefined?'sem evidência':delta>0?'mediana teve Brier menor':delta<0?'média teve Brier menor':'empate em Brier';
+          const hac=comparison.paired_hac_95_recent||{};
           replayAggregationNote.textContent='Replay pareado mediana × média · n='+number(comparison.samples)+
             ' · Brier mediana '+num(comparison.median_brier,5)+' · média '+num(comparison.mean_brier,5)+
             ' · acurácia mediana '+pct(comparison.median_accuracy)+' · média '+pct(comparison.mean_accuracy)+
             ' · '+winner+' · vitórias: mediana '+number(comparison.median_wins)+', média '+number(comparison.mean_wins)+', empates '+number(comparison.ties)+
-            '. Fonte: snapshots individuais e alvos guardados no banco. Não concede influência à agregação vencedora.';
+            ' · HAC 95% recente ['+num(hac.lower_95,5)+'; '+num(hac.upper_95,5)+']'+
+            '. Fonte: snapshots individuais e alvos guardados no banco. O resultado é diagnóstico e não concede influência à agregação vencedora.';
         }
       }
     }
