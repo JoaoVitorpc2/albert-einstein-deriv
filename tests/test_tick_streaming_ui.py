@@ -195,6 +195,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("handleProposal(data).catch(error=>", on_message)
         self.assertIn("proposalResponseReqId=data.req_id??data.echo_req?.req_id", on_message)
         self.assertIn("data.msg_type==='proposal'", on_message)
+        self.assertIn("data.msg_type==='buy'", on_message)
+        self.assertIn("data.msg_type==='buy'){handleBuy(data);return;", on_message)
         self.assertIn("state.pendingBuyMeta", switch)
         connect_demo = self.html[
             self.html.index("async function connectDemo(){"):
