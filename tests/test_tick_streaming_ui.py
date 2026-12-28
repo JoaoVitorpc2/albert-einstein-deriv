@@ -146,6 +146,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
         self.assertIn("action_type:\"buy\"", statement)
         self.assertIn("statement:1", statement)
+        self.assertIn("if(!data.statement||!Array.isArray(data.statement.transactions))", statement)
+        self.assertIn("Extrato incompleto", statement)
         self.assertIn("sameApp(tx)", statement)
         self.assertIn("sameAmount(tx)", statement)
         self.assertIn("appIdMatchesOrUnknown(tx)", statement)
