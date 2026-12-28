@@ -2278,7 +2278,7 @@
   }
   function requestFeed(){
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
-    state.lastTradeTick=-1;state.lastTradeRequestAt=0;state.pendingProposal=null;
+    state.lastTradeTick=-1;state.pendingProposal=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
     send({ticks:sym,subscribe:1,req_id:nextId()});
