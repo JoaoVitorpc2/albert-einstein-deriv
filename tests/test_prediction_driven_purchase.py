@@ -49,7 +49,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);'
         )
         forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
-        history_render = processor.index("updateSavedForecastsFromTick(result)")
+        history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
