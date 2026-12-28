@@ -50,6 +50,15 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
+
+    def test_forecasts_and_operation_results_use_deriv_source_epochs(self):
+        self.assertIn("function forecastSourceEpoch(item)", self.html)
+        self.assertIn("item?.deriv_epoch", self.html)
+        self.assertIn("formatSaoPauloDateTime(forecastSourceEpoch(item))", self.html)
+        self.assertIn("details.settled_epoch||item.at", self.html)
+        self.assertIn("state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0))", self.html)
+        self.assertIn("timeZone:'America/Sao_Paulo'", self.html)
+
     def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
         self.assertIn("function telemetryValue(value)", self.html)
         self.assertIn("function telemetrySummary(timing)", self.html)
