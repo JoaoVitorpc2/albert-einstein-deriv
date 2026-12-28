@@ -368,6 +368,39 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertIn("regime_intelligence", restored.auditor.snapshot())
 
 
+    def test_new_regime_is_applied_before_same_tick_probability_adaptation(self):
+        ria = RegimeIntelligence("R_10")
+        agents = agent_rows(0.70)
+        ria._diagnostics = lambda *args: {
+            "change_score": 0.80,
+            "confidence": 0.70,
+            "shift_metrics": {"synthetic": {"score": 0.80}},
+        }
+
+        first_context = ria.prepare_regime(1, [1], agents, 0.60)
+        self.assertEqual(first_context["regime_id"], "R_10-R0000")
+        first_policy = ria.adaptive_policy([1], agents, 0.60, "EVEN")
+        ria.stage_forecast(
+            1, [1], agents, first_policy["adjusted_probability"], "EVEN",
+            applied_policy=first_policy,
+        )
+        self.assertEqual(ria.alert_candidate_streak, 1)
+
+        ria.resolve_pending(2, 2)
+        second_context = ria.prepare_regime(2, [1, 2], agents, 0.60)
+        self.assertEqual(second_context["regime_id"], "R_10-R0001")
+        second_policy = ria.adaptive_policy([1, 2], agents, 0.60, "EVEN")
+        second_report = ria.stage_forecast(
+            2, [1, 2], agents, second_policy["adjusted_probability"], "EVEN",
+            applied_policy=second_policy,
+        )
+
+        self.assertEqual(second_policy["regime_id"], "R_10-R0001")
+        self.assertEqual(second_report["regime_id"], "R_10-R0001")
+        self.assertEqual(second_report["status"], "SHIFT_ALERT")
+        self.assertEqual(ria.alert_candidate_streak, 2)
+        self.assertEqual(ria.regime_number, 1)
+
     def test_ria_ensemble_layer_scores_pre_overlay_professor_probability(self):
         ria = RegimeIntelligence("R_10")
         policy = {
