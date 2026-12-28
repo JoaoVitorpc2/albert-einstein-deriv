@@ -73,6 +73,13 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("tradeCooldown", request)
         self.assertIn("state.activeContract", request)
         self.assertIn("state.pendingSettlement", request)
+        settlement = source_block(
+            UI,
+            "async function finalizeDemoContractSettlement",
+            "async function handleContract",
+        )
+        self.assertIn("maybeRequestTrade(state.lastPrediction)", settlement)
+        self.assertNotIn("setTimeout", settlement)
 
         self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
         self.assertNotIn("last_trade_request_at", RUNNER)
