@@ -803,8 +803,9 @@
         pauseBot(reason+' O contrato continua pendente; nenhuma nova entrada será enviada.');
         renderTradeOutboxStatus();return;
       }
+      state.activeContractMeta={...(state.activeContractMeta||{}),...(pending.meta||{})};
       state.pendingSettlement=null;
-      await finalizeDemoContractSettlement(pending.contractId,pending.profit);
+      await finalizeDemoContractSettlement(pending.contractId,pending.profit,pending.contractTiming||{});
       addLog('Resultado pendente confirmado pelo servidor ou protegido na fila local.');
     }
     if(state.martingalePersistenceBlocked){
@@ -1115,8 +1116,10 @@
         ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
       const tickAudit=details.tick_audit&&typeof details.tick_audit==='object'?details.tick_audit:{};
       const tickAuditParts=[];
-      if(Number.isFinite(Number(tickAudit.tick_to_purchase_ms)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickAudit.tick_to_purchase_ms))+' ms');
-      if(Number.isFinite(Number(tickAudit.entry_to_settlement_ms)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(tickAudit.entry_to_settlement_ms))+' ms');
+      const tickToPurchaseRaw=tickAudit.tick_to_purchase_ms;
+      const entryToSettlementRaw=tickAudit.entry_to_settlement_ms;
+      if(tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickToPurchaseRaw))+' ms');
+      if(entryToSettlementRaw!==null&&entryToSettlementRaw!==undefined&&Number.isFinite(Number(entryToSettlementRaw)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(entryToSettlementRaw))+' ms');
       const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
       const when=formatSaoPauloDateTime(at);
@@ -3501,7 +3504,8 @@
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
     const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch)||predictionEpoch;
     const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch)||Date.now()/1000;
-    const tickToPurchaseMs=Number.isFinite(Number(settledMeta.tickToPurchaseMs))?Number(settledMeta.tickToPurchaseMs)
+    const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
+    const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
       :predictionEpoch!==null&&purchaseEpoch!==null?(purchaseEpoch-predictionEpoch)*1000:null;
     const entryToSettlementMs=entryEpoch!==null?(settledEpoch-entryEpoch)*1000:null;
     const purchaseToSettlementMs=purchaseEpoch!==null?(settledEpoch-purchaseEpoch)*1000:null;
@@ -3570,8 +3574,17 @@
       return;
     }
     const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
+    state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta};
     state.settlingContractIds.add(contractId);
-    state.pendingSettlement={contractId,meta:settledMeta,profit};
+    state.pendingSettlement={
+      contractId,meta:settledMeta,profit,
+      contractTiming:{
+        entry_spot_time:positiveDerivEpoch(c.entry_spot_time),
+        exit_spot_time:positiveDerivEpoch(c.exit_spot_time),
+        date_expiry:positiveDerivEpoch(c.date_expiry),
+        sell_time:positiveDerivEpoch(c.sell_time)
+      }
+    };
     renderTradeOutboxStatus();
     try{
       const protectedLocally=await recordDemoTradeOutcome(settledMeta,contractId,profit);
