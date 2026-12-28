@@ -163,6 +163,57 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opened["at"], 1700000000)
         self.assertTrue(captured_updates)
 
+    async def test_tick_is_discarded_if_a_newer_tick_arrives_during_persistence(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-stale-buy-test",
+            "client_id": "client-stale-buy-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 12
+        runner.latest_received_tick_counter = 44
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            if path == "/api/runner/internal/update":
+                runner.seq = 13
+                runner.latest_received_tick_counter = 45
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        await runner.maybe_trade(
+            {"cadence_valid": True, "new_forecast": {"forecast_id": "forecast-stale"}},
+            {
+                "seq": 12,
+                "derivEpoch": 1700000000,
+                "decision": "ODD",
+                "receiveCounter": 44,
+                "forecastId": "forecast-stale",
+                "votesEven": 2,
+                "votesOdd": 4,
+                "pDecision": 0.52,
+                "timing": {},
+            },
+        )
+
+        self.assertFalse(any(item.get("buy") == "1" for item in runner.connection.requests))
+        self.assertEqual(runner.active_contracts, {})
+        self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
+        self.assertTrue(any(event["type"] == "ENTRY_SKIPPED" for event in runner.session["state"]["events"]))
+
+
     async def test_settlement_removes_only_matching_contract_and_uses_deriv_exit_epoch(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
