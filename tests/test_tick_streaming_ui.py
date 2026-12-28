@@ -84,10 +84,19 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("buy.purchase_time??buy.start_time", buy)
         self.assertIn("'local-buy:'+contractId", buy)
         self.assertIn("at:settledEpoch", settlement)
+        self.assertIn("tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined", settlement)
         self.assertIn("contract?.exit_spot_time", settlement)
         self.assertIn("entry_epoch:positiveDerivEpoch(meta.entryEpoch)", outcome)
         self.assertIn("settled_epoch:positiveDerivEpoch(meta.settledEpoch)", outcome)
         self.assertIn("finalizeDemoContractSettlement(contractId,profit,c)", handle_contract)
+        retry = self.html[
+            self.html.index("async function retryBlockedTradeResults(){"):
+            self.html.index("loadTradeResultOutbox();")
+        ]
+        self.assertIn("...(pending.meta||{})", retry)
+        self.assertIn("pending.contractTiming||{}", retry)
+        self.assertIn("state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta}", handle_contract)
+        self.assertIn("contractTiming:{", handle_contract)
 
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
