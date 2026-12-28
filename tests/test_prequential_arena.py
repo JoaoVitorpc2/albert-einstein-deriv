@@ -27,6 +27,10 @@ def _agents_18(p_even=0.7):
     ]
 
 
+def deepcopy_agents(rows):
+    return [dict(row) for row in rows]
+
+
 def _forecast(forecast_id="f-1", seq=1, agents=None, context="R_10|balanced"):
     return {
         "forecast_id": forecast_id,
@@ -59,6 +63,70 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertEqual(result["agent_count"], 18)
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(arena.snapshot()["total_resolved"], 1)
+
+    def test_median_vs_mean_comparison_is_paired_and_stays_diagnostic(self):
+        arena = PrequentialArena(expected_agent_count=18, qualification_samples=250)
+        agents = _agents_18(0.7)
+        core_values = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        for index, row in enumerate(item for item in agents if item["group"] == "core"):
+            row["p_even"] = core_values[index]
+            row["vote"] = "EVEN" if core_values[index] > 0.5 else "ODD"
+
+        arena.stage_forecast(_forecast("median-vs-mean", 1, agents))
+        before = arena.snapshot()["core_aggregation_comparison"]
+        self.assertEqual(before["samples"], 0)
+        self.assertEqual(before["evidence_status"], "INSUFFICIENT_EVIDENCE")
+
+        arena.resolve(observed_seq=2, actual_digit=2)
+        after = arena.snapshot()["core_aggregation_comparison"]
+
+        self.assertEqual(after["samples"], 1)
+        self.assertAlmostEqual(after["median_brier"], (0.515 - 1.0) ** 2)
+        self.assertAlmostEqual(after["mean_brier"], (sum(core_values) / 6.0 - 1.0) ** 2)
+        self.assertGreater(after["mean_brier_minus_median_brier"], 0.0)
+        self.assertEqual(after["comparison"], "PAIRED_ON_IDENTICAL_TICKS")
+        self.assertEqual(after["decision_effect"], "DIAGNOSTIC_ONLY")
+        self.assertFalse(after["influence_enabled"])
+
+    def test_median_vs_mean_comparison_reaches_250_paired_oos_samples(self):
+        core_values = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        agents = _agents_18(0.7)
+        for index, row in enumerate(item for item in agents if item["group"] == "core"):
+            row["p_even"] = core_values[index]
+            row["vote"] = "EVEN" if core_values[index] > 0.5 else "ODD"
+        records = []
+        for index in range(250):
+            seq = index * 2 + 1
+            records.append({
+                "forecast_id": f"median-control-{index:04d}",
+                "seq": seq,
+                "target_seq": seq + 1,
+                "actual_digit": 2,
+                "context_key": "synthetic-paired-control",
+                "agent_predictions": deepcopy_agents(agents),
+            })
+        report = PrequentialArena.replay(records, expected_agent_count=18)
+        comparison = report["core_aggregation_comparison"]
+
+        self.assertEqual(comparison["samples"], 250)
+        self.assertEqual(comparison["evidence_status"], "MINIMUM_SAMPLES_REACHED")
+        self.assertAlmostEqual(comparison["median_accuracy"], 1.0)
+        self.assertAlmostEqual(comparison["mean_accuracy"], 0.0)
+        self.assertGreater(comparison["mean_brier_minus_median_brier"], 0.0)
+        self.assertFalse(comparison["influence_enabled"])
+        self.assertEqual(comparison["decision_effect"], "DIAGNOSTIC_ONLY")
+
+    def test_median_vs_mean_comparison_survives_arena_state_round_trip(self):
+        arena = PrequentialArena(expected_agent_count=18)
+        agents = _agents_18(0.7)
+        arena.stage_forecast(_forecast("persist-aggregation", 1, agents))
+        arena.resolve(2, 8)
+        expected = arena.core_aggregation_report()
+
+        restored = PrequentialArena()
+        restored.load_dict(arena.to_dict())
+
+        self.assertEqual(restored.core_aggregation_report(), expected)
 
     def test_only_exact_next_tick_can_resolve_a_forecast(self):
         arena = PrequentialArena()
