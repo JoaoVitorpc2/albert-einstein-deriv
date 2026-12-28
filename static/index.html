@@ -2992,7 +2992,9 @@
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim(),accountId=$('account').value;
     if(!token||!appId||!accountId){addLog('Preencha o App ID, o PAT e selecione uma conta demo.','warn');return;}
     if(state.cloudRunner){addLog('Já existe um worker DEMO associado a este painel. Desconecte a sessão atual primeiro.','warn');return;}
-    if(state.pendingBuyMeta||state.activeContract){addLog('Não é possível trocar ou reconectar a conta enquanto houver compra não conciliada ou contrato DEMO aberto. Conclua a reconciliação/liquidação primeiro.','warn');return;}
+    const pendingAccountId=String(state.pendingBuyMeta?.accountId||state.demoAccountId||'');
+    const allowSameAccountRecovery=Boolean(pendingAccountId&&pendingAccountId===String(accountId)&&(!state.ws||state.ws.readyState!==WebSocket.OPEN));
+    if((state.pendingBuyMeta||state.activeContract)&&!allowSameAccountRecovery){addLog('Não é possível trocar de conta enquanto houver compra não conciliada ou contrato DEMO aberto. Reconecte a mesma conta para concluir a reconciliação/liquidação.','warn');return;}
     if(!applyMartingaleConfig())return;
     const stake=getBaseStake();
     let maxLoss=Math.abs(Number($('maxLoss').value));
@@ -3526,7 +3528,7 @@
     state.session.lastStake=pending.amount;
     const buyReqId=nextId();
     const buySentAt=Date.now();
-    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),uncertain:false,reconciliationAttempts:0};
+    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
