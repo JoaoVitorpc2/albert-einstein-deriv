@@ -165,7 +165,9 @@ class TickStreamingUiTests(unittest.TestCase):
         connect_demo = self.html[
             self.html.index("async function connectDemo(){"):
         ]
-        self.assertIn("state.pendingBuyMeta||state.activeContract", connect_demo)
+        self.assertIn("allowSameAccountRecovery", connect_demo)
+        self.assertIn("pendingAccountId===String(accountId)", connect_demo)
+        self.assertIn("accountId:String(state.demoAuth?.accountId||state.demoAccountId||'')", self.html)
         auto_resume = self.html[
             self.html.index("function maybeResumeAutoAfterNeuralSync(){"):
             self.html.index("function beginNeuralRecovery(")
