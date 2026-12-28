@@ -257,8 +257,12 @@ class DemoRunner:
         response = await self.api_post("/api/runner/internal/update", payload, internal=True)
         acknowledged_event_seq = finite_number(response.get("persisted_event_seq"))
         if acknowledged_event_seq is not None:
+            acknowledged_seq = int(acknowledged_event_seq)
             worker_state["persistedEventSeq"] = max(
-                persisted_event_seq, int(acknowledged_event_seq)
+                persisted_event_seq, acknowledged_seq
+            )
+            worker_state["eventSeq"] = max(
+                int(worker_state.get("eventSeq", 0) or 0), acknowledged_seq
             )
 
     async def create_otp_url(self) -> str:
