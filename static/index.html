@@ -1782,7 +1782,11 @@
     const status=$('forecastStorageStatus');
     const st=state.persistenceStatus||{};
     if(st.prediction_history_saved&&st.model_state_saved&&st.durable_across_redeploys){
-      status.textContent='Persistência confirmada: previsões, resultados, pesos e métricas estão salvos no PostgreSQL externo.';
+      status.textContent=st.termux_local_storage
+        ?'Persistência confirmada: SQLite, previsões, resultados, pesos e métricas estão no armazenamento privado do Termux. Permanecem após reiniciar o servidor ou atualizar o código; faça backup antes de desinstalar o Termux.'
+        :st.database_backend==='postgresql'
+          ?'Persistência confirmada: previsões, resultados, pesos e métricas estão salvos no PostgreSQL.'
+          :'Persistência confirmada: previsões, resultados, pesos e métricas estão salvos no armazenamento persistente do servidor.';
       status.className='notice';
     }else if(st.database_configured&&st.database_backend!=='postgresql'){
       status.textContent='Falha ao conectar ao PostgreSQL. O painel está usando SQLite temporário; confira DATABASE_URL no Render e os logs do serviço.';
@@ -2638,7 +2642,20 @@
   async function recordDemoTradeOutcome(meta,contractId,profit){
     const payload=buildDemoTradeOutcomePayload(meta,contractId,profit);
     if(!payload)return false;
-    return await enqueueDemoTradeResult(payload);
+    // No Termux, o servidor grava diretamente no SQLite persistente. Isso evita
+    // depender do IndexedDB/localStorage para proteger primeiro uma liquidação.
+    try{
+      const result=await apiPost('/api/neural/trade_result',payload);
+      if(!result||result.ok!==true)throw new Error('O servidor não confirmou o resultado financeiro.');
+      if(result.professor)renderProfessorEinstein(result.professor);
+      if(result.persistence)state.persistenceStatus=result.persistence;
+      return true;
+    }catch(serverError){
+      addLog('O servidor ainda não confirmou a liquidação; tentando proteger o resultado na fila local. '+String(serverError&&serverError.message||serverError),'warn');
+      // Contingência para falha de rede/servidor. O envio posterior é idempotente
+      // pelo identificador do contrato, inclusive quando a resposta anterior se perdeu.
+      return await enqueueDemoTradeResult(payload);
+    }
   }
   async function finalizeDemoContractSettlement(contractId,profit){
     if(state.settledContractIds.has(String(contractId)))return;
@@ -2701,7 +2718,7 @@
       }
       state.pendingSettlement=null;
       await finalizeDemoContractSettlement(contractId,profit);
-      addLog('Resultado financeiro protegido localmente antes de atualizar o P/L.');
+      addLog('Resultado financeiro confirmado no servidor ou protegido na fila local antes de atualizar o P/L.');
     }catch(error){
       pauseBot('Falha ao proteger o resultado financeiro: '+String(error&&error.message||'erro de armazenamento')+'.');
       addLog('O contrato permanece pendente; P/L e martingale não foram atualizados.','warn');
