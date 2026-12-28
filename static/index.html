@@ -2939,7 +2939,17 @@
       if(data.msg_type==='proposal'&&state.pendingProposal){
         const proposalResponseReqId=data.req_id??data.echo_req?.req_id;
         if(proposalResponseReqId===undefined||proposalResponseReqId===null||String(proposalResponseReqId)!==String(state.pendingProposal.proposalReqId))return;
-        handleProposal(data);return;
+        handleProposal(data).catch(error=>{
+          if(state.pendingBuyMeta){
+            state.pendingBuyMeta.uncertain=true;
+            state.pendingBuyMeta.statementReqId=null;
+            persistMartingaleState();
+            setTimeout(()=>reconcilePendingBuyStatement(),500);
+          }
+          pauseBot('Falha ao proteger a tentativa de compra: '+String(error&&error.message||error)+'.');
+          addLog('A tentativa de compra foi preservada para conciliação; o automático foi pausado.','warn');
+        });
+        return;
       }
       if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
@@ -3519,7 +3529,7 @@
     state.tradedForecastIds.add(forecastId);
     persistMartingaleState();
   }
-  function handleProposal(data){
+  async function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
     updateResetPLButton();
@@ -3559,7 +3569,25 @@
     const buySentAt=Date.now();
     state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
-    persistMartingaleState();
+    const buyStatePersisted=await persistMartingaleState();
+    if(!buyStatePersisted){
+      state.pendingBuyMeta=null;
+      releaseDerivTradeReservation();
+      updateResetPLButton();
+      addLog('Compra cancelada: a tentativa não pôde ser salva de forma durável antes do envio. Nenhum buy foi enviado à Deriv.','warn');
+      return;
+    }
+    if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked
+      ||state.tickCount!==pending.marketTickCount
+      ||state.lastDerivEpoch!==pending.derivEpoch
+      ||!isCurrentDerivTickSignal(pending)){
+      state.pendingBuyMeta=null;
+      await persistMartingaleState();
+      releaseDerivTradeReservation();
+      updateResetPLButton();
+      addLog('Compra cancelada: o tick perdeu a validade durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
+      return;
+    }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     if(!send({buy:p.id,price:ask,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
