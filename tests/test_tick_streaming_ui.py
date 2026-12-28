@@ -62,14 +62,34 @@ class TickStreamingUiTests(unittest.TestCase):
         render = self.html[render_start:render_end]
         self.assertIn('id="clearForecastLogs"', self.html)
         self.assertIn("clearForecastLogs').addEventListener", self.html)
-        self.assertIn("state.forecastVisualClearThroughSeq", clear)
+        self.assertIn("state.savedForecasts", clear)
+        self.assertIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(item))", clear)
         self.assertIn("renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus)", clear)
         self.assertNotIn("state.savedForecasts=[]", clear)
         self.assertNotIn("localStorage.removeItem", clear)
-        self.assertIn("state.savedForecasts", render)
-        self.assertIn("forecastVisualClearThroughSeq", render)
+        self.assertIn("forecastVisualHiddenKeys.has(forecastVisualKey(item))", render)
+        self.assertIn("function forecastVisualKey(item)", self.html)
+        self.assertIn("item?.forecast_id", self.html)
+        self.assertNotIn("forecastVisualClearThroughSeq", self.html)
         self.assertIn("state.savedForecasts.unshift(liveForecast)", self.html)
         self.assertIn("message.deriv_epoch", self.html)
+
+    def test_visual_clear_uses_forecast_identity_not_resettable_tick_sequence(self):
+        clear = self.html[
+            self.html.index("function clearForecastLogsVisually(){"):
+            self.html.index("function updateSavedForecastsFromTick(result){")
+        ]
+        key = self.html[
+            self.html.index("function forecastVisualKey(item){"):
+            self.html.index("function renderSavedForecasts(items,total,persistence){")
+        ]
+        self.assertIn("forecastVisualHiddenKeys:new Set()", self.html)
+        self.assertIn("state.forecastVisualHiddenKeys=new Set()", self.html)
+        self.assertIn("forecastId", key)
+        self.assertIn("return `id:${forecastId}`", key)
+        self.assertNotIn("state.neuralSeq", clear)
+        self.assertNotIn("forecastVisualClearThroughSeq", self.html)
+
 
     def test_forecasts_and_operation_results_use_deriv_source_epochs(self):
         self.assertIn("function forecastSourceEpoch(item)", self.html)
