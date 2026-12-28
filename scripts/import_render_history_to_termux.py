@@ -7,6 +7,7 @@ replace the newly-created local state for the same (client_id, symbol).
 """
 from __future__ import annotations
 
+import base64
 import getpass
 import json
 import os
@@ -120,13 +121,22 @@ def source_table_count(env: dict[str, str], table: str, client_id: str) -> int |
     )
 
 
+def decode_copy_json_line(value: str) -> dict[str, object] | None:
+    """Decode one base64-encoded JSON row emitted by PostgreSQL COPY."""
+    decoded = base64.b64decode(value.strip(), validate=True).decode("utf-8")
+    row = json.loads(decoded)
+    return row if isinstance(row, dict) else None
+
+
 def stream_source_rows(
     env: dict[str, str], table: str, sort_column: str, client_id: str
 ):
     # The table and sort-column names are constants; client_id is SQL-escaped.
     client_filter = sql_text_literal(client_id)
+    # COPY's default text format escapes backslashes. Export base64 so JSON
+    # strings containing quotes/backslashes survive transport byte-for-byte.
     sql = (
-        f"COPY (SELECT row_to_json(source_row)::text "
+        f"COPY (SELECT replace(encode(convert_to(row_to_json(source_row)::text, 'UTF8'), 'base64'), E'\\n', '') "
         f"FROM public.{table} AS source_row "
         f"WHERE source_row.client_id={client_filter} "
         f"ORDER BY source_row.{sort_column} NULLS FIRST) TO STDOUT"
@@ -141,10 +151,10 @@ def stream_source_rows(
     assert process.stdout is not None
     for line in process.stdout:
         value = line.strip()
-        if not value.startswith("{"):
+        if not value:
             continue
-        row = json.loads(value)
-        if isinstance(row, dict):
+        row = decode_copy_json_line(value)
+        if row is not None:
             yield row
     stderr = process.stderr.read() if process.stderr is not None else ""
     return_code = process.wait()
