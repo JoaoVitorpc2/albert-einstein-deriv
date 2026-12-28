@@ -239,6 +239,7 @@ class DemoRunner:
         self.currency: str | None = None
         self.active_contract: str | None = None
         self.active_contracts: dict[str, dict[str, Any]] = {}
+        self.pending_contract_updates: dict[str, dict[str, Any]] = {}
         self.settling_contracts: set[str] = set()
         self.pending_meta: dict[str, Any] | None = None
         self.trade_tasks: dict[int, asyncio.Task] = {}
@@ -682,6 +683,16 @@ class DemoRunner:
         contract_id = str(contract.get("contract_id") or "")
         if not contract_id:
             return
+        if contract_id not in self.active_contracts and contract_id != str(self.active_contract or ""):
+            # A assinatura pode entregar o primeiro resultado antes de o worker
+            # terminar de registrar o ACK da compra. Guarda o evento e associa-o
+            # assim que o contract_id entrar no mapa persistido.
+            previous = self.pending_contract_updates.get(contract_id)
+            previous_time = finite_number(previous.get("exit_spot_time")) if isinstance(previous, dict) else None
+            current_time = finite_number(contract.get("exit_spot_time"))
+            if previous is None or (current_time is not None and (previous_time is None or current_time >= previous_time)):
+                self.pending_contract_updates[contract_id] = dict(contract)
+            return
         current = self.settlement_tasks.get(contract_id)
         if current is not None and not current.done():
             return
@@ -1106,6 +1117,7 @@ class DemoRunner:
         try:
             purchased = await self.connection.request({
                 "buy": "1",
+                "subscribe": 1,
                 "parameters": {
                     "amount": amount,
                     "basis": "stake",
@@ -1185,10 +1197,17 @@ class DemoRunner:
         actual_stake = finite_number(buy.get("buy_price"))
         payout = finite_number(buy.get("payout"))
         purchase_epoch = finite_number(buy.get("purchase_time")) or finite_number(buy.get("start_time")) or prediction_epoch
+        buy_subscription = purchased.get("subscription")
+        buy_subscription_id = (
+            str(buy_subscription.get("id"))
+            if isinstance(buy_subscription, dict) and buy_subscription.get("id") else None
+        )
         meta["amount"] = actual_stake if actual_stake is not None else amount
         meta["askPrice"] = actual_stake if actual_stake is not None else amount
         meta["payout"] = payout
         meta["purchaseEpoch"] = purchase_epoch
+        if buy_subscription_id:
+            meta["subscriptionId"] = buy_subscription_id
         pending_requests.pop(str(prediction_seq), None)
         state["buyUncertain"] = any(
             bool(item.get("uncertain"))
@@ -1215,34 +1234,40 @@ class DemoRunner:
         )
         await self.update("CONTRACT_OPEN")
 
-        try:
-            subscription_response = await self.connection.request({
-                "proposal_open_contract": 1,
-                "contract_id": int(contract_id),
-                "subscribe": 1,
-            }, timeout=8.0)
-        except Exception as exc:
-            # A compra está confirmada e persistida; a reconexão vai restaurar a
-            # assinatura pelo contract_id, sem emitir outra compra.
-            self.record_event(
-                "CONTRACT_TRACKING_RETRY",
-                "Compra confirmada; a assinatura de liquidação será recuperada na reconexão.",
-                seq=prediction_seq,
-                forecast_id=meta.get("forecastId"),
-                contract_id=contract_id,
-                error=str(exc)[:160],
-                event_at=purchase_epoch,
-            )
-            await self.update("CONTRACT_OPEN", error="Compra confirmada; recuperando acompanhamento do contrato.")
-            raise
-        subscription = subscription_response.get("subscription")
-        if isinstance(subscription, dict) and subscription.get("id"):
-            meta["subscriptionId"] = str(subscription["id"])
-            self._sync_active_contract_state()
-            await self.update("CONTRACT_OPEN")
-        open_contract = subscription_response.get("proposal_open_contract")
-        if isinstance(open_contract, dict):
-            await self.handle_contract(open_contract)
+        subscription_response = None
+        if not buy_subscription_id:
+            try:
+                # Fallback para contas/contratos em que a resposta de buy não
+                # abriu o stream, apesar de subscribe=1.
+                subscription_response = await self.connection.request({
+                    "proposal_open_contract": 1,
+                    "contract_id": int(contract_id),
+                    "subscribe": 1,
+                }, timeout=8.0)
+            except Exception as exc:
+                self.record_event(
+                    "CONTRACT_TRACKING_RETRY",
+                    "Compra confirmada; a assinatura de liquidação será recuperada na reconexão.",
+                    seq=prediction_seq,
+                    forecast_id=meta.get("ForecastId"),
+                    contract_id=contract_id,
+                    error=str(exc)[:160],
+                    event_at=purchase_epoch,
+                )
+                await self.update("CONTRACT_OPEN", error="Compra confirmada; recuperando acompanhamento do contrato.")
+                raise
+            subscription = subscription_response.get("subscription")
+            if isinstance(subscription, dict) and subscription.get("id"):
+                meta["subscriptionId"] = str(subscription["id"])
+                self._sync_active_contract_state()
+                await self.update("CONTRACT_OPEN")
+            open_contract = subscription_response.get("proposal_open_contract")
+            if isinstance(open_contract, dict):
+                await self.handle_contract(open_contract)
+
+        buffered_contract = self.pending_contract_updates.pop(contract_id, None)
+        if isinstance(buffered_contract, dict):
+            self._schedule_contract_update(buffered_contract)
         log.info("Contrato DEMO %s aberto em %s.", contract_id, contract_type)
 
     async def _pause_on_server(self) -> None:
