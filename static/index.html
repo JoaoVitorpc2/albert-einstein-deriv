@@ -380,7 +380,13 @@
       </section>
 
       <section class="card" id="history">
-        <div class="topline"><h2>Previsões salvas automaticamente</h2><span class="tag" id="forecastSavedCount">0 salvas</span></div>
+        <div class="topline">
+          <h2>Previsões salvas automaticamente</h2>
+          <div class="buttons" style="margin:0;align-items:center">
+            <span class="tag" id="forecastSavedCount">0 salvas</span>
+            <button class="secondary small" id="clearForecastLogs" type="button" title="Oculta somente as previsões exibidas nesta tela; não apaga o histórico salvo.">Limpar visualmente</button>
+          </div>
+        </div>
         <div class="forecast-list" id="savedForecastList"><div class="muted">Carregando previsões salvas...</div></div>
         <div class="notice warning" id="forecastStorageStatus">Verificando armazenamento de previsões...</div>
         <p class="hint">O servidor registra cada previsão e seu resultado posterior. O painel recupera automaticamente o histórico ao abrir, usando o mesmo navegador/identificador de sessão.</p>
@@ -510,7 +516,7 @@
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
-    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0,
+    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualClearThroughSeq:-1,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
     tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
@@ -2085,10 +2091,14 @@
     scheduleLocalForecastBackup();
     if(persistence)state.persistenceStatus=persistence;
     const list=$('savedForecastList');
-    const rows=state.savedForecasts.slice(0,30);
+    const rows=state.savedForecasts
+      .filter(item=>Number(item.seq||0)>Number(state.forecastVisualClearThroughSeq??-1))
+      .slice(0,30);
     $('forecastSavedCount').textContent=`${state.forecastTotal} salvas`;
     if(!rows.length){
-      list.innerHTML='<div class="muted">Nenhuma previsão registrada ainda. As próximas serão salvas automaticamente.</div>';
+      list.innerHTML=state.savedForecasts.length
+        ?'<div class="muted">As previsões anteriores foram ocultadas somente nesta tela. O histórico continua salvo e o aprendizado permanece intacto; novas previsões aparecerão aqui.</div>'
+        :'<div class="muted">Nenhuma previsão registrada ainda. As próximas serão salvas automaticamente.</div>';
     }else{
       list.innerHTML=rows.map(item=>{
         const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM PREVISÃO';
@@ -2201,6 +2211,19 @@
       renderSavedForecasts(state.savedForecasts,state.forecastTotal,{prediction_history_saved:false,model_state_saved:false,durable_across_redeploys:false});
       addLog('Não foi possível carregar o histórico do servidor; exibindo cópia local: '+e.message,'warn');
     }
+  }
+
+  function clearForecastLogsVisually(){
+    const latestSavedSeq=state.savedForecasts.reduce(
+      (maximum,item)=>Math.max(maximum,Number(item?.seq)||0),
+      0
+    );
+    state.forecastVisualClearThroughSeq=Math.max(
+      Number(state.forecastVisualClearThroughSeq)||-1,
+      latestSavedSeq,
+      Number(state.neuralSeq)||0
+    );
+    renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
   }
 
   function updateSavedForecastsFromTick(result){
@@ -2989,6 +3012,35 @@
       pDecision:message.decision_probability===null||message.decision_probability===undefined?null:Number(message.decision_probability),
       eligible:false
     };
+    if(message.forecast_id){
+      const liveForecast={
+        forecast_id:String(message.forecast_id),
+        seq,
+        created_at:Number(message.created_at||message.deriv_epoch||0),
+        deriv_epoch:Number(message.deriv_epoch||message.created_at||0),
+        p_even:Number(message.p_even),
+        p_odd:Number(message.p_odd),
+        prediction:String(message.decision||'WAIT'),
+        status:'PENDING',
+        actual_digit:null,
+        actual_parity:null,
+        hit:null,
+        brier:null,
+        resolved_at:null
+      };
+      const existingIndex=state.savedForecasts.findIndex(
+        item=>String(item.forecast_id)===liveForecast.forecast_id
+      );
+      if(existingIndex>=0){
+        state.savedForecasts[existingIndex]={...state.savedForecasts[existingIndex],...liveForecast};
+      }else{
+        state.savedForecasts.unshift(liveForecast);
+        state.forecastTotal=Math.max(state.forecastTotal+1,Number(message.forecast_count)||0);
+      }
+      state.savedForecasts.sort((a,b)=>forecastSourceEpoch(b)-forecastSourceEpoch(a));
+      state.savedForecasts=state.savedForecasts.slice(0,500);
+      renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
+    }
     updatePredictionUI(state.lastPrediction);
     renderTickTelemetry(message.timing,seq);
   }
@@ -3423,7 +3475,7 @@
   async function switchSymbol(){
     if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
     if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
-    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;state.forecastVisualClearThroughSeq=-1;
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
     $('brierRequirement').checked=state.requireBrierImprovement;
@@ -3442,6 +3494,7 @@
   $('connectDemo').addEventListener('click',connectDemo);
   $('disconnect').addEventListener('click',disconnectNow);
   $('retryTradeResults').addEventListener('click',retryBlockedTradeResults);
+  $('clearForecastLogs').addEventListener('click',clearForecastLogsVisually);
   window.addEventListener('online',()=>{scheduleTradeOutboxRetry(0);superviseDemoConnectionOnReturn();});
   function superviseDemoConnectionOnReturn(){
     if(state.cloudRunner){pollServerRunner(true);return;}
