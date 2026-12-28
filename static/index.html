@@ -2885,7 +2885,9 @@
     return 'Deriv '+format(data.deriv_tick_interval_ms)+
       ' · chegada '+format(data.worker_arrival_interval_ms)+
       ' · fila '+format(data.queue_wait_ms)+
+      ' · lock '+format(data.lock_wait_ms)+
       ' · neural '+format(data.model_ms)+
+      ' · cálculo servidor '+format(data.server_compute_ms)+
       ' · banco '+format(data.persistence_ms)+
       ' · servidor '+format(data.server_total_ms)+
       ' · API '+format(data.api_round_trip_ms)+
