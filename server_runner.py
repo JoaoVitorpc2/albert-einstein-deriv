@@ -703,20 +703,44 @@ class DemoRunner:
         }
         state["buyUncertain"] = True
         state["pendingBuyMeta"] = meta
+        self.record_event(
+            "ENTRY_SUBMITTED",
+            f"Compra enviada à Deriv: {contract_type} · stake {ask:.2f}.",
+            seq=self.seq,
+            forecast_id=meta.get("forecastId"),
+            direction=meta.get("direction"),
+            ask_price=ask,
+            payout=payout,
+            votes_for=votes_for,
+        )
         await self.update("BUYING")
         try:
             purchased = await self.connection.request({
                 "buy": proposal_id,
                 "price": ask,
             }, timeout=20.0)
-        except DerivRequestError:
+        except DerivRequestError as exc:
             state["buyUncertain"] = False
             state["pendingBuyMeta"] = None
+            self.record_event(
+                "ENTRY_REJECTED",
+                "A Deriv recusou a compra: " + exc.message,
+                seq=self.seq,
+                forecast_id=meta.get("forecastId"),
+                error_code=exc.code,
+            )
             await self.update("RUNNING")
             raise
         except Exception:
             # Nunca repetir uma compra cuja aceitação ficou incerta.
             state["buyUncertain"] = True
+            self.record_event(
+                "ENTRY_UNCONFIRMED",
+                "A conexão caiu durante a confirmação da entrada; aguardando revisão manual.",
+                seq=self.seq,
+                forecast_id=meta.get("forecastId"),
+                contract_id=self.active_contract,
+            )
             await self.update(
                 "MANUAL_REVIEW",
                 error="A conexão caiu durante a confirmação de compra. Nenhuma nova ordem será enviada automaticamente.",
@@ -728,6 +752,12 @@ class DemoRunner:
         if not isinstance(buy, dict) or not buy.get("contract_id"):
             state["buyUncertain"] = False
             state["pendingBuyMeta"] = None
+            self.record_event(
+                "ENTRY_REJECTED",
+                "A Deriv não confirmou um identificador de contrato para a compra.",
+                seq=self.seq,
+                forecast_id=meta.get("forecastId"),
+            )
             await self.update("RUNNING")
             return
         self.active_contract = str(buy["contract_id"])
