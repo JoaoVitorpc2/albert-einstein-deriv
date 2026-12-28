@@ -970,7 +970,18 @@
       if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
       if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
       if(saved.pendingBuyMeta&&typeof saved.pendingBuyMeta==='object'){
-        state.pendingBuyMeta={...saved.pendingBuyMeta,statementReqId:null,uncertain:true};
+        const restoredPending={...saved.pendingBuyMeta};
+        const legacyCreatedAt=Number(restoredPending.createdAt);
+        if((!Number.isFinite(Number(restoredPending.buySentAtEpoch))||Number(restoredPending.buySentAtEpoch)<=0)
+          &&Number.isFinite(legacyCreatedAt)&&legacyCreatedAt>0){
+          restoredPending.buySentAtEpoch=Math.floor(legacyCreatedAt/1000);
+        }
+        if(restoredPending.buyReqId===null||restoredPending.buyReqId===undefined){
+          restoredPending.buyReqId=nextId();
+        }
+        restoredPending.appId=String(restoredPending.appId||state.demoAuth?.appId||'');
+        restoredPending.accountId=String(restoredPending.accountId||accountId||'');
+        state.pendingBuyMeta={...restoredPending,statementReqId:null,uncertain:true};
         state.pendingBuyMeta.reconciliationAttempts=Number(state.pendingBuyMeta.reconciliationAttempts)||0;
         addLog('Foi recuperada uma compra DEMO sem confirmação final. Novas entradas bloqueadas até conferir o extrato oficial da Deriv.','warn');
       }
