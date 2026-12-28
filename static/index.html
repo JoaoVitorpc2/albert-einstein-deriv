@@ -503,7 +503,7 @@
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
-    manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
+    manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribedForId:null, contractSubscribePendingForId:null,
@@ -2412,19 +2412,17 @@
         if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
         // Uma chamada por tick: cada previsão chega ao painel assim que o motor
         // termina aquele tick. Não agrupar até 30 ticks numa resposta atrasada.
-        const digit=state.neuralPendingDigits.shift();
+        const tick=state.neuralPendingDigits.shift();
+        const digit=tick&&typeof tick==="object"?tick.digit:null;
+        const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
+        const derivTickIntervalMs=tick&&Number.isFinite(tick.intervalMs)?tick.intervalMs:null;
         if(!Number.isInteger(digit)||digit<0||digit>9)continue;
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
         const result=await apiPost("/api/neural/tick",{
-          client_id:state.neuralClientId,symbol,seq,digit
+          client_id:state.neuralClientId,symbol,seq,digit,
+          deriv_epoch:derivEpoch,deriv_tick_interval_ms:derivTickIntervalMs
         });
-        const roundTripMs=performance.now()-requestStarted;
-        const serverMs=Number(result.server_processing_ms);
-        const queueDepth=state.neuralPendingDigits.length;
-        $("neuralLatency").textContent=Number.isFinite(serverMs)
-          ?"Servidor: "+serverMs.toFixed(1)+" ms · ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth
-          :"Ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth;
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
           state.neuralBlocked=true;
@@ -2433,6 +2431,24 @@
           return;
         }
         state.neuralSeq=seq;
+        if(result.cadence_valid!==true){
+          // O tick real continua resolvendo a previsão anterior, mas a previsão
+          // deste tick foi descartada no backend e não pode chegar ao painel nem à compra.
+          state.neuralResult=result;
+          state.lastPrediction=null;
+          renderNeuralStats(result);
+          updateSavedForecastsFromTick(result);
+          renderNeuralModules(null);
+          updatePredictionUI(null);
+          continue;
+        }
+        const roundTripMs=performance.now()-requestStarted;
+        const serverMs=Number(result.server_processing_ms);
+        const queueDepth=state.neuralPendingDigits.length;
+        $("neuralLatency").textContent=Number.isFinite(serverMs)
+          ?"Servidor: "+serverMs.toFixed(1)+" ms · ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth
+          :"Ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth;
+        if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         state.neuralResult=result;
         const latestCreatedForecast=result.new_forecast||null;
         state.lastPrediction={
@@ -2466,8 +2482,8 @@
     });
     return state.neuralQueue;
   }
-  function queueNeuralTick(digit){
-    state.neuralPendingDigits.push(digit);
+  function queueNeuralTick(tick){
+    state.neuralPendingDigits.push(tick);
     return processPendingNeuralDigits();
   }
   function renderPriceChart(){
@@ -2571,13 +2587,32 @@
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
     state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
     if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
+    const epochValue=Number(tick.epoch);
+    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>=0?epochValue:null;
+    let intervalMs=null;
+    if(tickEpoch===null){
+      state.lastDerivEpoch=null;
+    }else{
+      if(Number.isSafeInteger(state.lastDerivEpoch)){
+        intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
+      }
+      if(!Number.isSafeInteger(state.lastDerivEpoch)||tickEpoch>state.lastDerivEpoch){
+        state.lastDerivEpoch=tickEpoch;
+      }
+    }
     renderDigits();renderStats();
-    queueNeuralTick(digit);
+    queueNeuralTick({digit,epoch:tickEpoch,intervalMs});
   }
   function onHistory(data){
     const h=data.history||{};const prices=h.prices||[];
     const pip=data.pip_size??h.pip_size??state.pipSize;state.pipSize=Number(pip)||state.pipSize;
     const digits=prices.map(q=>lastDigitFromQuote(q,state.pipSize)).filter(d=>d!==null);
+    const times=Array.isArray(h.times)?h.times:[];
+    const historyEpoch=Number(times[times.length-1]);
+    if(Number.isSafeInteger(historyEpoch)&&historyEpoch>=0&&
+       (!Number.isSafeInteger(state.lastDerivEpoch)||historyEpoch>state.lastDerivEpoch)){
+      state.lastDerivEpoch=historyEpoch;
+    }
     state.history=digits.slice(-1000);state.tickCount=state.history.length;
     state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);renderPriceChart();
     state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
@@ -2600,7 +2635,7 @@
   }
   function requestFeed(){
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
-    state.lastTradeTick=-1;state.pendingProposal=null;
+    state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
     send({ticks:sym,subscribe:1,req_id:nextId()});
