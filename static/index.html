@@ -474,7 +474,7 @@
     manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
-    neuralClientId:null, neuralClientRestoreChecked:false, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
+    neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
     neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
@@ -1925,8 +1925,8 @@
       $("timeMachineReason").textContent="Albert Einstein está reproduzindo a sequência em ordem cronológica, separando treino e teste.";
       $("timeMachineReason").className="notice";
       const replayStarted=performance.now();
-      if(!state.neuralClientRestoreChecked){
-        state.neuralClientRestoreChecked=true;
+      if(state.neuralClientRestoreSymbol!==symbol){
+        state.neuralClientRestoreSymbol=symbol;
         try{
           const archive=await apiPost("/api/neural/restore_client",{
             client_id:state.neuralClientId,symbol
