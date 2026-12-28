@@ -82,5 +82,41 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertFalse(is_demo_account({"account_id": "CR123456"}))
 
 
+
+class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_sends_only_unacknowledged_events_and_advances_after_commit(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-event-cursor-test",
+            "state": {
+                "eventSeq": 3,
+                "persistedEventSeq": 1,
+                "events": [
+                    {"id": 1, "type": "PREDICTION"},
+                    {"id": 2, "type": "ENTRY_SUBMITTED"},
+                    {"id": 3, "type": "TRADE_SETTLED"},
+                ],
+            },
+        }
+        captured = {}
+
+        async def fake_api_post(path, payload, *, internal=False):
+            captured["path"] = path
+            captured["payload"] = payload
+            captured["internal"] = internal
+            return {"ok": True, "persisted_event_seq": 3}
+
+        runner.api_post = fake_api_post
+        await runner.update("RUNNING")
+
+        self.assertEqual(captured["path"], "/api/runner/internal/update")
+        self.assertTrue(captured["internal"])
+        self.assertEqual(
+            [row["id"] for row in captured["payload"]["state"]["events"]],
+            [2, 3],
+        )
+        self.assertEqual(runner.session["state"]["persistedEventSeq"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
