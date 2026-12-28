@@ -2943,7 +2943,7 @@ class NeuralSession:
         saved_arena = data.get("prequential_arena")
         if compatible and isinstance(saved_arena, dict):
             try:
-                        session.prequential_arena.load_dict(saved_arena)
+                session.prequential_arena.load_dict(saved_arena)
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.prequential_arena = PrequentialArena(expected_agent_count=18)
         elif not compatible:
