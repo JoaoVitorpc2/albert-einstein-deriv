@@ -1724,6 +1724,7 @@
     const operationAgentSamples=Number(operationPrequential.agent_samples||0);
     const operationContracts=Number(operationPrequential.scored_contracts||0);
     const operationWeights=operationPrequential.weights||{};
+    const operationBriers=operationPrequential.agent_brier||{};
     const operationWeightValues=Object.values(operationWeights).filter(value=>Number.isFinite(Number(value))).map(Number);
     const operationWeightRange=operationWeightValues.length
       ?Math.min(...operationWeightValues).toFixed(3)+' – '+Math.max(...operationWeightValues).toFixed(3)
@@ -1756,7 +1757,10 @@
         if(a.group==='statistician'){
           return 'histórico · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso de confiabilidade '+Number(a.teacher_weight||1).toFixed(2);
         }
-        return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+' · acerto '+pct(a.accuracy)+' · Brier '+num(a.brier)+' · peso '+Number(a.teacher_weight||1).toFixed(2);
+        const opWeight=Number(operationWeights[a.agent_id]??1);
+        return Number(a.window)+'t · n='+Number(a.recent_n||0)+' · ctx '+Number(a.context_samples||0)+
+          ' · acerto tick '+pct(a.accuracy)+' · Brier tick '+num(a.brier)+
+          ' · peso operação '+opWeight.toFixed(2)+' · Brier operação '+num(operationBriers[a.agent_id]);
       }).join(' | ');
       return '<div class="metric"><b>'+group[1]+'</b><small>'+escapeHtml(details||'Aguardando feedback.')+'</small></div>';
     }).join('');
