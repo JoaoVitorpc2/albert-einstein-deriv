@@ -25,7 +25,6 @@ DEFAULT_API_URL = "https://albert-einstein-deriv.onrender.com"
 SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 MIN_STAKE = 0.35
 MAX_STAKE = 100000.0
-TRADE_COOLDOWN_SECONDS = 2.5
 CONTROL_POLL_SECONDS = 5.0
 TICK_STALE_SECONDS = 75.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
@@ -194,7 +193,6 @@ class DemoRunner:
         self.desired_state = "PAUSED"
         self.last_control_poll = 0.0
         self.last_tick_at = 0.0
-        self.last_trade_request_at = 0.0
         self.seq = 0
         self.pip_size = 2
         self.balance: float | None = None
@@ -536,9 +534,8 @@ class DemoRunner:
             return
         if not bool(self.settings().get("enabled", True)):
             return
-        now = time.monotonic()
-        if now - self.last_trade_request_at < TRADE_COOLDOWN_SECONDS:
-            return
+        # Sem cooldown temporal: solicita proposta na primeira previsão nova
+        # após a liquidação do contrato anterior. A sequência evita duplicidade.
         if self.seq <= int(state.get("lastTradeSeq", -100000)):
             return
         stake_base = finite_number(self.settings().get("stake"))
@@ -587,7 +584,6 @@ class DemoRunner:
         currency = self.currency or ""
         contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"
         votes_for = prediction["votesEven"] if contract_type == "DIGITEVEN" else prediction["votesOdd"]
-        self.last_trade_request_at = now
         state["lastTradeSeq"] = self.seq
         try:
             proposal = await self.connection.request({

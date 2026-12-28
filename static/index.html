@@ -469,12 +469,12 @@
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
-    log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000, lastTradeRequestAt:0,
+    log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
-    neuralClientId:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
+    neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
     neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
@@ -1925,6 +1925,28 @@
       $("timeMachineReason").textContent="Albert Einstein está reproduzindo a sequência em ordem cronológica, separando treino e teste.";
       $("timeMachineReason").className="notice";
       const replayStarted=performance.now();
+      if(state.neuralClientRestoreSymbol!==symbol){
+        state.neuralClientRestoreSymbol=symbol;
+        try{
+          const archive=await apiPost("/api/neural/restore_client",{
+            client_id:state.neuralClientId,symbol
+          });
+          if(archive&&archive.client_id&&archive.client_id!==state.neuralClientId){
+            state.neuralClientId=String(archive.client_id);
+            try{localStorage.setItem(NEURAL_CLIENT_KEY,state.neuralClientId);}catch(_){}
+            addLog(
+              "Histórico anterior recuperado do banco: "+
+              Number(archive.forecast_total||0).toLocaleString('pt-BR')+
+              " previsões encontradas para "+symbol+"."
+            );
+          }
+        }catch(restoreError){
+          addLog("Não foi possível localizar automaticamente o histórico anterior: "+
+            String(restoreError&&restoreError.message||restoreError)+
+            ". A sessão local atual será mantida.",'warn');
+        }
+      }
+      if(generation!==state.neuralGeneration||symbol!==state.symbol)return null;
       const result=await apiPost("/api/neural/seed",{client_id:state.neuralClientId,symbol,digits:snapshot});
       if(generation!==state.neuralGeneration||symbol!==state.symbol)return null;
       state.neuralSeq=Number(result.last_seq||0);
@@ -2256,7 +2278,7 @@
   }
   function requestFeed(){
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
-    state.lastTradeTick=-1;state.lastTradeRequestAt=0;state.pendingProposal=null;
+    state.lastTradeTick=-1;state.pendingProposal=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
     send({ticks:sym,subscribe:1,req_id:nextId()});
@@ -2566,11 +2588,10 @@
   function maybeRequestTrade(pred){
     if(state.neuralBlocked||state.martingalePersistenceBlocked||!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'||state.tradeOutbox.length||state.pendingSettlement||state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
-    // A entrada usa exatamente a direção da previsão combinada do ensemble + Conselho.
-    // A regra 4/6 já foi aplicada na geração da previsão; a execução só segue o sinal publicado.
-    // Não existe mais espera artificial entre previsões. A trava de contrato/proposta
-    // acima impede duplicidade; se a Deriv aplicar rate limit, rateLimitUntil bloqueia
-    // novas solicitações pelo período informado pela proteção de conexão.
+    // Envia a proposta assim que há uma previsão nova e o contrato anterior
+    // foi liquidado e protegido. Não há timer/cooldown artificial entre operações.
+    // A trava de contrato/proposta evita sobreposição e duplicidade; a espera pela
+    // proposta e liquidação é parte obrigatória do protocolo da Deriv.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
     if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return;
     if(Date.now()<state.rateLimitUntil)return;
@@ -2589,7 +2610,6 @@
     state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     state.lastTradeTick=predictionSeq;
-    state.lastTradeRequestAt=Date.now();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()});
   }

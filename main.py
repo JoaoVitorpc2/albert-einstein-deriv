@@ -4810,6 +4810,66 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
+@app.post("/api/neural/restore_client")
+def neural_restore_client(payload: NeuralStateRequest) -> JSONResponse:
+    """Seleciona o cliente com o maior arquivo de previsões deste ativo."""
+    with NEURAL.lock:
+        if NEURAL.db is None:
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "client_id": payload.client_id,
+                    "forecast_total": 0,
+                    "restored": False,
+                    "message": "Banco local indisponível; mantendo o identificador atual.",
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            current_row = NEURAL.db.execute(
+                "SELECT COUNT(*) FROM forecasts WHERE client_id=? AND symbol=?",
+                (payload.client_id, payload.symbol),
+            ).fetchone()
+            current_count = int(current_row[0] or 0) if current_row else 0
+            best = NEURAL.db.execute(
+                """SELECT client_id, COUNT(*) AS forecast_count, MAX(created_at) AS latest
+                   FROM forecasts
+                   WHERE symbol=?
+                   GROUP BY client_id
+                   ORDER BY forecast_count DESC, latest DESC
+                   LIMIT 1""",
+                (payload.symbol,),
+            ).fetchone()
+            selected_id = payload.client_id
+            selected_count = current_count
+            if best and int(best[1] or 0) > current_count:
+                selected_id = str(best[0])
+                selected_count = int(best[1] or 0)
+            return JSONResponse(
+                content={
+                    "ok": True,
+                    "client_id": selected_id,
+                    "forecast_total": selected_count,
+                    "restored": selected_id != payload.client_id,
+                    "message": (
+                        "Arquivo de previsões anterior localizado."
+                        if selected_id != payload.client_id
+                        else "Identificador atual já contém o histórico mais completo."
+                    ),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            NEURAL.database_error = (
+                "Não foi possível localizar o histórico anterior: "
+                + " ".join(str(exc).split())[:180]
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Não foi possível localizar o identificador do histórico anterior.",
+            ) from exc
+
+
 @app.post("/api/neural/state")
 def neural_state(payload: NeuralStateRequest) -> JSONResponse:
     with NEURAL.lock:
