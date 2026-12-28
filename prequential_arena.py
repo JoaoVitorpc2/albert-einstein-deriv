@@ -527,7 +527,7 @@ class PrequentialArena:
                 else "MEAN_LOWER_BRIER_SUPPORTED"
                 if recent_n >= self.qualification_samples and recent_hac.get("upper_95") is not None and recent_hac["upper_95"] < 0.0
                 else "NO_CLEAR_DIFFERENCE"
-                if n >= self.qualification_samples
+                if recent_n >= self.qualification_samples
                 else "INSUFFICIENT_EVIDENCE"
             ),
             "median_wins": int(stats.get("median_wins", 0)),
