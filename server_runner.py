@@ -982,6 +982,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 current_seq=prediction_seq,
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -1028,6 +1029,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 error_code=exc.code,
+                timing=meta.get("timing"),
             )
             await self.update("RUNNING")
             raise
@@ -1040,6 +1042,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 contract_id=self.active_contract,
+                timing=meta.get("timing"),
             )
             await self.update(
                 "MANUAL_REVIEW",
@@ -1057,6 +1060,7 @@ class DemoRunner:
                 "A Deriv não confirmou um identificador de contrato para a compra.",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                timing=meta.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -1078,6 +1082,7 @@ class DemoRunner:
             stake=ask,
             payout=payout,
             votes_for=votes_for,
+            timing=meta.get("timing"),
         )
         await self.update("CONTRACT_OPEN")
         await self.connection.request({
