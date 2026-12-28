@@ -74,9 +74,17 @@ class EinsteinEngineTests(unittest.TestCase):
             }
             for window, probability in zip(main.WINDOWS, probabilities)
         ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.10, "vote": "ODD"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.10, "vote": "ODD"}
+            for window in main.WINDOWS
+        ]
         shadow = {
-            "direction": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": []},
-            "counter": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": []},
+            "direction": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": direction_agents},
+            "counter": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": counter_agents},
         }
 
         result = session._predict_ensemble(modules, shadow)
