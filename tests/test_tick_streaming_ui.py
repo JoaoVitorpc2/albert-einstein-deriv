@@ -46,10 +46,10 @@ class TickStreamingUiTests(unittest.TestCase):
         ]
         request = self.html[
             self.html.index("function maybeRequestTrade(pred){"):
-            self.html.index("function handleProposal(data){")
+            self.html.index("async function handleProposal(data){")
         ]
         proposal = self.html[
-            self.html.index("function handleProposal(data){"):
+            self.html.index("async function handleProposal(data){"):
             self.html.index("function handleBuy(data){")
         ]
         self.assertIn("if(intervalMs<=0)return", on_tick)
@@ -118,10 +118,10 @@ class TickStreamingUiTests(unittest.TestCase):
         ]
         gate = self.html[
             self.html.index("function maybeRequestTrade(pred){"):
-            self.html.index("function handleProposal(data){")
+            self.html.index("async function handleProposal(data){")
         ]
         proposal = self.html[
-            self.html.index("function handleProposal(data){"):
+            self.html.index("async function handleProposal(data){"):
             self.html.index("function handleBuy(data){")
         ]
         statement = self.html[
