@@ -2458,16 +2458,19 @@
       const amount=Math.abs(Number(tx?.amount));
       return Number.isFinite(amount)&&Number.isFinite(expectedAmount)&&Math.abs(amount-expectedAmount)<=0.0100001;
     };
+    const appIdMatchesOrUnknown=tx=>tx?.app_id===null||tx?.app_id===undefined||sameApp(tx);
+    const amountMatchesOrUnknown=tx=>{
+      const raw=tx?.amount;
+      return raw===null||raw===undefined||raw===""||!Number.isFinite(Number(raw))||sameAmount(tx);
+    };
     const buyRows=transactions.filter(tx=>String(tx?.action_type||"").toLowerCase()==="buy"
-      &&Boolean(tx?.contract_id)&&sameApp(tx)&&sameAmount(tx)&&nearRequestTime(tx));
+      &&Boolean(tx?.contract_id)&&appIdMatchesOrUnknown(tx)&&amountMatchesOrUnknown(tx)&&nearRequestTime(tx));
     const strictMatches=buyRows.filter(tx=>{
       const shortcode=String(tx.shortcode||"").toUpperCase();
-      const descriptor=[
-        shortcode,String(tx.longcode||"").toUpperCase(),
-        String(tx.contract_type||"").toUpperCase(),
-        String(tx.underlying_symbol||tx.symbol||"").toUpperCase()
-      ].join(" ");
-      return descriptor.includes(expectedSymbol)&&descriptor.includes(expectedDirection)&&matchesSourceTick(tx);
+      return sameApp(tx)&&sameAmount(tx)
+        &&shortcode.includes(expectedSymbol)
+        &&shortcode.includes(expectedDirection)
+        &&matchesSourceTick(tx);
     });
     if(strictMatches.length===1){
       const tx=strictMatches[0];
