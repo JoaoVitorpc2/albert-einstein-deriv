@@ -1129,8 +1129,9 @@
       const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
       const when=formatSaoPauloDateTime(at);
+      const timestampNote=String(details.timestamp_source||'').toLowerCase()==='local_received'?' · horário local de recebimento (sem timestamp Deriv)':'';
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      return `<div class="logitem"><span class="muted">${escapeHtml(when+timestampNote)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -3613,7 +3614,7 @@
       type,
       symbol:source.symbol||state.symbol,
       amount:Number.isFinite(amount)&&amount>0?amount:null,
-      entryEpoch:positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(source.entryEpoch)||positiveDerivEpoch(source.predictionEpoch),
+      entryEpoch:positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(source.entryEpoch),
       settledEpoch:positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(source.settledEpoch)
     };
   }
@@ -3680,18 +3681,19 @@
     const settledMeta=state.activeContractMeta||{};
     const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
-    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch)||predictionEpoch;
-    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch)||Date.now()/1000;
+    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
+    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
+    const displayEpoch=settledEpoch!==null?settledEpoch:Date.now()/1000;
     const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
     const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
       :predictionEpoch!==null&&purchaseEpoch!==null?(purchaseEpoch-predictionEpoch)*1000:null;
-    const entryToSettlementMs=entryEpoch!==null?(settledEpoch-entryEpoch)*1000:null;
-    const purchaseToSettlementMs=purchaseEpoch!==null?(settledEpoch-purchaseEpoch)*1000:null;
+    const entryToSettlementMs=entryEpoch!==null&&settledEpoch!==null?(settledEpoch-entryEpoch)*1000:null;
+    const purchaseToSettlementMs=purchaseEpoch!==null&&settledEpoch!==null?(settledEpoch-purchaseEpoch)*1000:null;
     const outcome=profit>0.0000001?'WIN':profit< -0.0000001?'LOSS':'BREAKEVEN';
     renderTradeResults([...state.tradeResults,{
       id:String(contractId),
       event_id:'local:'+String(contractId),
-      at:settledEpoch,
+      at:displayEpoch,
       details:{
         contract_id:String(contractId),
         direction:settledMeta.direction||settledMeta.type||'',
@@ -3703,6 +3705,7 @@
         purchase_epoch:purchaseEpoch,
         entry_epoch:entryEpoch,
         settled_epoch:settledEpoch,
+        timestamp_source:settledEpoch!==null?'deriv':'local_received',
         tick_audit:{
           prediction_epoch:predictionEpoch,
           purchase_epoch:purchaseEpoch,
