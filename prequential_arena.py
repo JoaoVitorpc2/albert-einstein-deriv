@@ -91,6 +91,8 @@ class PrequentialArena:
         self.last_resolved_seq = 0
         self.total_staged = 0
         self.total_resolved = 0
+        self.complete_coverage_forecasts = 0
+        self.incomplete_coverage_forecasts = 0
         self.total_unpaired = 0
         self.invalid_forecasts = 0
         self.agent_stats: dict[str, dict[str, Any]] = {}
@@ -299,6 +301,10 @@ class PrequentialArena:
             "context_key": context_key,
         }
         self.total_resolved += 1
+        if resolution["coverage_complete"]:
+            self.complete_coverage_forecasts += 1
+        else:
+            self.incomplete_coverage_forecasts += 1
         self.last_resolved_seq = int(observed_seq)
         self.resolved_ids.append(forecast_id)
         self.pending = None
@@ -379,6 +385,8 @@ class PrequentialArena:
             "status": "MONITORING" if self.total_resolved else "WARMUP",
             "total_staged": self.total_staged,
             "total_resolved": self.total_resolved,
+            "complete_coverage_forecasts": self.complete_coverage_forecasts,
+            "incomplete_coverage_forecasts": self.incomplete_coverage_forecasts,
             "total_unpaired": self.total_unpaired,
             "invalid_forecasts": self.invalid_forecasts,
             "pending_forecast": (
@@ -418,6 +426,8 @@ class PrequentialArena:
             "last_resolved_seq": self.last_resolved_seq,
             "total_staged": self.total_staged,
             "total_resolved": self.total_resolved,
+            "complete_coverage_forecasts": self.complete_coverage_forecasts,
+            "incomplete_coverage_forecasts": self.incomplete_coverage_forecasts,
             "total_unpaired": self.total_unpaired,
             "invalid_forecasts": self.invalid_forecasts,
             "agent_stats": deepcopy(self.agent_stats),
@@ -451,7 +461,7 @@ class PrequentialArena:
                     }
             except (TypeError, ValueError, OverflowError):
                 self.pending = None
-        for key in ("last_forecast_seq", "last_resolved_seq", "total_staged", "total_resolved", "total_unpaired", "invalid_forecasts"):
+        for key in ("last_forecast_seq", "last_resolved_seq", "total_staged", "total_resolved", "complete_coverage_forecasts", "incomplete_coverage_forecasts", "total_unpaired", "invalid_forecasts"):
             try:
                 setattr(self, key, max(0, int(data.get(key, 0))))
             except (TypeError, ValueError, OverflowError):
