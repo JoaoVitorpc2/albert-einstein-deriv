@@ -9,6 +9,7 @@ Este modo executa o painel e o motor neural no próprio celular, sem Render, Ora
 - Análise pública de ticks.
 - Conexão de uma conta **DEMO** da Deriv pelo navegador do celular.
 - Operações de demonstração enquanto o painel e o servidor local estiverem ativos.
+- O motor só recebe ticks cujo `epoch` da Deriv esteja exatamente 2 segundos após o tick imediatamente anterior; intervalos menores, maiores ou sem timestamp são descartados antes de gerar/salvar previsão ou solicitar compra.
 
 ## Limitações importantes
 
