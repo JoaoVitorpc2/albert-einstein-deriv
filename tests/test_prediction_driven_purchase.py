@@ -119,6 +119,14 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("asyncio.create_task(", tick)
         self.assertIn("self.trade_task", tick)
         self.assertNotIn("await self.maybe_trade(", tick)
+        self.assertNotIn("await self.update(", tick)
+        control = source_block(
+            RUNNER,
+            "async def stream_loop(self)",
+            "async def handle_tick(self, tick:",
+        )
+        self.assertIn("await self.update(", control)
+        self.assertLess(control.index("await self.update("), control.index("lease = await self.get_lease()"))
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
         self.assertIn("Cotação descartada: chegou um novo tick antes da compra", trade)
