@@ -3541,7 +3541,39 @@
     }
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addPurchaseLog('A Deriv não confirmou a compra.','warn');return;}
+    const buy=data?.buy;
+    const pendingBuy=state.pendingBuyMeta;
+    const responseReqId=data?.req_id;
+    const rawContractId=buy?.contract_id?String(buy.contract_id):'';
+    if(pendingBuy&&(responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pendingBuy.buyReqId))){
+      if(rawContractId&&state.openedContractIds.has(rawContractId)){
+        addLog('Confirmação atrasada ignorada para contrato já conhecido '+rawContractId+'. A compra pendente atual permanece protegida.');
+        return;
+      }
+      pauseBot('A Deriv enviou uma confirmação buy sem corresponder ao req_id da tentativa pendente. Verifique o extrato antes de continuar.');
+      addLog('Confirmação buy não correlacionada; contrato '+(rawContractId||'sem ID')+'. O estado pendente foi preservado para conciliação, sem atribuir o contrato à previsão atual.','warn');
+      pendingBuy.uncertain=true;
+      pendingBuy.statementReqId=null;
+      persistMartingaleState();
+      return;
+    }
+    if(!pendingBuy&&(!rawContractId||!state.openedContractIds.has(rawContractId))){
+      pauseBot('A Deriv enviou uma confirmação buy sem uma tentativa correspondente registrada. Verifique o extrato antes de continuar.');
+      addLog('Confirmação buy sem tentativa pendente correspondente ignorada; contrato '+(rawContractId||'sem ID')+'.','warn');
+      return;
+    }
+    if(!buy?.contract_id){
+      if(pendingBuy){
+        pendingBuy.uncertain=true;
+        pendingBuy.statementReqId=null;
+        persistMartingaleState();
+        addLog('A resposta buy não trouxe contract_id. A tentativa será conciliada pelo extrato; nenhuma nova compra será liberada.','warn');
+        setTimeout(()=>reconcilePendingBuyStatement(),500);
+      }else{
+        addPurchaseLog('A Deriv não confirmou a compra.','warn');
+      }
+      return;
+    }
     const contractId=String(buy.contract_id);
     if(state.openedContractIds.has(contractId)){
       if(state.settledContractIds.has(contractId)){
