@@ -50,8 +50,9 @@ class DerivRequestError(RunnerError):
 class DerivConnection:
     """Multiplexes request responses and streaming events over one WebSocket."""
 
-    def __init__(self, websocket: Any):
+    def __init__(self, websocket: Any, on_tick_received: Any = None):
         self.websocket = websocket
+        self.on_tick_received = on_tick_received
         self.inbox: asyncio.Queue[dict[str, Any] | BaseException] = asyncio.Queue()
         self.deferred: deque[dict[str, Any]] = deque()
         self.request_id = 100
@@ -65,6 +66,21 @@ class DerivConnection:
                 except (TypeError, ValueError):
                     continue
                 if isinstance(message, dict):
+                    if message.get("msg_type") == "tick" and isinstance(message.get("tick"), dict):
+                        received_at = time.time()
+                        received_monotonic = time.perf_counter()
+                        observation = (
+                            self.on_tick_received(received_at, received_monotonic)
+                            if callable(self.on_tick_received) else None
+                        )
+                        receive_counter, arrival_interval_ms = (
+                            observation if isinstance(observation, tuple) and len(observation) == 2
+                            else (None, None)
+                        )
+                        message["_runner_received_at"] = received_at
+                        message["_runner_received_monotonic"] = received_monotonic
+                        message["_runner_receive_counter"] = receive_counter
+                        message["_runner_arrival_interval_ms"] = arrival_interval_ms
                     await self.inbox.put(message)
         except asyncio.CancelledError:
             raise
@@ -398,7 +414,10 @@ class DemoRunner:
                     open_timeout=20,
                     max_size=2**20,
                 ) as websocket:
-                    self.connection = DerivConnection(websocket)
+                    self.connection = DerivConnection(
+                        websocket,
+                        on_tick_received=self.observe_tick_received,
+                    )
                     await self.initialise_stream()
                     reconnect_delay = 2.0
                     await self.stream_loop()
@@ -503,6 +522,19 @@ class DemoRunner:
         if isinstance(currency, str) and currency:
             self.currency = currency
 
+    def observe_tick_received(
+        self, received_at: float, received_monotonic: float
+    ) -> tuple[int, float | None]:
+        """Marca o tick no instante em que o leitor recebe o frame WebSocket."""
+        previous = self.last_tick_received_monotonic
+        arrival_interval_ms = (
+            (received_monotonic - previous) * 1000.0
+            if previous is not None else None
+        )
+        self.last_tick_received_monotonic = received_monotonic
+        self.latest_received_tick_counter += 1
+        return self.latest_received_tick_counter, arrival_interval_ms
+
     async def _tick_processing_loop(self) -> None:
         if self.tick_queue is None:
             raise RunnerError("Fila de ticks não foi inicializada.")
@@ -562,17 +594,16 @@ class DemoRunner:
                     continue
                 kind = message.get("msg_type")
                 if kind == "tick" and isinstance(message.get("tick"), dict):
-                    self.latest_received_tick_counter += 1
-                    queued_at = time.time()
-                    queued_monotonic = time.perf_counter()
-                    arrival_interval_ms = (
-                        (queued_monotonic - self.last_tick_received_monotonic) * 1000.0
-                        if self.last_tick_received_monotonic is not None else None
-                    )
-                    self.last_tick_received_monotonic = queued_monotonic
+                    queued_at = finite_number(message.get("_runner_received_at"))
+                    queued_monotonic = finite_number(message.get("_runner_received_monotonic"))
+                    received_counter = finite_number(message.get("_runner_receive_counter"))
+                    arrival_interval_ms = finite_number(message.get("_runner_arrival_interval_ms"))
                     self.tick_queue.put_nowait((
-                        message["tick"], queued_at, queued_monotonic,
-                        self.latest_received_tick_counter, arrival_interval_ms,
+                        message["tick"],
+                        queued_at if queued_at is not None else time.time(),
+                        queued_monotonic if queued_monotonic is not None else time.perf_counter(),
+                        int(received_counter) if received_counter is not None else self.latest_received_tick_counter,
+                        arrival_interval_ms,
                     ))
                 elif kind == "balance":
                     self._accept_balance(message.get("balance"))
