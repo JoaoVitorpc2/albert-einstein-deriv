@@ -1037,10 +1037,10 @@
     if(key&&state.seenRunnerEventIds.has(key))return;
     if(key)state.seenRunnerEventIds.add(key);
     const epoch=Number(at);
-    const time=Number.isFinite(epoch)&&epoch>0
-      ?new Date(epoch*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
-      :new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    state.log.unshift({time,message:formatUiMessage(message),type,timing:timing&&typeof timing==='object'?timing:null});
+    const displayEpoch=Number.isFinite(epoch)&&epoch>0?epoch:Date.now()/1000;
+    const time=formatSaoPauloDateTime(displayEpoch);
+    state.log.unshift({time,message:formatUiMessage(message),type,timing:timing&&typeof timing==='object'?timing:null,at:displayEpoch});
+    state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0));
     state.log=state.log.slice(0,45);
     renderPurchaseLog();
   }
@@ -1096,8 +1096,8 @@
       const profitText=Number.isFinite(profit)?(profit>0?'+':'')+profit.toFixed(2):'—';
       const timingHtml=details.timing&&typeof details.timing==='object'
         ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
-      const at=Number(item.at||item.created_at||0);
-      const when=at>0?new Date(at*1000).toLocaleString('pt-BR'):'—';
+      const at=Number(details.settled_epoch||item.at||item.created_at||0);
+      const when=formatSaoPauloDateTime(at);
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
       return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
@@ -2010,6 +2010,7 @@
         forecast_id:item.forecast_id,
         seq:item.seq,
         created_at:item.created_at,
+        deriv_epoch:item.deriv_epoch??null,
         p_even:item.p_even,
         p_odd:item.p_odd,
         prediction:item.prediction,
@@ -2046,6 +2047,18 @@
       return {items:payload.items.slice(0,500),total:Math.max(0,Number(payload.total)||payload.items.length)};
     }catch(_){return {items:[],total:0};}
   }
+  function forecastSourceEpoch(item){
+    const source=Number(item?.deriv_epoch);
+    if(Number.isFinite(source)&&source>0)return source;
+    const created=Number(item?.created_at);
+    return Number.isFinite(created)&&created>0?created:0;
+  }
+  function formatSaoPauloDateTime(epochSeconds){
+    const epoch=Number(epochSeconds);
+    return Number.isFinite(epoch)&&epoch>0
+      ?new Date(epoch*1000).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})
+      :'—';
+  }
   function mergeForecastBackups(serverItems,serverTotal){
     const local=loadLocalForecastBackup();
     const merged=new Map();
@@ -2062,7 +2075,7 @@
         merged.set(item.forecast_id,preferred);
       }
     }
-    const items=Array.from(merged.values()).sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0)).slice(0,500);
+    const items=Array.from(merged.values()).sort((a,b)=>forecastSourceEpoch(b)-forecastSourceEpoch(a)).slice(0,500);
     return {items,total:Math.max(Number(serverTotal)||0,local.total,items.length)};
   }
 
@@ -2080,7 +2093,7 @@
       list.innerHTML=rows.map(item=>{
         const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM PREVISÃO';
         const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
-        const when=Number.isFinite(Number(item.created_at))?new Date(Number(item.created_at)*1000).toLocaleString('pt-BR'):'—';
+        const when=formatSaoPauloDateTime(forecastSourceEpoch(item));
         let result='PENDENTE',klass='muted';
         if(item.status==='EVALUATED'){
           result=item.hit?'ACERTO':'ERRO';klass=item.hit?'win':'loss';
