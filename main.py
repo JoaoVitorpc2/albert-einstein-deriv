@@ -2584,6 +2584,10 @@ class NeuralSession:
             ev_evidence_ready = bool(
                 isinstance(ev_reference, dict) and ev_reference.get("ready") is True
             )
+            # Apenas informativo: não participa de eligible nem do lado escolhido.
+            brier_pass = (
+                recent_brier is not None and recent_brier < 0.25
+            )
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
@@ -2640,6 +2644,8 @@ class NeuralSession:
                 "brier_delta": (recent_brier - 0.25) if recent_brier is not None else None,
                 "require_brier_improvement": self.require_brier_improvement,
                 "brier_filter_passed": brier_pass,
+                "ev_evidence_ready": ev_evidence_ready,
+                "statistical_diagnostics_can_veto": False,
                 "modules": modules,
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
