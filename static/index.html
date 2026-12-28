@@ -1946,6 +1946,7 @@
             ". A sessão local atual será mantida.",'warn');
         }
       }
+      if(generation!==state.neuralGeneration||symbol!==state.symbol)return null;
       const result=await apiPost("/api/neural/seed",{client_id:state.neuralClientId,symbol,digits:snapshot});
       if(generation!==state.neuralGeneration||symbol!==state.symbol)return null;
       state.neuralSeq=Number(result.last_seq||0);
