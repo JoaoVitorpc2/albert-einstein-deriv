@@ -2517,12 +2517,43 @@ class NeuralSession:
                     if not isinstance(agent_row, dict):
                         continue
                     agent_id = str(agent_row.get("agent_id", ""))
-                    agent_row["regime_id"] = regime_report.get("regime_id")
-                    agent_row["regime_feedback"] = agent_feedback.get(agent_id, {
+                    agent_group = str(agent_row.get("group", ""))
+                    agent_window = int(agent_row.get("window", 0) or 0)
+                    feedback = agent_feedback.get(agent_id, {
                         "regime_id": regime_report.get("regime_id"),
                         "status": "REGIME_BASELINE_STARTING",
                         "regime_samples": 0,
                     })
+                    agent_row["regime_id"] = regime_report.get("regime_id")
+                    agent_row["regime_feedback"] = feedback
+                    # Entrega o feedback também ao snapshot pendente do modelo
+                    # responsável, sem alterar features, probabilidades ou pesos.
+                    target_model = (
+                        self.models.get(agent_window) if agent_group == "core"
+                        else self.shadow_models.get(agent_group, {}).get(agent_window)
+                    )
+                    if target_model is not None and isinstance(target_model.pending, dict):
+                        target_model.pending["regime_id"] = regime_report.get("regime_id")
+                        target_model.pending["regime_feedback"] = dict(feedback)
+                    if agent_id == "statistician:0" and isinstance(self.digit_statistician_report, dict):
+                        self.digit_statistician_report["regime_feedback"] = dict(feedback)
+                for module_row in modules:
+                    module_id = f"core:{int(module_row.get('window', 0) or 0)}"
+                    module_row["regime_id"] = regime_report.get("regime_id")
+                    module_row["regime_feedback"] = agent_feedback.get(module_id, {
+                        "regime_id": regime_report.get("regime_id"),
+                        "status": "REGIME_BASELINE_STARTING",
+                        "regime_samples": 0,
+                    })
+                for group_name in ("direction", "counter"):
+                    for shadow_row in shadow.get(group_name, {}).get("agents", []):
+                        shadow_id = f"{group_name}:{int(shadow_row.get('window', 0) or 0)}"
+                        shadow_row["regime_id"] = regime_report.get("regime_id")
+                        shadow_row["regime_feedback"] = agent_feedback.get(shadow_id, {
+                            "regime_id": regime_report.get("regime_id"),
+                            "status": "REGIME_BASELINE_STARTING",
+                            "regime_samples": 0,
+                        })
                 teacher_detail["regime_intelligence"] = regime_report
                 self.auditor.last_regime_feedback = regime_report
             ensemble["regime_intelligence"] = regime_report
