@@ -139,6 +139,26 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"server_compute_ms": round(server_compute_ms, 2)', tick_route)
         self.assertIn("persistence_ms = (time.perf_counter() - persistence_started)", tick_route)
 
+    def test_tick_arrival_clock_is_captured_in_the_deriv_websocket_reader(self):
+        reader = source_block(
+            RUNNER,
+            "async def _reader(self)",
+            "async def request(self, payload:",
+        )
+        stream = source_block(
+            RUNNER,
+            "async def stream_loop(self)",
+            "async def handle_tick(",
+        )
+        self.assertIn("received_at = time.time()", reader)
+        self.assertIn("received_monotonic = time.perf_counter()", reader)
+        self.assertIn("self.on_tick_received(received_at, received_monotonic)", reader)
+        self.assertIn('message["_runner_received_at"] = received_at', reader)
+        self.assertIn('message["_runner_receive_counter"] = receive_counter', reader)
+        self.assertIn("on_tick_received=self.observe_tick_received", RUNNER)
+        self.assertIn('queued_monotonic = finite_number(message.get("_runner_received_monotonic"))', stream)
+        self.assertIn("self.latest_received_tick_counter += 1", RUNNER)
+
     def test_worker_receives_ticks_while_neural_processing_runs_in_order(self):
         stream = source_block(
             RUNNER,
