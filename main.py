@@ -4959,8 +4959,56 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
     with NEURAL.lock:
         row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
         item = _runner_row_to_dict(row)
-        # Leitura do worker, sequência de eventos e snapshot neural no mesmo lock:
-        # a resposta representa um único ponto de sincronização do painel.
+        legacy_events = item["state"].get("events", []) if isinstance(item["state"], dict) else []
+        # Migra eventos recentes de sessões criadas antes do arquivo append-only.
+        inserted_legacy = NEURAL._persist_runner_event_rows(
+            payload.runner_id, legacy_events
+        )
+        if inserted_legacy:
+            db.commit()
+        event_count = int(db.execute(
+            "SELECT COUNT(*) FROM runner_events WHERE runner_id=?",
+            (payload.runner_id,),
+        ).fetchone()[0])
+        max_event_row = db.execute(
+            "SELECT COALESCE(MAX(event_seq),0) FROM runner_events WHERE runner_id=?",
+            (payload.runner_id,),
+        ).fetchone()
+        event_seq = int(max_event_row[0] or 0)
+        if int(payload.since_event_seq) <= 0:
+            event_rows = db.execute(
+                """SELECT event_seq,event_id,created_at,event_type,message,details_json
+                   FROM runner_events WHERE runner_id=?
+                   ORDER BY event_seq DESC LIMIT 200""",
+                (payload.runner_id,),
+            ).fetchall()[::-1]
+        else:
+            event_rows = db.execute(
+                """SELECT event_seq,event_id,created_at,event_type,message,details_json
+                   FROM runner_events WHERE runner_id=? AND event_seq>?
+                   ORDER BY event_seq ASC LIMIT 200""",
+                (payload.runner_id, int(payload.since_event_seq)),
+            ).fetchall()
+        synced_events = []
+        for event_row in event_rows:
+            try:
+                details = json.loads(event_row[5]) if event_row[5] else {}
+            except (TypeError, ValueError):
+                details = {}
+            synced_events.append({
+                "id": int(event_row[0]),
+                "event_id": str(event_row[1]),
+                "at": float(event_row[2]),
+                "type": str(event_row[3]),
+                "message": str(event_row[4]),
+                "details": details if isinstance(details, dict) else {},
+            })
+        session_state = dict(item["state"]) if isinstance(item["state"], dict) else {}
+        session_state["events"] = synced_events
+        session_state["eventSeq"] = max(
+            int(session_state.get("eventSeq", 0) or 0), event_seq
+        )
+        # Estado do worker, cursor do journal e previsão neural são lidos sob o mesmo lock.
         neural_sync = NEURAL.runner_sync_snapshot(
             item["client_id"], item["symbol"], forecast_limit=40
         )
@@ -4977,11 +5025,12 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
             "last_error": item["last_error"],
             "balance": item["balance"],
             "currency": item["currency"],
-            "session": item["state"],
+            "session": session_state,
             "settings": item["settings"],
             "active_contract": item["active_contract"],
-            "event_seq": int(item["state"].get("eventSeq", 0) or 0),
-            "event_count": len(item["state"].get("events", [])) if isinstance(item["state"].get("events"), list) else 0,
+            "event_seq": event_seq,
+            "event_count": event_count,
+            "events_has_more": bool(len(synced_events) == 200 and int(payload.since_event_seq) > 0),
             "neural_sync": neural_sync,
             "server_sync_at": time.time(),
             "worker_online": bool(item["worker_id"] and item["worker_lease_until"] and float(item["worker_lease_until"]) >= time.time()),
@@ -5094,6 +5143,10 @@ def runner_internal_update(
             f"UPDATE runner_sessions SET {', '.join(assignments)} WHERE runner_id = ?",
             tuple(values),
         )
+        if payload.state is not None:
+            NEURAL._persist_runner_event_rows(
+                payload.runner_id, payload.state.get("events")
+            )
         db.commit()
     return JSONResponse(content={"ok": True, "updated_at": now}, headers={"Cache-Control": "no-store"})
 
