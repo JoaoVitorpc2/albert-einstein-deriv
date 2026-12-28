@@ -362,8 +362,9 @@
         <div class="topline" style="margin-top:16px"><h2>Regime Intelligence Agent · Sentinela de ruptura</h2><span class="tag" id="riaStatus">INICIALIZANDO</span></div>
         <div class="metrics" id="riaPanel"><div class="metric"><b>ATIVO DESDE O PRIMEIRO TICK</b><small>Monitoramento contínuo</small></div><div class="metric"><b>—</b><small>Pontuação de mudança</small></div><div class="metric"><b>—</b><small>Confiança observacional</small></div><div class="metric"><b>—</b><small>Regime atual</small></div><div class="metric"><b>0</b><small>Feedbacks prequential</small></div><div class="metric"><b>18</b><small>Agentes supervisionados</small></div></div>
         <div class="metrics" id="riaLayerPanel"><div class="metric"><b>—</b><small>Camadas prequential aguardando ticks</small></div></div>
+        <div class="metrics" id="riaAdaptationPanel"><div class="metric"><b>—</b><small>Pesos adaptativos</small></div></div>
         <div class="notice" id="riaSummary">O Sentinela começa a analisar no primeiro tick, sem exigir amostra mínima. Cada previsão só recebe feedback depois do tick sucessor exato.</div>
-        <p class="hint">O Sentinela entrega feedback por regime aos 18 agentes e ao Professor Einstein. A análise estatística, as mudanças de regime e a avaliação de desempenho são diagnósticas: não criam votos, não alteram o quórum 4/6 e não bloqueiam nem autorizam compras.</p>
+        <p class="hint">O Sentinela envia feedback prequential aos 18 agentes e ao Professor Einstein. Os resultados já resolvidos ajustam os multiplicadores individuais e os pesos das cinco camadas, além da probabilidade combinada. O ajuste começa com prior no primeiro tick e aprende após cada sucessor exato; não cria um 19º voto e não altera o quórum direcional 4/6.</p>
         <p class="hint">O Professor avalia os 19 agentes após cada resultado, compara o modelo-base e o desafiante em previsões pareadas, monitora mudanças de regime e só promove uma política experimental após evidência fora da amostra. A qualidade da previsão e o lucro/prejuízo DEMO são avaliações separadas. O P/L é recebido do evento de liquidação no navegador e armazenado pelo servidor; não é revalidado diretamente na conta Deriv.</p>
         <p class="hint">A Máquina do Tempo faz replay prequential: cada previsão usa apenas ticks anteriores, e o resultado futuro só entra no treinamento depois de ser observado. Ela não reutiliza o mesmo período como treino e teste.</p>
       </section>
@@ -1788,8 +1789,8 @@
   }
 
   function renderRegimeIntelligence(report){
-    const panel=$('riaPanel'),layersPanel=$('riaLayerPanel'),summary=$('riaSummary'),status=$('riaStatus');
-    if(!panel||!layersPanel||!summary||!status)return;
+    const panel=$('riaPanel'),layersPanel=$('riaLayerPanel'),adaptationPanel=$('riaAdaptationPanel'),summary=$('riaSummary'),status=$('riaStatus');
+    if(!panel||!layersPanel||!adaptationPanel||!summary||!status)return;
     if(!report||typeof report!=='object'){
       status.textContent='INICIALIZANDO';
       return;
@@ -1802,6 +1803,13 @@
     const preq=report.prequential||{};
     const shift=report.shift_metrics||{};
     const agentFeedback=report.agent_feedback||{};
+    const policy=report.adaptive_policy||{};
+    const agentWeights=policy.agent_weight_multipliers||{};
+    const layerWeights=policy.layer_weights||{};
+    const agentWeightValues=Object.values(agentWeights).filter(value=>Number.isFinite(Number(value))).map(Number);
+    const weightMin=agentWeightValues.length?Math.min(...agentWeightValues):null;
+    const weightMax=agentWeightValues.length?Math.max(...agentWeightValues):null;
+    const bestLayer=Object.entries(layerWeights).filter(([,value])=>Number.isFinite(Number(value))).sort((a,b)=>Number(b[1])-Number(a[1]))[0];
     const agentCount=Object.keys(agentFeedback).filter(id=>id!=='statistician:0').length;
     const statusText=String(report.status||'MONITORING');
     status.textContent=statusText.replaceAll('_',' ');
@@ -1826,6 +1834,15 @@
       const row=layers[key]||{};
       return '<div class="metric"><b>'+escapeHtml(pct(row.accuracy))+'</b><small>'+escapeHtml(label)+' · n='+Number(row.samples||0)+'</small><small>Brier recente: '+escapeHtml(num(row.recent_brier))+'</small></div>';
     }).join('');
+    const adaptationRows=[
+      ['Influência do RIA',policy.enabled===true?'ATIVA':'INDISPONÍVEL'],
+      ['Resultados usados',String(policy.resolved_samples??preq.resolved??0)],
+      ['Força do ajuste',pct(policy.overlay_strength)],
+      ['Multiplicadores dos agentes',weightMin===null?'—':num(weightMin)+' – '+num(weightMax)],
+      ['Camada mais ponderada',bestLayer?String(bestLayer[0]).replaceAll('_',' '):'—'],
+      ['Confiabilidade prequential',pct(policy.reliability_accuracy_posterior)]
+    ];
+    adaptationPanel.innerHTML=adaptationRows.map(item=>'<div class="metric"><b>'+escapeHtml(item[1])+'</b><small>'+escapeHtml(item[0])+'</small></div>').join('');
     const shiftNames=[
       ['parity_distribution','paridade'],
       ['digit_distribution','distribuição'],
@@ -1835,7 +1852,8 @@
     ];
     const shiftText=shiftNames.map(([key,label])=>label+' '+pct(shift[key]?.score)).join(' · ');
     summary.textContent='Sentinela '+statusText+' · mudança '+pct(report.change_score)+' · confiança '+pct(report.confidence)+
-      ' · '+shiftText+'. Monitoramento iniciado sem gate de amostras; alertas são diagnósticos e precisam ser avaliados junto ao feedback prequential.';
+      ' · '+shiftText+'. Influência adaptativa '+(policy.enabled===true?'ATIVA':'INATIVA')+
+      ', baseada em '+String(policy.resolved_samples??0)+' resultados prequential. O RIA ajusta pesos e probabilidade, mas preserva a direção do quórum 4/6.';
   }
 
   function renderNeuralStats(result){
