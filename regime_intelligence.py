@@ -325,7 +325,7 @@ class RegimeIntelligence:
             votes_even = sum(value > 0.5 for value in probabilities)
             votes_odd = sum(value < 0.5 for value in probabilities)
             active_votes = votes_even + votes_odd
-            agreement = max(votes_even, votes_odd) / active_votes if active_votes else 0.0
+            agreement = max(votes_even, votes_odd) / active_votes if active_votes else 1.0
         else:
             mean_probability = 0.5
             disagreement_std = 0.0
