@@ -1984,10 +1984,22 @@ class NeuralSession:
         agent_predictions.append(statistician_agent)
         self.auditor.last_context_key = context_key
 
+        # RIA aplica multiplicadores aprendidos apenas com resultados sucessores
+        # já observados. O Digit Statistician continua fora dos 18 votantes.
+        ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
+            agent_predictions
+        )
+        for agent_row in agent_predictions:
+            agent_id = str(agent_row.get("agent_id", ""))
+            if agent_id in ria_agent_weight_multipliers:
+                agent_row["ria_weight_multiplier"] = float(
+                    ria_agent_weight_multipliers[agent_id]
+                )
+
         core_raw_weights = [
-            base_weight * self.auditor.reliability_weight(
-                f"core:{int(item['window'])}", context_key
-            )
+            base_weight
+            * self.auditor.reliability_weight(f"core:{int(item['window'])}", context_key)
+            * ria_agent_weight_multipliers.get(f"core:{int(item['window'])}", 1.0)
             for item, base_weight in zip(active, weights)
         ]
         core_total = math.fsum(core_raw_weights)
@@ -1999,10 +2011,12 @@ class NeuralSession:
             for item, weight in zip(active, core_teacher_weights)
         )
         challenger_direction, direction_teacher_weights = self.auditor.weighted_probability(
-            agent_predictions, "direction", context_key
+            agent_predictions, "direction", context_key,
+            weight_multipliers=ria_agent_weight_multipliers,
         )
         challenger_counter, counter_teacher_weights = self.auditor.weighted_probability(
-            agent_predictions, "counter", context_key
+            agent_predictions, "counter", context_key,
+            weight_multipliers=ria_agent_weight_multipliers,
         )
         challenger_components = [(challenger_core_probability, 0.60)]
         if direction_active:
@@ -2039,9 +2053,19 @@ class NeuralSession:
         selected_model_probability = (
             challenger_p_even if active_model == "challenger" else baseline_p_even
         )
-        p_even = selected_model_probability
-        # O analista estatístico só ajusta a probabilidade após validação
-        # prequential independente; o quorum direcional 4/6 permanece intacto.
+        # O RIA altera a probabilidade combinada já nesta previsão. A política
+        # usa somente estatísticas prequential resolvidas até o tick anterior.
+        ria_adaptation = self.regime_intelligence.adaptive_policy(
+            list(self.history),
+            agent_predictions,
+            selected_model_probability,
+            candidate,
+            agent_weight_multipliers=ria_agent_weight_multipliers,
+        )
+        ria_probability = float(ria_adaptation["adjusted_probability"])
+        p_even = ria_probability
+        # O analista estatístico continua contribuindo, mas não pode contrariar
+        # a direção aprovada pelo quórum nem apagar a influência do RIA.
         digit_analysis = self.digit_analyst.stage_forecast(
             p_even, list(self.history), tick_gaps=self.tick_gaps
         )
@@ -2052,7 +2076,7 @@ class NeuralSession:
         )
         if digit_analyst_direction_guard:
             # O especialista pode ajustar a confiança, nunca contrariar o lado 4/6.
-            p_even = selected_model_probability
+            p_even = ria_probability
             digit_analysis["forecast"]["combined_p_even"] = p_even
             if isinstance(self.digit_analyst.pending_forecast, dict):
                 self.digit_analyst.pending_forecast["combined_p_even"] = p_even
@@ -2114,8 +2138,11 @@ class NeuralSession:
             "direction_probability_even": direction_mean,
             "counter_probability_even": counter_mean,
             "combined_agents_probability_even": combined_agents_probability,
+            "regime_adaptation": ria_adaptation,
             "professor": {
                 "context_key": context_key,
+                "regime_adaptation": ria_adaptation,
+                "ria_agent_weight_multipliers": ria_agent_weight_multipliers,
                 "baseline_p_even": baseline_p_even,
                 "challenger_p_even": challenger_p_even,
                 "active_model": active_model,
@@ -2483,6 +2510,7 @@ class NeuralSession:
                     live_agent_predictions,
                     float(ensemble.get("p_even", 0.5)),
                     str(ensemble.get("decision", "WAIT")),
+                    applied_policy=ensemble.get("regime_adaptation"),
                 )
             except Exception as ria_error:
                 self.regime_intelligence.discard_pending("RIA_STAGE_ERROR")
@@ -2502,7 +2530,7 @@ class NeuralSession:
                     "regime_started_seq", "history_samples", "change_score",
                     "confidence", "shift_candidate_streak", "shift_metrics",
                     "decision_effect", "influence_enabled", "sample_gate_enabled",
-                    "last_error",
+                    "adaptive_policy", "last_error",
                 )
                 if key in regime_report
             }
