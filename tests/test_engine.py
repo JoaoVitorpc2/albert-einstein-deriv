@@ -15,6 +15,23 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
+    def test_baseline_agent_weights_stay_equal_despite_recent_skill_streaks(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.8 - index * 0.1,
+                "brier": 0.01 if index == 0 else 0.90,
+                "recent_n": 250,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        weights = session._ensemble_weights(modules)
+        self.assertEqual(len(weights), 6)
+        for weight in weights:
+            self.assertAlmostEqual(weight, 1.0 / 6.0, places=12)
+
     def test_ev_reference_cache_reuses_same_confidence_bucket_and_refreshes_after_five_results(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         session.ev_evidence_loaded = True
