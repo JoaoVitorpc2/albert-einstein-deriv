@@ -1986,9 +1986,23 @@ class NeuralSession:
 
         # RIA aplica multiplicadores aprendidos apenas com resultados sucessores
         # já observados. O Digit Statistician continua fora dos 18 votantes.
-        ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
-            agent_predictions
-        )
+        ria_adaptation_error: str | None = None
+        try:
+            ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
+                agent_predictions
+            )
+            if any(
+                not _is_finite_number(value) or not 0.65 <= float(value) <= 1.35
+                for value in ria_agent_weight_multipliers.values()
+            ):
+                raise ArithmeticError("Multiplicador RIA fora do intervalo.")
+        except Exception as ria_error:
+            ria_adaptation_error = f"{type(ria_error).__name__}: {ria_error}"[:160]
+            ria_agent_weight_multipliers = {
+                f"{group}:{window}": 1.0
+                for group in ("core", "direction", "counter")
+                for window in WINDOWS
+            }
         for agent_row in agent_predictions:
             agent_id = str(agent_row.get("agent_id", ""))
             if agent_id in ria_agent_weight_multipliers:
@@ -2055,14 +2069,37 @@ class NeuralSession:
         )
         # O RIA altera a probabilidade combinada já nesta previsão. A política
         # usa somente estatísticas prequential resolvidas até o tick anterior.
-        ria_adaptation = self.regime_intelligence.adaptive_policy(
-            list(self.history),
-            agent_predictions,
-            selected_model_probability,
-            candidate,
-            agent_weight_multipliers=ria_agent_weight_multipliers,
-        )
-        ria_probability = float(ria_adaptation["adjusted_probability"])
+        if ria_adaptation_error is None:
+            try:
+                ria_adaptation = self.regime_intelligence.adaptive_policy(
+                    list(self.history),
+                    agent_predictions,
+                    selected_model_probability,
+                    candidate,
+                    agent_weight_multipliers=ria_agent_weight_multipliers,
+                )
+                ria_probability = float(ria_adaptation["adjusted_probability"])
+                if not _is_finite_number(ria_probability) or not 0.0 <= ria_probability <= 1.0:
+                    raise ArithmeticError("Probabilidade adaptativa RIA inválida.")
+            except Exception as ria_error:
+                ria_adaptation_error = f"{type(ria_error).__name__}: {ria_error}"[:160]
+        if ria_adaptation_error is not None:
+            ria_probability = float(selected_model_probability)
+            ria_adaptation = {
+                "enabled": False,
+                "status": "RIA_ERROR",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+                "prequential_only": True,
+                "resolved_samples": int(self.regime_intelligence.total_resolved),
+                "base_probability": float(selected_model_probability),
+                "adjusted_probability": float(selected_model_probability),
+                "agent_weight_multipliers": dict(ria_agent_weight_multipliers),
+                "layer_weights": {},
+                "overlay_strength": 0.0,
+                "direction_locked_to_quorum": False,
+                "quorum_direction": candidate,
+                "last_error": ria_adaptation_error,
+            }
         p_even = ria_probability
         # O analista estatístico continua contribuindo, mas não pode contrariar
         # a direção aprovada pelo quórum nem apagar a influência do RIA.
@@ -2139,6 +2176,7 @@ class NeuralSession:
             "counter_probability_even": counter_mean,
             "combined_agents_probability_even": combined_agents_probability,
             "regime_adaptation": ria_adaptation,
+            "regime_adaptation_error": ria_adaptation_error,
             "professor": {
                 "context_key": context_key,
                 "regime_adaptation": ria_adaptation,
