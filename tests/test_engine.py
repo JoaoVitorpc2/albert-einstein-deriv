@@ -32,6 +32,93 @@ class EinsteinEngineTests(unittest.TestCase):
         for weight in weights:
             self.assertAlmostEqual(weight, 1.0 / 6.0, places=12)
 
+    def test_quorum_signal_uses_equal_votes_and_robust_median_not_extreme_probability(self):
+        probabilities = [0.10, 0.20, 0.65, 0.66, 0.72, 0.99]
+        rows = [
+            {
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if index >= 2 else "ODD",
+            }
+            for index, probability in enumerate(probabilities)
+        ]
+        report = main.NeuralSession._quorum_signal(rows)
+
+        self.assertEqual(report["decision"], "EVEN")
+        self.assertEqual(report["votes_even"], 4)
+        self.assertEqual(report["votes_odd"], 2)
+        self.assertEqual(report["votes_required"], 4)
+        self.assertEqual(report["expected_core_agents"], 6)
+        self.assertAlmostEqual(report["median_p_even"], (0.65 + 0.66) / 2.0)
+        self.assertAlmostEqual(report["vote_share_of_six"], 4.0 / 6.0)
+        self.assertGreater(report["median_absolute_deviation"], 0.0)
+        self.assertGreater(report["consensus_index"], 0.0)
+        self.assertLess(report["consensus_index"], 100.0)
+        self.assertFalse(report["index_is_probability"])
+
+        # Uma probabilidade extrema isolada nao toma o lugar da mediana.
+        rows[-1]["p_even"] = 1.0
+        repeated = main.NeuralSession._quorum_signal(rows)
+        self.assertAlmostEqual(repeated["median_p_even"], report["median_p_even"])
+        self.assertEqual(repeated["decision"], "EVEN")
+
+    def test_quorum_requires_four_of_six_and_median_direction_confirmation(self):
+        split = [
+            {"ready": True, "p_even": 0.7 if index < 3 else 0.3,
+             "vote": "EVEN" if index < 3 else "ODD"}
+            for index in range(6)
+        ]
+        no_quorum = main.NeuralSession._quorum_signal(split)
+        self.assertEqual(no_quorum["decision"], "WAIT")
+        self.assertEqual(no_quorum["consensus_level"], "NO_QUORUM")
+
+        inconsistent = [
+            {"ready": True, "p_even": 0.3, "vote": "EVEN"}
+            for _ in range(4)
+        ] + [
+            {"ready": True, "p_even": 0.8, "vote": "ODD"}
+            for _ in range(2)
+        ]
+        confirmation = main.NeuralSession._quorum_signal(inconsistent)
+        self.assertEqual(confirmation["decision"], "WAIT")
+        self.assertEqual(confirmation["votes_even"], 4)
+
+    def test_contextual_bandit_is_diagnostic_and_cannot_veto_approved_quorum(self):
+        from unittest.mock import patch
+
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.contextual_bandit.n = main.ContextualBandit.MIN_SAMPLES + 10
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.68 if index < 4 else 0.32,
+                "vote": "EVEN" if index < 4 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 3, "votes_odd": 3,
+                          "mean_p_even": 0.5, "agents": []},
+            "counter": {"active": 6, "votes_even": 3, "votes_odd": 3,
+                        "mean_p_even": 0.5, "agents": []},
+        }
+        adverse_bandit_values = {"EVEN": -1.0, "ODD": 2.0, "WAIT": 3.0}
+        with patch.object(
+            session.contextual_bandit, "values", return_value=adverse_bandit_values
+        ):
+            result = session._predict_ensemble(modules, shadow)
+
+        self.assertEqual(result["decision"], "EVEN")
+        self.assertEqual(result["quorum"]["decision"], "EVEN")
+        self.assertEqual(result["votes_even"], 4)
+        self.assertEqual(result["votes_odd"], 2)
+        self.assertEqual(result["bandit"]["diagnostic_recommendation"], "WAIT")
+        self.assertFalse(result["bandit"]["can_override_quorum"])
+        self.assertIsNone(result["bandit"]["veto_reason"])
+
     def test_ev_reference_cache_reuses_same_confidence_bucket_and_refreshes_after_five_results(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         session.ev_evidence_loaded = True
@@ -364,16 +451,17 @@ class EinsteinEngineTests(unittest.TestCase):
             shadow["counter"]["votes_even"] + shadow["counter"]["votes_odd"] + shadow["counter"]["votes_neutral"],
             6,
         )
-        # Os seis originais definem o lado candidato pelo quorum 4/6.
-        # Após o aquecimento, o bandido pode apenas vetar esse lado e pedir WAIT.
+        # Os seis originais definem o lado pelo quorum 4/6.
+        # Conselho, sombra e bandido nao podem vetar nem inverter o sinal.
         candidate = (
             "EVEN" if result["ensemble"]["votes_even"] >= 4
             else "ODD" if result["ensemble"]["votes_odd"] >= 4
             else "WAIT"
         )
-        self.assertIn(result["ensemble"]["decision"], (candidate, "WAIT"))
-        if result["ensemble"]["decision"] == "WAIT" and candidate != "WAIT":
-            self.assertTrue(result["ensemble"]["bandit"]["veto_reason"])
+        self.assertEqual(result["ensemble"]["decision"], candidate)
+        self.assertEqual(result["ensemble"]["quorum"]["decision"], candidate)
+        self.assertFalse(result["ensemble"]["bandit"]["can_override_quorum"])
+        self.assertIsNone(result["ensemble"]["bandit"]["veto_reason"])
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
         # Com contexto inicial reduzido, o bandido tambem recebe feedback
         # assim que os 18 agentes originais ficam ativos; isso nao muda o quorum 4/6.
