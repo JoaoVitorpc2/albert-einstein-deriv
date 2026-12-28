@@ -976,6 +976,8 @@ class DemoRunner:
             contract_id=contract_id,
             forecast_id=meta.get("forecastId"),
             direction=direction,
+            stake=payload["stake"],
+            symbol=self.session["symbol"],
             profit=profit,
             outcome="WIN" if profit > 0.0000001 else "LOSS" if profit < -0.0000001 else "BREAKEVEN",
             operation_prequential_status=operation_feedback.get("status") if isinstance(operation_feedback, dict) else None,
