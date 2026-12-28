@@ -2992,6 +2992,7 @@
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim(),accountId=$('account').value;
     if(!token||!appId||!accountId){addLog('Preencha o App ID, o PAT e selecione uma conta demo.','warn');return;}
     if(state.cloudRunner){addLog('Já existe um worker DEMO associado a este painel. Desconecte a sessão atual primeiro.','warn');return;}
+    if(state.pendingBuyMeta||state.activeContract){addLog('Não é possível trocar ou reconectar a conta enquanto houver compra não conciliada ou contrato DEMO aberto. Conclua a reconciliação/liquidação primeiro.','warn');return;}
     if(!applyMartingaleConfig())return;
     const stake=getBaseStake();
     let maxLoss=Math.abs(Number($('maxLoss').value));
@@ -3539,8 +3540,27 @@
     const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addPurchaseLog('A Deriv não confirmou a compra.','warn');return;}
     const contractId=String(buy.contract_id);
     if(state.openedContractIds.has(contractId)){
-      addLog('Confirmação repetida ignorada para o contrato '+contractId+'. Nenhuma segunda operação foi contabilizada.');
+      if(state.settledContractIds.has(contractId)){
+        state.pendingBuyMeta=null;
+        persistMartingaleState();
+        releaseDerivTradeReservation();
+        addLog('Confirmação repetida ignorada para contrato já liquidado '+contractId+'.');
+        return;
+      }
+      if(state.activeContract&&state.activeContract!==contractId){
+        pauseBot('A Deriv confirmou um contrato já conhecido, diferente do contrato atualmente acompanhado. Verifique o histórico antes de continuar.');
+        addLog('Confirmação repetida em conflito: '+contractId+'; contrato atual '+state.activeContract+'.','warn');
+        return;
+      }
+      if(!state.activeContract){
+        state.activeContract=contractId;
+        state.activeContractMeta={...(state.pendingBuyMeta||{}),contractId};
+      }
+      state.pendingBuyMeta=null;
+      persistMartingaleState();
       releaseDerivTradeReservation();
+      addLog('Confirmação repetida reconciliada para o contrato '+contractId+'. Nenhuma segunda operação foi contabilizada.');
+      subscribeActiveContract();
       return;
     }
     state.openedContractIds.add(contractId);
@@ -3776,7 +3796,7 @@
   }
   async function switchSymbol(){
     if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
-    if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
+    if(state.activeContract||state.pendingProposal||state.pendingBuyMeta){addLog('Não altere o ativo enquanto houver contrato aberto, proposta pendente ou compra aguardando confirmação do extrato da Deriv.','warn');$('symbol').value=state.symbol;return;}
     state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;state.forecastVisualHiddenKeys=new Set();
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
