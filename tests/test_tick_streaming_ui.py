@@ -28,12 +28,12 @@ class TickStreamingUiTests(unittest.TestCase):
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
         self.assertIn("state.neuralSeq=Math.max(", self.html)
-        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", self.html)
+        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id,payload.event_seq)", self.html)
         self.assertIn("state.lastRunnerEventSeq=0;", self.html)
         self.assertIn("state.log=[];", self.html)
         self.assertNotIn("albertEinsteinRunnerEventSeq:", self.html)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", self.html)
-        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", self.html)
+        self.assertIn("setInterval(()=>pollServerRunner(false),5000)", self.html)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
