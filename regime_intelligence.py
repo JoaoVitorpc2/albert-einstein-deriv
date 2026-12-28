@@ -170,10 +170,10 @@ class RegimeIntelligence:
             output[agent_id] = {
                 "regime_id": self.regime_id,
                 "global_samples": global_summary["samples"],
-                "global_accuracy": global_summary["accuracy"],
+                "global_accuracy": global_summary["lifetime_accuracy"],
                 "global_brier": global_summary["brier"],
                 "regime_samples": regime_summary["samples"],
-                "regime_accuracy": regime_summary["accuracy"],
+                "regime_accuracy": regime_summary["lifetime_accuracy"],
                 "regime_brier": regime_summary["brier"],
                 "status": "REGIME_BASELINE_STARTING" if not regime_summary["samples"] else "REGIME_FEEDBACK_AVAILABLE",
             }
@@ -399,9 +399,12 @@ class RegimeIntelligence:
                     "seq": int(seq),
                     "change_score": float(change_score),
                 })
-        elif change_score < 0.30:
+        else:
+            # "Persistido" exige dois alertas fortes consecutivos; um WATCH
+            # interrompe a sequência. Só um retorno abaixo de 0.30 encerra o alerta.
             self.alert_candidate_streak = 0
-            self.alert_active = False
+            if change_score < 0.30:
+                self.alert_active = False
         return self.regime_id
 
     def stage_forecast(
