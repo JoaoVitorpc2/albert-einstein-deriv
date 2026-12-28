@@ -1720,6 +1720,14 @@
     const num=function(v){return v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toFixed(5).replace('.',',');};
     const signed=function(v){return v===null||v===undefined||!Number.isFinite(Number(v))?'—':(Number(v)>=0?'+':'')+Number(v).toFixed(5).replace('.',',');};
     const trades=report.trades||{};
+    const operationPrequential=trades.operation_prequential||{};
+    const operationAgentSamples=Number(operationPrequential.agent_samples||0);
+    const operationContracts=Number(operationPrequential.scored_contracts||0);
+    const operationWeights=operationPrequential.weights||{};
+    const operationWeightValues=Object.values(operationWeights).filter(value=>Number.isFinite(Number(value))).map(Number);
+    const operationWeightRange=operationWeightValues.length
+      ?Math.min(...operationWeightValues).toFixed(3)+' – '+Math.max(...operationWeightValues).toFixed(3)
+      :'—';
     const active=report.active_model==='challenger'?'DESAFIANTE PROMOVIDO':'MODELO-BASE';
     const regime=report.regime_status||'WARMUP';
     status.textContent=regime==='DRIFT_ALERT'?'ALERTA DE MUDANÇA':regime==='WATCH'?'EM OBSERVAÇÃO':report.active_model==='challenger'?'DESAFIANTE ATIVO':'AUDITORIA ATIVA';
@@ -1735,6 +1743,9 @@
       ['ROI sobre stake',pct(trades.return_on_stake)],
       ['Valor esperado médio por operação',num(trades.average_expected_value)],
       ['Brier dos contratos executados',num(trades.executed_contract_brier)],
+      ['Resultados de operações avaliados prequentialmente',String(operationContracts)],
+      ['Feedback de agentes por liquidação',String(operationAgentSamples)],
+      ['Faixa de pesos aprendidos por operações',operationWeightRange],
       ['Melhoria Brier · limite inferior 95%',signed(report.improvement_lower_95)]
     ];
     panel.innerHTML=metrics.map(function(item){return '<div class="metric"><b>'+escapeHtml(item[1])+'</b><small>'+escapeHtml(item[0])+'</small></div>';}).join('');
@@ -1766,7 +1777,10 @@
       return parity+' · sequência '+Number(item.seq||0)+' · '+String(item.diagnosis||'')+' · Brier base '+num(item.baseline_brier)+' · desafiante '+num(item.challenger_brier)+(high?' · alertas de confiança: '+high:'');
     });
     const tradeRecent=(trades.recent||[]).slice(0,3).map(function(item){
-      return String(item.outcome)+' · P/L '+Number(item.profit||0).toFixed(2)+' · p '+pct(item.prediction_probability)+' · EV '+num(item.expected_value)+' · '+String(item.symbol||'');
+      const operation=item.operation_prequential||{};
+      return String(item.outcome)+' · P/L '+Number(item.profit||0).toFixed(2)+' · p '+pct(item.prediction_probability)+
+        ' · Brier '+num(item.trade_brier)+' · operação prequential '+String(operation.status||'SEM SNAPSHOT')+
+        ' ('+Number(operation.samples||0)+' agentes) · '+String(item.symbol||'');
     });
     const tradeContexts=(trades.context_performance||[]).slice(0,3).map(function(item){
       const context=String(item.context||'').slice(0,54);
