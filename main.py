@@ -4101,8 +4101,8 @@ class NeuralRegistry:
                 else None
             )
             if replay_intelligence is not None:
-                # O relatório do replay serve para diagnóstico imediato, mas
-                # nunca é utilizado como evidência do EV Gate do modelo ativo.
+                # O replay antigo serve apenas como diagnóstico; a mudança de política
+                # exige novas comparações pareadas para validar o Challenger atual.
                 intelligence["historical_replay"] = {
                     "validation_scope": session.time_machine_report.get(
                         "validation_scope", "historical_diagnostic_only"
