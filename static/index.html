@@ -3588,9 +3588,11 @@
       'local-buy:'+contractId,
       purchaseEpoch
     );
-    if(tickToPurchaseMs!==null&&(tickToPurchaseMs<0||tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS)){
-      const reason='A Deriv confirmou a compra '+contractId+' fora da janela de 2.000 ms do tick previsto ('+Math.round(tickToPurchaseMs)+' ms).';
-      addLog(reason+' O robô foi pausado para não repetir entradas com sinal vencido.','warn');
+    if(tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)||tickToPurchaseMs<0||tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS){
+      const reason=tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)
+        ?'A Deriv confirmou a compra '+contractId+' sem um horário de compra confiável para validar a janela de 2.000 ms.'
+        :'A Deriv confirmou a compra '+contractId+' fora da janela de 2.000 ms do tick previsto ('+Math.round(tickToPurchaseMs)+' ms).';
+      addLog(reason+' O robô foi pausado para não repetir entradas com sinal vencido ou sem auditoria temporal.','warn');
       pauseBot(reason);
     }
     subscribeActiveContract();
