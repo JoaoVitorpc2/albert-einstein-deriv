@@ -212,6 +212,38 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["regime_intelligence"]["status"], "RIA_ERROR")
         self.assertEqual(result["regime_intelligence"]["decision_effect"], "DIAGNOSTIC_ONLY")
 
+    def test_ria_adaptation_failure_uses_neutral_weights_without_blocking_quorum(self):
+        session = main.NeuralSession(
+            "ria-adaptation-failure", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+
+        def broken_weights(*args, **kwargs):
+            raise RuntimeError("synthetic RIA adaptation failure")
+
+        session.regime_intelligence.adaptive_agent_weight_map = broken_weights
+        result = session.process_tick(1, 6)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["math_guard"]["ok"])
+        ensemble = result["ensemble"]
+        adaptation = ensemble["regime_adaptation"]
+        self.assertFalse(adaptation["enabled"])
+        self.assertEqual(adaptation["status"], "RIA_ERROR")
+        self.assertEqual(adaptation["adjusted_probability"], adaptation["base_probability"])
+        self.assertEqual(ensemble["decision"], ensemble["quorum"]["decision"])
+        self.assertEqual(
+            result["regime_intelligence"]["decision_effect"], "DIAGNOSTIC_ONLY"
+        )
+        self.assertFalse(result["regime_intelligence"]["influence_enabled"])
+        voter_rows = [
+            row for row in ensemble["professor"]["agent_predictions"]
+            if row.get("group") in ("core", "direction", "counter")
+        ]
+        self.assertEqual(len(voter_rows), 18)
+        self.assertTrue(all(row["ria_weight_multiplier"] == 1.0 for row in voter_rows))
+
     def test_legacy_state_bootstraps_ria_from_existing_history(self):
         session = main.NeuralSession(
             "ria-legacy-state", "R_10",
