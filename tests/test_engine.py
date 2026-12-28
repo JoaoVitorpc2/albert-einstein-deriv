@@ -337,7 +337,8 @@ class EinsteinEngineTests(unittest.TestCase):
         result = session.process_tick(1, 0)
         self.assertEqual(len(session.ensemble_rolling), preserved_oos_samples)
         self.assertTrue(result["eligible_for_demo_trade"])
-        self.assertIn("EV Gate", result["trade_block_reason"])
+        self.assertNotIn("EV Gate", result["trade_block_reason"])
+        self.assertIn("diagnósticos, não vetos", result["trade_block_reason"])
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
     def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
@@ -383,25 +384,36 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(restored_default.brier_policy_initialized)
         self.assertFalse(restored_default.require_brier_improvement)
 
-    def test_trade_block_reason_enforces_network_warmup_and_vote_consensus(self):
+    def test_trade_block_reason_has_no_statistical_warmup_or_brier_or_ev_veto(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
-            all_models_ready=False, ensemble_n=10,
-            recent_brier=None, decision="EVEN",
+            all_models_ready=False, ensemble_n=0,
+            recent_brier=0.90, decision="EVEN",
             votes_even=4, votes_odd=2, votes_required=4,
-            require_brier_improvement=False, time_machine_ok=True,
-            time_machine_reason="Máquina do Tempo ainda não aprovada.",
-            brier_pass=True,
+            require_brier_improvement=True, time_machine_ok=False,
+            time_machine_reason="Máquina do Tempo ainda não analisada.",
+            brier_pass=False,
         )
-        warmup_reason = main._trade_block_reason(**base)
-        self.assertIn("50 avaliações reais", warmup_reason)
+        reason = main._trade_block_reason(**base)
+        self.assertIn("Previsão final disponível: PAR", reason)
+        self.assertIn("diagnósticos, não vetos", reason)
+        self.assertNotIn("50 avaliações reais", reason)
+        self.assertNotIn("Brier", reason)
+        self.assertNotIn("EV Gate", reason)
 
-        base["all_models_ready"] = True
-        base["ensemble_n"] = 50
-        base["time_machine_ok"] = True
         base["decision"] = "WAIT"
-        consensus_reason = main._trade_block_reason(**base)
-        self.assertIn("Previsão aguardando consenso", consensus_reason)
+        wait_reason = main._trade_block_reason(**base)
+        self.assertIn("Previsão aguardando consenso", wait_reason)
+
+        base["math_ok"] = False
+        math_reason = main._trade_block_reason(**base)
+        self.assertIn("Validador matemático", math_reason)
+
+        base["math_ok"] = True
+        base["tick_gaps"] = 1
+        gap_reason = main._trade_block_reason(**base)
+        self.assertIn("ticks ausentes", gap_reason)
+
 
     def test_feature_vectors_accept_progressive_long_context(self):
         history = [i % 10 for i in range(main.MIN_HISTORY_CONTEXT)]
