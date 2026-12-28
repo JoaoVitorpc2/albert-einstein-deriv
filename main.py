@@ -4600,6 +4600,33 @@ class NeuralRegistry:
                 "persistence": self.persistence_status(),
             }
 
+    def runner_sync_snapshot(
+        self, client_id: str, symbol: str, forecast_limit: int = 40
+    ) -> dict[str, Any]:
+        """Snapshot leve e coerente de previsão, histórico e feedback do Professor para o worker."""
+        with self.lock:
+            session = self.get(client_id, symbol)
+            forecasts, total = self.recent_forecasts(client_id, symbol, forecast_limit)
+            previous = session.last_response if isinstance(session.last_response, dict) else None
+            professor = session.auditor.snapshot()
+            return {
+                "ok": True,
+                "symbol": symbol,
+                "last_seq": int(session.last_seq),
+                "last_prediction": previous,
+                "forecast_history": forecasts,
+                "forecast_total": int(total),
+                "professor": professor,
+                "regime_intelligence": session.regime_intelligence.snapshot(),
+                "prequential_arena": session.prequential_arena.snapshot(),
+                "operation_prequential": (
+                    professor.get("trades", {}).get("operation_prequential", {})
+                    if isinstance(professor.get("trades"), dict) else {}
+                ),
+                "persistence": self.persistence_status(),
+                "sync_timestamp": time.time(),
+            }
+
     def reset(self, client_id: str, symbol: str, reset_weights: bool) -> None:
         with self.lock:
             key = (client_id, symbol)
@@ -4834,6 +4861,9 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
     with NEURAL.lock:
         row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
         item = _runner_row_to_dict(row)
+    neural_sync = NEURAL.runner_sync_snapshot(
+        item["client_id"], item["symbol"], forecast_limit=40
+    )
     return JSONResponse(
         content={
             "ok": True,
@@ -4850,6 +4880,10 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
             "session": item["state"],
             "settings": item["settings"],
             "active_contract": item["active_contract"],
+            "event_seq": int(item["state"].get("eventSeq", 0) or 0),
+            "event_count": len(item["state"].get("events", [])) if isinstance(item["state"].get("events"), list) else 0,
+            "neural_sync": neural_sync,
+            "server_sync_at": time.time(),
             "worker_online": bool(item["worker_id"] and item["worker_lease_until"] and float(item["worker_lease_until"]) >= time.time()),
         },
         headers={"Cache-Control": "no-store"},
