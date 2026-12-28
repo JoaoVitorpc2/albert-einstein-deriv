@@ -2951,7 +2951,7 @@
         });
         return;
       }
-      if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
+      if(data.msg_type==='buy'){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
         const contractId=String(data.proposal_open_contract.contract_id||state.activeContract||'');
         state.contractSubscribePendingForId=null;
