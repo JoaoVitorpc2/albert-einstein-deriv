@@ -1394,7 +1394,13 @@
       '<div class="metric"><b>'+(quorum.consensus_index===null||quorum.consensus_index===undefined?'—':num(quorum.consensus_index,1)+'/100')+'</b><small>Índice de consenso; não estima chance de ganhar nem de acerto</small><small>Base: 70% fração de votos + 30% suporte da mediana</small></div>'+
       '<div class="metric"><b>'+medianSide+'</b><small>Média: '+fmt(quorum.mean_p_even)+'</small><small>Agentes ativos: '+Number(quorum.active_core_agents||0)+'/6</small></div>'+
       '<div class="metric"><b>'+num(quorum.median_absolute_deviation,4)+'</b><small>Desvio absoluto mediano (MAD)</small><small>Menor indica probabilidades mais concentradas</small></div>';
-    note.textContent='Recomendação diagnóstica do bandido contextual: '+recommendation+'. Ela não pode alterar o sinal. A decisão continua sendo '+side+' pela regra 4/6, com confirmação pela mediana.';
+    const challengerGuard=ensemble?.challenger_alignment_guard===true;
+    const analystGuard=ensemble?.digit_analyst_direction_guard===true;
+    const guardText=[
+      challengerGuard?'Challenger discordou do quórum e voltou à base mediana.':'',
+      analystGuard?'Ajuste estatístico foi limitado para preservar a direção do quórum.':''
+    ].filter(Boolean).join(' ');
+    note.textContent='Recomendação diagnóstica do bandido contextual: '+recommendation+'. Ela não pode alterar o sinal. A decisão continua sendo '+side+' pela regra 4/6, com confirmação pela mediana. '+guardText;
   }
 
   function renderTimeMachine(report){
