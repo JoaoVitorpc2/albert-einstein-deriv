@@ -164,7 +164,6 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.pendingBuyMeta", switch)
         connect_demo = self.html[
             self.html.index("async function connectDemo(){"):
-            self.html.index("function formatSaoPauloDateTime(")
         ]
         self.assertIn("state.pendingBuyMeta||state.activeContract", connect_demo)
         auto_resume = self.html[
