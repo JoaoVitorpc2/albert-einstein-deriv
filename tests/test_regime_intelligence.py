@@ -390,9 +390,12 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertGreater(learned["core:10"], learned["core:25"])
         self.assertTrue(all(math.isfinite(value) for value in learned.values()))
         self.assertTrue(all(0.65 <= value <= 1.35 for value in learned.values()))
-        core_mean = sum(learned[f"core:{window}"] for window in (10, 25, 50, 75, 100, 1000)) / 6
-        self.assertGreater(core_mean, 0.95)
-        self.assertLess(core_mean, 1.05)
+        for group in ("core", "direction", "counter"):
+            group_mean = math.fsum(
+                learned[f"{group}:{window}"]
+                for window in (10, 25, 50, 75, 100, 1000)
+            ) / 6.0
+            self.assertAlmostEqual(group_mean, 1.0, places=10)
         self.assertIn("adaptive_policy_used", resolution)
         self.assertEqual(resolution["agents"]["core:10"]["ria_weight_multiplier"], 1.0)
 
