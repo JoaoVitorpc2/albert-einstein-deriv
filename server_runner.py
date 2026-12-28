@@ -648,6 +648,7 @@ class DemoRunner:
             "deriv_tick_id": tick_id,
             "worker_received_at": received_at,
             "worker_tick_interval_ms": tick_interval_ms,
+            "worker_queue_wait_ms": queue_wait_ms,
         }, internal=True)
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
