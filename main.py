@@ -50,6 +50,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from einstein_auditor import ProfessorEinstein
 from prequential_arena import PrequentialArena
 from digit_analyst import DigitStatisticalAnalyst, DigitStatistician
+from regime_intelligence import RegimeIntelligence
 from einstein_intelligence import (
     build_intelligence_report,
     expected_value_gate,
@@ -1219,6 +1220,7 @@ class NeuralSession:
         self.digit_analyst = DigitStatisticalAnalyst()
         self.digit_statistician = DigitStatistician()
         self.digit_statistician_report: dict[str, Any] = self.digit_statistician.analyze([])
+        self.regime_intelligence = RegimeIntelligence(symbol)
         self.time_machine_report: dict[str, Any] | None = None
         self.last_seq = 0
         self.ensemble_n = 0
@@ -1313,6 +1315,9 @@ class NeuralSession:
         # Disponibiliza as features históricas imediatamente no Professor.
         # A previsão só recebe feedback após o próximo tick observado.
         self.auditor.last_digit_statistician = dict(self.digit_statistician_report)
+        self.regime_intelligence.begin_sequence_epoch("HISTORICAL_RESYNC")
+        self.regime_intelligence.synchronize_history(clean_digits)
+        self.auditor.last_regime_feedback = self.regime_intelligence.snapshot()
         # A calibracao inicial usa apenas o bloco OOS do replay walk-forward;
         # previsoes do bloco de treino nunca entram como evidencia de validacao.
         # Em uma sessao retomada, preservamos apenas o historico prequential
@@ -2162,6 +2167,13 @@ class NeuralSession:
         return self._correlation_cache
 
     def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
+        # Cada camada do RIA só recebe o rótulo após o sucessor exato da previsão congelada.
+        regime_resolution = (
+            self.regime_intelligence.resolve_pending(int(current_seq), int(digit))
+            if current_seq is not None else None
+        )
+        if regime_resolution is not None:
+            self.auditor.last_regime_feedback = self.regime_intelligence.snapshot()
         # O rótulo só é revelado após a previsão; a Arena exige o tick sucessor exato.
         self.digit_analyst.resolve(int(digit))
         try:
@@ -2433,6 +2445,7 @@ class NeuralSession:
             self.tick_gaps += abs(seq - self.last_seq - 1)
             # Nunca pontuar previsões contra ticks que não são seus sucessores.
             self.prequential_arena.discard_pending("SEQUENCE_GAP")
+            self.regime_intelligence.discard_pending("SEQUENCE_GAP")
             self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
@@ -2452,6 +2465,33 @@ class NeuralSession:
             shadow = self._shadow_predictions()
             ensemble = self._predict_ensemble(modules, shadow)
             ensemble["shadow"] = shadow
+            teacher_detail = ensemble.get("professor", {})
+            live_agent_predictions = (
+                teacher_detail.get("agent_predictions", [])
+                if isinstance(teacher_detail, dict) else []
+            )
+            regime_report = self.regime_intelligence.stage_forecast(
+                int(seq),
+                list(self.history),
+                live_agent_predictions,
+                float(ensemble.get("p_even", 0.5)),
+                str(ensemble.get("decision", "WAIT")),
+            )
+            agent_feedback = regime_report.get("agent_feedback", {})
+            if isinstance(teacher_detail, dict):
+                for agent_row in live_agent_predictions if isinstance(live_agent_predictions, list) else []:
+                    if not isinstance(agent_row, dict):
+                        continue
+                    agent_id = str(agent_row.get("agent_id", ""))
+                    agent_row["regime_id"] = regime_report.get("regime_id")
+                    agent_row["regime_feedback"] = agent_feedback.get(agent_id, {
+                        "regime_id": regime_report.get("regime_id"),
+                        "status": "REGIME_BASELINE_STARTING",
+                        "regime_samples": 0,
+                    })
+                teacher_detail["regime_intelligence"] = regime_report
+                self.auditor.last_regime_feedback = regime_report
+            ensemble["regime_intelligence"] = regime_report
             now = time.time()
             new_forecast: dict[str, Any] | None = None
             if ensemble["active_windows"]:
@@ -2472,6 +2512,7 @@ class NeuralSession:
                 audit_snapshot = {
                     "context_key": teacher_detail.get("context_key", "unknown"),
                     "agent_predictions": teacher_detail.get("agent_predictions", []),
+                    "regime_intelligence": regime_report,
                     "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
                     "challenger_p_even": teacher_detail.get("challenger_p_even", ensemble["p_even"]),
                     "agent_weights": teacher_detail.get("agent_weights", {}),
@@ -2498,6 +2539,7 @@ class NeuralSession:
                     "council_weight": float(ensemble.get("council_weight", 0.0)),
                     "decision_probability": ensemble.get("decision_probability"),
                     "agent_predictions": audit_snapshot["agent_predictions"],
+                    "regime_intelligence": audit_snapshot["regime_intelligence"],
                     "baseline_p_even": audit_snapshot["baseline_p_even"],
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
                     "active_model": teacher_detail.get("active_model", "baseline"),
@@ -2531,6 +2573,7 @@ class NeuralSession:
                     "modules": module_snapshot,
                     "shadow_agents": shadow,
                     "agent_predictions": audit_snapshot["agent_predictions"],
+                    "regime_intelligence": audit_snapshot["regime_intelligence"],
                     "context_key": audit_snapshot["context_key"],
                     "baseline_p_even": audit_snapshot["baseline_p_even"],
                     "challenger_p_even": audit_snapshot["challenger_p_even"],
@@ -2644,6 +2687,7 @@ class NeuralSession:
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
                 "professor": self.auditor.snapshot(),
+                "regime_intelligence": self.regime_intelligence.snapshot(),
                 "prequential_arena": self.prequential_arena.snapshot(),
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "digit_statistician": ensemble.get("digit_statistician") or self.digit_statistician_report,
@@ -2739,6 +2783,7 @@ class NeuralSession:
             "council": self.council.to_dict(),
             "contextual_bandit": self.contextual_bandit.to_dict(),
             "professor_einstein": self.auditor.to_dict(),
+            "regime_intelligence": self.regime_intelligence.to_dict(),
             "digit_statistical_analyst": self.digit_analyst.to_dict(),
             "time_machine_report": self.time_machine_report,
             "last_seq": self.last_seq,
@@ -2887,6 +2932,13 @@ class NeuralSession:
                 session.auditor.load_dict(saved_professor)
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.auditor = ProfessorEinstein()
+        saved_regime_intelligence = data.get("regime_intelligence")
+        if isinstance(saved_regime_intelligence, dict):
+            try:
+                session.regime_intelligence.load_dict(saved_regime_intelligence)
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                session.regime_intelligence = RegimeIntelligence(session.symbol)
+        session.auditor.last_regime_feedback = session.regime_intelligence.snapshot()
         tm_report = data.get("time_machine_report")
         if isinstance(tm_report, dict):
             # Remove métricas e critérios antigos que já não pertencem à Máquina do Tempo.
