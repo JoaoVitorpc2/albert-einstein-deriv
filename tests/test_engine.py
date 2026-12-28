@@ -57,7 +57,8 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertAlmostEqual(result["core_median_probability_even"], 0.515)
         self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.515)
         self.assertEqual(result["decision"], "EVEN")
-        self.assertGreater(result["base_mean_probability_even"], 0.5 - 0.15)
+        self.assertLess(result["base_mean_probability_even"], 0.5)
+        self.assertGreater(result["core_median_probability_even"], 0.5)
 
     def test_challenger_cannot_reverse_probability_side_of_approved_quorum(self):
         session = main.NeuralSession(self.client_id, self.symbol)
