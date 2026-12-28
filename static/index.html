@@ -2425,13 +2425,21 @@
     const transactions=data.statement&&Array.isArray(data.statement.transactions)
       ?data.statement.transactions:[];
     const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const predictionEpoch=positiveDerivEpoch(pending.derivEpoch);
     const expectedAmount=Number(pending.amount);
     const expectedAppId=String(pending.appId||state.demoAuth?.appId||"");
     const expectedSymbol=String(pending.symbol||state.symbol).toUpperCase();
     const expectedDirection=pending.type==="DIGITEVEN"?"DIGITEVEN":"DIGITODD";
-    const inTimeWindow=tx=>{
+    // Primeiro localiza compras candidatas pelo horário da tentativa, App ID e valor.
+    // A associação final exige que a transação pertença ao mesmo tick de origem.
+    const nearRequestTime=tx=>{
       const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
       return at!==null&&sentAtEpoch!==null&&at>=sentAtEpoch-10&&at<=sentAtEpoch+90;
+    };
+    const matchesSourceTick=tx=>{
+      const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
+      const deltaMs=at!==null&&predictionEpoch!==null?(at-predictionEpoch)*1000:null;
+      return deltaMs!==null&&deltaMs>=0&&deltaMs<DERIV_TICK_INTERVAL_MS;
     };
     const sameApp=tx=>String(tx?.app_id??"")===expectedAppId;
     const sameAmount=tx=>{
@@ -2439,7 +2447,7 @@
       return Number.isFinite(amount)&&Number.isFinite(expectedAmount)&&Math.abs(amount-expectedAmount)<=0.0100001;
     };
     const buyRows=transactions.filter(tx=>String(tx?.action_type||"").toLowerCase()==="buy"
-      &&Boolean(tx?.contract_id)&&sameApp(tx)&&sameAmount(tx)&&inTimeWindow(tx));
+      &&Boolean(tx?.contract_id)&&sameApp(tx)&&sameAmount(tx)&&nearRequestTime(tx));
     const strictMatches=buyRows.filter(tx=>{
       const shortcode=String(tx.shortcode||"").toUpperCase();
       const descriptor=[
@@ -2447,7 +2455,7 @@
         String(tx.contract_type||"").toUpperCase(),
         String(tx.underlying_symbol||tx.symbol||"").toUpperCase()
       ].join(" ");
-      return descriptor.includes(expectedSymbol)&&descriptor.includes(expectedDirection);
+      return descriptor.includes(expectedSymbol)&&descriptor.includes(expectedDirection)&&matchesSourceTick(tx);
     });
     if(strictMatches.length===1){
       const tx=strictMatches[0];
