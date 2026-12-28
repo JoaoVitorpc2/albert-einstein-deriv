@@ -2808,7 +2808,9 @@
     if(!state.cloudRunner||state.serverRunnerPolling)return;
     state.serverRunnerPolling=true;
     try{
-      const payload=await apiPost('/api/runner/status',runnerCredentials());
+      const syncCredentials=runnerCredentials();
+      syncCredentials.since_event_seq=Number(state.lastRunnerEventSeq||0);
+      const payload=await apiPost('/api/runner/status',syncCredentials);
       applyServerRunnerStatus(payload);
       if(state.cloudRunner&&payload.neural_sync){
         applyNeuralSnapshot(payload.neural_sync);
