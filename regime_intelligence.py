@@ -633,15 +633,52 @@ class RegimeIntelligence:
         return {"discarded": discarded, "sequence_epoch": self.sequence_epochs}
 
     def synchronize_history(self, history: list[int] | deque[int]) -> dict[str, Any]:
-        """Set observed context without pretending that seeded ticks were live forecasts."""
+        """Analyse seeded context without scoring it as if it were a live forecast."""
         digits = [int(value) for value in list(history)[-1000:]]
         if any(value < 0 or value > 9 for value in digits):
             raise ValueError("RIA recebeu histórico inicial inválido.")
         self.history_tail = deque(digits, maxlen=1000)
+        diagnostics = self._diagnostics(digits, [], 0.5)
+        status = (
+            "READY_NO_TICKS" if not digits
+            else "EARLY_MONITORING" if len(digits) < 25
+            else "HISTORICAL_CONTEXT_READY"
+        )
+        self.last_report = {
+            "version": self.VERSION,
+            "name": "Albert Einstein Regime Intelligence Agent",
+            "status": status,
+            "monitoring_active": True,
+            "monitoring_started_without_sample_gate": True,
+            "symbol": self.symbol,
+            "seq": None,
+            "regime_id": self.regime_id,
+            "regime_number": self.regime_number,
+            "regime_started_seq": self.regime_started_seq,
+            "history_samples": len(digits),
+            "change_score": float(diagnostics["change_score"]),
+            "confidence": float(diagnostics["confidence"]),
+            "shift_candidate_streak": self.alert_candidate_streak,
+            "shift_metrics": diagnostics["shift_metrics"],
+            "layers": {
+                **{name: _layer_summary(self.layer_stats[name]) for name in LAYER_NAMES},
+            },
+            "agent_feedback": self._agent_feedback(),
+            "prequential": self._prequential_summary(),
+            "prequential_training_from_seed": False,
+            "decision_effect": "DIAGNOSTIC_ONLY",
+            "influence_enabled": False,
+            "sample_gate_enabled": False,
+            "warning": (
+                "O contexto histórico é analisado imediatamente, mas não é usado "
+                "como previsão ao vivo nem pontuado como feedback prequential."
+            ),
+        }
         return {
             "history_samples": len(digits),
             "monitoring_active": True,
             "prequential_training_from_seed": False,
+            "report": self.snapshot(),
         }
 
     def snapshot(self) -> dict[str, Any]:
