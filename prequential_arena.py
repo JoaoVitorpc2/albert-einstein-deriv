@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import statistics
 from collections import deque
 from copy import deepcopy
 from typing import Any
@@ -96,6 +97,17 @@ class PrequentialArena:
         self.incomplete_coverage_forecasts = 0
         self.total_unpaired = 0
         self.invalid_forecasts = 0
+        self.core_aggregation_stats: dict[str, Any] = {
+            "n": 0,
+            "median_correct": 0,
+            "mean_correct": 0,
+            "median_brier_sum": 0.0,
+            "mean_brier_sum": 0.0,
+            "median_wins": 0,
+            "mean_wins": 0,
+            "ties": 0,
+        }
+        self.core_aggregation_recent: deque[dict[str, Any]] = deque(maxlen=RECENT_LIMIT)
         self.agent_stats: dict[str, dict[str, Any]] = {}
         self.context_stats: dict[str, dict[str, Any]] = {}
         self.error_memory: deque[dict[str, Any]] = deque(maxlen=ERROR_MEMORY_LIMIT)
@@ -230,6 +242,42 @@ class PrequentialArena:
         target = 1 if actual_digit % 2 == 0 else 0
         context_key = str(pending.get("context_key") or "unknown")
         scored: list[dict[str, Any]] = []
+
+        # Comparação pareada: mediana do core (baseline atual) contra a média
+        # aritmética (controle antigo), usando os mesmos 6 snapshots e o mesmo alvo.
+        core_predictions = [
+            float(item["p_even"]) for item in pending["agents"]
+            if item.get("group") == "core" and _valid_probability(item.get("p_even"))
+        ]
+        if len(core_predictions) == 6:
+            median_probability = float(statistics.median(core_predictions))
+            mean_probability = math.fsum(core_predictions) / 6.0
+            median_brier = (median_probability - target) ** 2
+            mean_brier = (mean_probability - target) ** 2
+            median_hit = int((median_probability >= 0.5) == bool(target))
+            mean_hit = int((mean_probability >= 0.5) == bool(target))
+            aggregate = self.core_aggregation_stats
+            aggregate["n"] = int(aggregate.get("n", 0)) + 1
+            aggregate["median_correct"] = int(aggregate.get("median_correct", 0)) + median_hit
+            aggregate["mean_correct"] = int(aggregate.get("mean_correct", 0)) + mean_hit
+            aggregate["median_brier_sum"] = float(aggregate.get("median_brier_sum", 0.0)) + median_brier
+            aggregate["mean_brier_sum"] = float(aggregate.get("mean_brier_sum", 0.0)) + mean_brier
+            if median_brier < mean_brier - 1e-15:
+                aggregate["median_wins"] = int(aggregate.get("median_wins", 0)) + 1
+            elif mean_brier < median_brier - 1e-15:
+                aggregate["mean_wins"] = int(aggregate.get("mean_wins", 0)) + 1
+            else:
+                aggregate["ties"] = int(aggregate.get("ties", 0)) + 1
+            self.core_aggregation_recent.append({
+                "forecast_id": forecast_id,
+                "seq": int(pending["seq"]),
+                "median_p_even": median_probability,
+                "mean_p_even": mean_probability,
+                "median_brier": median_brier,
+                "mean_brier": mean_brier,
+                "median_hit": median_hit,
+                "mean_hit": mean_hit,
+            })
         for item in pending["agents"]:
             agent_id = str(item["agent_id"])
             group = str(item["group"])
@@ -389,6 +437,56 @@ class PrequentialArena:
             })
         return sorted(rows, key=lambda row: (row["context_key"], row["agent_id"]))
 
+    def core_aggregation_report(self) -> dict[str, Any]:
+        stats = self.core_aggregation_stats
+        n = int(stats.get("n", 0))
+        recent = list(self.core_aggregation_recent)
+        recent_n = len(recent)
+        recent_median_brier = (
+            math.fsum(float(row["median_brier"]) for row in recent) / recent_n
+            if recent_n else None
+        )
+        recent_mean_brier = (
+            math.fsum(float(row["mean_brier"]) for row in recent) / recent_n
+            if recent_n else None
+        )
+        return {
+            "samples": n,
+            "required_for_evidence_label": self.qualification_samples,
+            "status": "PAIRED_MONITORING" if n else "WARMUP",
+            "evidence_status": (
+                "MINIMUM_SAMPLES_REACHED" if n >= self.qualification_samples
+                else "INSUFFICIENT_EVIDENCE"
+            ),
+            "baseline_aggregation": "median_of_six_core_agents",
+            "control_aggregation": "arithmetic_mean_of_six_core_agents",
+            "median_accuracy": int(stats.get("median_correct", 0)) / n if n else None,
+            "mean_accuracy": int(stats.get("mean_correct", 0)) / n if n else None,
+            "median_brier": float(stats.get("median_brier_sum", 0.0)) / n if n else None,
+            "mean_brier": float(stats.get("mean_brier_sum", 0.0)) / n if n else None,
+            "mean_brier_minus_median_brier": (
+                (float(stats.get("mean_brier_sum", 0.0)) - float(stats.get("median_brier_sum", 0.0))) / n
+                if n else None
+            ),
+            "median_wins": int(stats.get("median_wins", 0)),
+            "mean_wins": int(stats.get("mean_wins", 0)),
+            "ties": int(stats.get("ties", 0)),
+            "recent_samples": recent_n,
+            "recent_median_brier": recent_median_brier,
+            "recent_mean_brier": recent_mean_brier,
+            "recent_mean_brier_minus_median_brier": (
+                recent_mean_brier - recent_median_brier
+                if recent_n else None
+            ),
+            "comparison": "PAIRED_ON_IDENTICAL_TICKS",
+            "decision_effect": "DIAGNOSTIC_ONLY",
+            "influence_enabled": False,
+            "note": (
+                "A comparação usa os mesmos 6 snapshots e o mesmo resultado futuro; "
+                "é diagnóstica e não concede autoridade nem prova vantagem futura."
+            ),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         agent_rows = self.agent_report()
         complete_rows = [row for row in agent_rows if row["evidence_status"] == "INDEPENDENTLY_EVALUATED"]
@@ -417,6 +515,7 @@ class PrequentialArena:
             "qualified_agent_count": len(complete_rows),
             "agents": agent_rows,
             "contexts": self.context_report()[-100:],
+            "core_aggregation_comparison": self.core_aggregation_report(),
             "error_memory": list(self.error_memory)[:25],
             "last_resolution": self.last_resolution,
             "event_digest": self.event_digest,
@@ -445,6 +544,8 @@ class PrequentialArena:
             "incomplete_coverage_forecasts": self.incomplete_coverage_forecasts,
             "total_unpaired": self.total_unpaired,
             "invalid_forecasts": self.invalid_forecasts,
+            "core_aggregation_stats": deepcopy(self.core_aggregation_stats),
+            "core_aggregation_recent": list(self.core_aggregation_recent),
             "agent_stats": deepcopy(self.agent_stats),
             "context_stats": deepcopy(self.context_stats),
             "error_memory": list(self.error_memory),
@@ -481,6 +582,64 @@ class PrequentialArena:
                 setattr(self, key, max(0, int(data.get(key, 0))))
             except (TypeError, ValueError, OverflowError):
                 setattr(self, key, 0)
+        saved_aggregate = data.get("core_aggregation_stats")
+        if isinstance(saved_aggregate, dict):
+            n = max(0, int(saved_aggregate.get("n", 0) or 0))
+            median_correct = max(0, int(saved_aggregate.get("median_correct", 0) or 0))
+            mean_correct = max(0, int(saved_aggregate.get("mean_correct", 0) or 0))
+            median_brier_sum = float(saved_aggregate.get("median_brier_sum", 0.0) or 0.0)
+            mean_brier_sum = float(saved_aggregate.get("mean_brier_sum", 0.0) or 0.0)
+            median_wins = max(0, int(saved_aggregate.get("median_wins", 0) or 0))
+            mean_wins = max(0, int(saved_aggregate.get("mean_wins", 0) or 0))
+            ties = max(0, int(saved_aggregate.get("ties", 0) or 0))
+            if (
+                median_correct <= n and mean_correct <= n
+                and _finite(median_brier_sum) and 0 <= median_brier_sum <= n
+                and _finite(mean_brier_sum) and 0 <= mean_brier_sum <= n
+                and median_wins + mean_wins + ties <= n
+            ):
+                self.core_aggregation_stats = {
+                    "n": n,
+                    "median_correct": median_correct,
+                    "mean_correct": mean_correct,
+                    "median_brier_sum": median_brier_sum,
+                    "mean_brier_sum": mean_brier_sum,
+                    "median_wins": median_wins,
+                    "mean_wins": mean_wins,
+                    "ties": ties,
+                }
+        aggregate_recent = data.get("core_aggregation_recent", [])
+        if isinstance(aggregate_recent, list):
+            clean_aggregate_recent = []
+            for row in aggregate_recent[-RECENT_LIMIT:]:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    median_p = float(row["median_p_even"])
+                    mean_p = float(row["mean_p_even"])
+                    median_brier = float(row["median_brier"])
+                    mean_brier = float(row["mean_brier"])
+                    median_hit = int(row["median_hit"])
+                    mean_hit = int(row["mean_hit"])
+                    if (
+                        _valid_probability(median_p) and _valid_probability(mean_p)
+                        and _finite(median_brier) and 0 <= median_brier <= 1
+                        and _finite(mean_brier) and 0 <= mean_brier <= 1
+                        and median_hit in (0, 1) and mean_hit in (0, 1)
+                    ):
+                        clean_aggregate_recent.append({
+                            "forecast_id": str(row.get("forecast_id", ""))[:120],
+                            "seq": max(0, int(row.get("seq", 0) or 0)),
+                            "median_p_even": median_p,
+                            "mean_p_even": mean_p,
+                            "median_brier": median_brier,
+                            "mean_brier": mean_brier,
+                            "median_hit": median_hit,
+                            "mean_hit": mean_hit,
+                        })
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+            self.core_aggregation_recent.extend(clean_aggregate_recent)
         saved_agents = data.get("agent_stats")
         if isinstance(saved_agents, dict):
             for agent_id, raw in list(saved_agents.items())[:self.expected_agent_count * 4]:
