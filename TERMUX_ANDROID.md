@@ -120,8 +120,9 @@ cd ~/albert-einstein-deriv
 ~~~
 
 4. Quando solicitado, cole no próprio Termux a connection string **externa/DIRECT** do PostgreSQL antigo do Render ou Neon. A entrada fica oculta e não é enviada ao ChatGPT. Não use uma URL interna que só funciona dentro da rede Render.
-5. O script cria um backup do SQLite atual e importa previsões, resultados financeiros e estados neurais. Ele não apaga o banco antigo e não importa PATs nem sessões de autenticação.
-6. Ao terminar, inicie o servidor e atualize o painel:
+5. O importador mostra os identificadores de sessão e a contagem de previsões. Escolha o identificador que contém seu histórico (por exemplo, o que mostra aproximadamente 11 mil previsões). Se houver só um, ele será selecionado automaticamente.
+6. O script cria um backup do SQLite atual e importa previsões, resultados financeiros e estado neural somente dessa sessão. Ele não apaga o banco antigo e não importa PATs nem sessões de autenticação.
+7. Ao terminar, inicie o servidor e atualize o painel:
 
 ~~~bash
 bash scripts/termux-start.sh
