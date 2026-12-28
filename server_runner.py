@@ -197,6 +197,8 @@ class DemoRunner:
         self.pip_size: int | None = None
         self.last_deriv_epoch: int | None = None
         self.last_deriv_tick_id: str | None = None
+        self.latest_received_tick_counter = 0
+        self.tick_queue: asyncio.Queue | None = None
         self.balance: float | None = None
         self.currency: str | None = None
         self.active_contract: str | None = None
@@ -500,49 +502,95 @@ class DemoRunner:
         if isinstance(currency, str) and currency:
             self.currency = currency
 
+    async def _tick_processing_loop(self) -> None:
+        if self.tick_queue is None:
+            raise RunnerError("Fila de ticks não foi inicializada.")
+        while not self.shutdown_requested:
+            tick, received_at, received_monotonic, received_counter = await self.tick_queue.get()
+            try:
+                await self.handle_tick(
+                    tick,
+                    received_at=received_at,
+                    received_monotonic=received_monotonic,
+                    received_counter=received_counter,
+                )
+            finally:
+                self.tick_queue.task_done()
+
     async def stream_loop(self) -> None:
         if not self.connection:
             return
-        while not self.shutdown_requested:
-            if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
-                # Persiste previsão/eventos em lote no ciclo de 2 s, sem inserir
-                # uma chamada HTTP extra no caminho crítico de cada tick.
-                await self.update(
-                    "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
-                )
-                lease = await self.get_lease()
-                if lease is None:
-                    return
-                self.session.update(lease)
-                self.config = self.session.get("settings", {})
-                self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
-                if self.desired_state == "DISCONNECT" and not self.active_contract:
-                    await self.update("STOPPED", desired_state="STOPPED")
-                    return
-                if self.session.get("status") == "MANUAL_REVIEW":
-                    return
-            try:
-                message = await self.connection.next_message(timeout=1.0)
-            except asyncio.TimeoutError:
-                if self.last_tick_at and time.time() - self.last_tick_at > TICK_STALE_SECONDS:
-                    raise RunnerError("O fluxo de ticks ficou sem atualização por mais de 75 segundos.")
-                continue
-            if message.get("error"):
-                error = message.get("error", {})
-                log.warning("Deriv respondeu erro %s: %s", error.get("code"), str(error.get("message", ""))[:160])
-                continue
-            kind = message.get("msg_type")
-            if kind == "tick" and isinstance(message.get("tick"), dict):
-                await self.handle_tick(message["tick"])
-            elif kind == "balance":
-                self._accept_balance(message.get("balance"))
-                await self.update(
-                    "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
-                )
-            elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
-                await self.handle_contract(message["proposal_open_contract"])
+        # O leitor do WebSocket só recebe e enfileira ticks. A análise neural
+        # roda em uma tarefa serial separada, mantendo a ordem e não bloqueando
+        # o recebimento de contratos, saldo ou dos próximos ticks da Deriv.
+        self.tick_queue = asyncio.Queue()
+        processor = asyncio.create_task(self._tick_processing_loop())
+        try:
+            while not self.shutdown_requested:
+                if processor.done():
+                    error = processor.exception()
+                    if error is not None:
+                        raise RunnerError("A fila de processamento neural falhou.") from error
+                    raise RunnerError("A fila de processamento neural foi encerrada inesperadamente.")
 
-    async def handle_tick(self, tick: dict[str, Any]) -> None:
+                if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
+                    await self.update(
+                        "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+                    )
+                    lease = await self.get_lease()
+                    if lease is None:
+                        return
+                    self.session.update(lease)
+                    self.config = self.session.get("settings", {})
+                    self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
+                    if self.desired_state == "DISCONNECT" and not self.active_contract:
+                        await self.update("STOPPED", desired_state="STOPPED")
+                        return
+                    if self.session.get("status") == "MANUAL_REVIEW":
+                        return
+                try:
+                    message = await self.connection.next_message(timeout=1.0)
+                except asyncio.TimeoutError:
+                    if self.last_tick_at and time.time() - self.last_tick_at > TICK_STALE_SECONDS:
+                        raise RunnerError("O fluxo de ticks ficou sem atualização por mais de 75 segundos.")
+                    continue
+                if message.get("error"):
+                    error = message.get("error", {})
+                    log.warning("Deriv respondeu erro %s: %s", error.get("code"), str(error.get("message", ""))[:160])
+                    continue
+                kind = message.get("msg_type")
+                if kind == "tick" and isinstance(message.get("tick"), dict):
+                    self.latest_received_tick_counter += 1
+                    queued_at = time.time()
+                    queued_monotonic = time.perf_counter()
+                    self.tick_queue.put_nowait((
+                        message["tick"], queued_at, queued_monotonic,
+                        self.latest_received_tick_counter,
+                    ))
+                elif kind == "balance":
+                    self._accept_balance(message.get("balance"))
+                    await self.update(
+                        "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+                    )
+                elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
+                    await self.handle_contract(message["proposal_open_contract"])
+        finally:
+            if not processor.done():
+                processor.cancel()
+            try:
+                await processor
+            except (asyncio.CancelledError, Exception):
+                pass
+            self.tick_queue = None
+
+    async def handle_tick(
+        self,
+        tick: dict[str, Any],
+        *,
+        received_at: float | None = None,
+        received_monotonic: float | None = None,
+        received_counter: int | None = None,
+    ) -> None:
         if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
             return
 
@@ -575,8 +623,13 @@ class DemoRunner:
         if digit is None:
             raise RunnerError("Não foi possível extrair o último dígito usando pip_size da Deriv.")
 
-        received_at = time.time()
-        received_monotonic = time.perf_counter()
+        received_at = received_at if received_at is not None else time.time()
+        received_monotonic = received_monotonic if received_monotonic is not None else time.perf_counter()
+        received_counter = (
+            int(received_counter)
+            if received_counter is not None else int(self.latest_received_tick_counter)
+        )
+        queue_wait_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
         self.last_tick_at = received_at
         if deriv_epoch is not None:
             self.last_deriv_epoch = deriv_epoch
@@ -604,6 +657,9 @@ class DemoRunner:
             "deriv_epoch": deriv_epoch,
             "deriv_tick_id": tick_id,
             "deriv_tick_interval_ms": round(tick_interval_ms, 2) if tick_interval_ms is not None else None,
+            "queue_wait_ms": round(queue_wait_ms, 2),
+            "queue_depth_at_processing": self.tick_queue.qsize() if self.tick_queue is not None else 0,
+            "received_counter": received_counter,
             "api_round_trip_ms": round(api_round_trip_ms, 2),
             "worker_to_server_ms": server_timing.get("worker_to_server_ms"),
             "lock_wait_ms": result.get("lock_wait_ms"),
@@ -630,6 +686,7 @@ class DemoRunner:
             "contextKey": (ensemble.get("professor") or {}).get("context_key"),
             "pDecision": finite_number(ensemble.get("decision_probability")),
             "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
+            "receiveCounter": received_counter,
         }
         state = self.session["state"]
         state["lastPrediction"] = prediction
@@ -669,7 +726,12 @@ class DemoRunner:
         # A proposta e a compra não podem bloquear a ingestão dos ticks.
         # Cada ordem fica vinculada ao tick exato que originou a previsão.
         prediction_seq = int(prediction.get("seq", 0) or 0)
-        if prediction_seq <= 0 or self.seq != prediction_seq:
+        if (
+            prediction_seq <= 0
+            or self.seq != prediction_seq
+            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
+                != self.latest_received_tick_counter
+        ):
             return
         # Usa o controle/settings já sincronizado no ciclo de 2 s. A única
         # revalidação remota ocorre depois da cotação, imediatamente antes da compra.
@@ -784,7 +846,11 @@ class DemoRunner:
         )
         # Se outro tick chegou enquanto a Deriv calculava a proposta, esta
         # cotação pertence a um sinal vencido: nunca comprar com previsão antiga.
-        if self.seq != prediction_seq:
+        if (
+            self.seq != prediction_seq
+            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
+                != self.latest_received_tick_counter
+        ):
             self.record_event(
                 "PROPOSAL_REJECTED",
                 "Cotação descartada: chegou um novo tick antes da compra; aguardando previsão atual.",
@@ -803,7 +869,11 @@ class DemoRunner:
         if self.desired_state != "RUNNING":
             await self.update("PAUSED")
             return
-        if self.seq != prediction_seq:
+        if (
+            self.seq != prediction_seq
+            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
+                != self.latest_received_tick_counter
+        ):
             self.record_event(
                 "PROPOSAL_REJECTED",
                 "Cotação descartada: a previsão perdeu atualidade durante a sincronização do controle.",
