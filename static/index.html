@@ -1459,7 +1459,8 @@
       '<div class="metric"><b>'+resolved+'</b><small>Resultados avaliados somente no tick seguinte · não pareados: '+number(report.total_unpaired)+'</small></div>'+
       '<div class="metric"><b>'+qualified+'/'+expected+'</b><small>Agentes com pelo menos '+number(report.qualification_samples||250)+' amostras independentes</small></div>'+
       '<div class="metric"><b>'+coverage+'</b><small>Snapshots completos com 18 agentes · parciais: '+partial+'</small></div>';
-    const rows=Array.isArray(report.agents)?report.agents:[];
+    const agentSource=replayReport&&Array.isArray(replayReport.agents)?replayReport:report;
+    const rows=Array.isArray(agentSource.agents)?agentSource.agents:[];
     agentsPanel.innerHTML=rows.length?rows.map(agent=>{
       const group=agent.group==='core'?'ORIGINAL':agent.group==='direction'?'DIRECIONAL':'CONTESTAÇÃO';
       const qualifiedAgent=agent.evidence_status==='INDEPENDENTLY_EVALUATED';
