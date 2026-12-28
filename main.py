@@ -299,6 +299,7 @@ class RunnerStatusRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     runner_id: str = Field(min_length=32, max_length=64)
     control_token: str = Field(min_length=32, max_length=160)
+    since_event_seq: int = Field(default=0, ge=0)
 
 
 class RunnerWorkerLeaseRequest(BaseModel):
