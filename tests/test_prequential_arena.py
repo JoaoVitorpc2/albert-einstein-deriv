@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from prequential_arena import PrequentialArena
+import main
 
 
 WINDOWS = (10, 25, 50, 75, 100, 1000)
@@ -215,6 +216,121 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertEqual(report["expected_agent_count"], 18)
         self.assertEqual(report["qualification_samples"], 250)
         self.assertIn("nao modifica o quorum 4/6", report["note"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class PrequentialArenaEngineIntegrationTests(unittest.TestCase):
+    def test_neural_session_persists_and_restores_arena_pending_forecast(self):
+        session = main.NeuralSession(
+            "testclient123",
+            "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        staged = session.prequential_arena.stage_forecast(_forecast("persist-me", 12))
+        self.assertEqual(staged["status"], "STAGED")
+
+        restored = main.NeuralSession.from_state_dict(session.state_dict())
+        self.assertEqual(
+            restored.prequential_arena.snapshot()["pending_forecast"]["forecast_id"],
+            "persist-me",
+        )
+
+    def test_registry_rebuilds_chronological_arena_from_persisted_forecasts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "arena-replay.sqlite3"
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=db_path,
+                legacy_state_paths=[],
+            )
+            columns = (
+                "forecast_id, client_id, symbol, seq, created_at, p_even, p_odd, "
+                "prediction, modules_json, status, actual_digit, actual_parity, "
+                "hit, brier, resolved_at, architecture_version, audit_json, resolved_seq"
+            )
+            insert = (
+                f"INSERT INTO forecasts ({columns}) "
+                f"VALUES ({','.join(['?'] * 18)})"
+            )
+            for index in range(3):
+                seq = index * 2 + 1
+                actual_digit = 2 if index % 2 == 0 else 3
+                audit = {
+                    "context_key": "R_10|replay-context",
+                    "agent_predictions": _agents_18(0.7),
+                }
+                row = (
+                    f"stored-{index}", "testclient123", "R_10", seq, float(seq),
+                    0.7, 0.3, "EVEN", "[]", "EVALUATED", actual_digit,
+                    "EVEN" if actual_digit % 2 == 0 else "ODD",
+                    int(actual_digit % 2 == 0), 0.09, float(seq + 1),
+                    main.ARCHITECTURE_VERSION, json.dumps(audit), seq + 1,
+                )
+                registry.db.execute(insert, row)
+            registry.db.commit()
+
+            first = registry.prequential_arena_replay("testclient123", "R_10", 50)
+            second = registry.prequential_arena_replay("testclient123", "R_10", 50)
+
+            self.assertEqual(first["total_resolved"], 3)
+            self.assertEqual(first["replay"]["rows_available"], 3)
+            self.assertEqual(first["replay"]["valid_snapshots"], 3)
+            self.assertEqual(first["replay"]["replay_source"], "persisted_forecasts")
+            self.assertEqual(first["event_digest"], second["event_digest"])
+            self.assertEqual(first["complete_coverage_forecasts"], 3)
+            self.assertEqual(first["decision_effect"], "DIAGNOSTIC_ONLY")
+            self.assertFalse(first["influence_enabled"])
+            registry.db.close()
+
+    def test_arena_staging_failure_cannot_change_the_live_signal(self):
+        from unittest.mock import patch
+
+        control = main.NeuralSession(
+            "testclient123", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        candidate = main.NeuralSession(
+            "testclient123", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        seed_history = [2, 3] * 12 + [2]
+        for session in (control, candidate):
+            session.history.extend(seed_history)
+            session.last_seq = len(seed_history)
+
+        control_result = control.process_tick(26, 4)
+        with patch.object(
+            candidate.prequential_arena,
+            "stage_forecast",
+            side_effect=RuntimeError("simulated arena failure"),
+        ):
+            candidate_result = candidate.process_tick(26, 4)
+
+        self.assertIsNotNone(control_result["new_forecast"])
+        self.assertEqual(
+            candidate_result["ensemble"]["decision"],
+            control_result["ensemble"]["decision"],
+        )
+        self.assertAlmostEqual(
+            candidate_result["ensemble"]["p_even"],
+            control_result["ensemble"]["p_even"],
+            places=12,
+        )
+        self.assertEqual(candidate_result["ensemble"]["votes_required"], 4)
+        self.assertEqual(
+            candidate_result["new_forecast"]["prequential_arena_stage"]["status"],
+            "ERROR",
+        )
+        self.assertEqual(
+            candidate_result["prequential_arena"]["decision_effect"],
+            "DIAGNOSTIC_ONLY",
+        )
 
 
 if __name__ == "__main__":
