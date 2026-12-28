@@ -839,7 +839,6 @@ class DemoRunner:
         if (
             result.get("cadence_valid") is not True
             or not isinstance(result.get("new_forecast"), dict)
-            or not prediction.get("eligible")
         ):
             return
         if (
