@@ -2099,6 +2099,8 @@
 
   function applyNeuralSnapshot(snapshot){
     if(!snapshot||typeof snapshot!=='object')return;
+    const snapshotSeq=Number(snapshot.last_seq||snapshot.last_prediction?.seq||0);
+    const preserveNewerLivePrediction=Boolean(state.cloudRunner&&state.runnerLiveSeq>snapshotSeq);
     if(state.cloudRunner){
       state.neuralSeq=Math.max(
         state.neuralSeq,
@@ -2129,7 +2131,7 @@
       prequential_arena:snapshot.prequential_arena||snapshot.last_prediction?.prequential_arena
     };
     const last=snapshot.last_prediction;
-    if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
+    if(!preserveNewerLivePrediction&&last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
       state.lastPrediction={
         pEven:Number(last.ensemble.p_even),
         forecastId:last.new_forecast?.forecast_id||null,
@@ -2143,7 +2145,7 @@
         evReference:snapshot.intelligence?.ev_reference||null,
         eligible:Boolean(last.eligible_for_demo_trade)
       };
-    }else state.lastPrediction=null;
+    }else if(!preserveNewerLivePrediction)state.lastPrediction=null;
     renderNeuralStats(state.neuralResult);
     renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor, intelligence:snapshot.intelligence||last?.intelligence});
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
@@ -2794,46 +2796,137 @@
     if(!credentials)throw new Error('Nenhuma sessão de worker está associada a este painel.');
     return await apiPost('/api/runner/control',{...credentials,action});
   }
-  function applyRunnerEventJournal(events,runnerId){
-    if(!Array.isArray(events))return;
+  const RUNNER_PURCHASE_EVENT_TYPES=new Set(['TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED']);
+  function appendRunnerPurchaseEvent(event){
+    if(!event||!RUNNER_PURCHASE_EVENT_TYPES.has(String(event.type||'')))return;
+    const details=event.details||{};
+    const type=String(event.type||'');
+    const logType=type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'?'warn':'info';
+    addPurchaseLog(
+      String(event.message||'Notificação de compra'),
+      logType,
+      event.event_id||null,
+      Number(event.at)||null
+    );
+  }
+  function applyRunnerEventJournal(events,runnerId,eventSeq=0){
     const id=String(runnerId||'');
     if(state.lastRunnerEventRunnerId!==id){
-      // Ao reabrir o painel, recarrega os eventos persistidos em vez de pular o histórico.
       state.lastRunnerEventRunnerId=id;
       state.lastRunnerEventSeq=0;
+      state.seenRunnerEventIds=new Set();
       state.log=[];
+      renderPurchaseLog();
     }
-    const ordered=events
-      .filter(item=>item&&Number.isFinite(Number(item.id)))
-      .sort((a,b)=>Number(a.id)-Number(b.id));
-    for(const event of ordered){
-      const eventSeq=Number(event.id);
-      if(eventSeq<=state.lastRunnerEventSeq)continue;
-      const type=String(event.type||'EVENT');
-      const details=event.details||{};
-      const message=String(event.message||type);
-      const outcome=String(details.outcome||'');
-      const logType=type==='TRADE_SETTLED'
-        ?(outcome==='WIN'?'win':outcome==='LOSS'?'loss':'info')
-        :type==='PROPOSAL_REJECTED'?'warn':'info';
-      const at=Number(event.at);
-      const eventTime=Number.isFinite(at)
-        ?new Date(at*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
-        :new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-      const enriched=type==='TRADE_SETTLED'&&details.operation_prequential_status
-        ?message+' · prequential: '+String(details.operation_prequential_status)+' ('+String(details.operation_prequential_samples||0)+' agentes)'
-        :message;
-      state.log.unshift({time:eventTime,message:formatUiMessage(enriched),type:logType});
-      state.lastRunnerEventSeq=eventSeq;
+    if(Array.isArray(events)){
+      const ordered=events
+        .filter(item=>item&&Number.isFinite(Number(item.id)))
+        .sort((a,b)=>Number(a.id)-Number(b.id));
+      for(const event of ordered)appendRunnerPurchaseEvent(event);
     }
-    state.log=state.log.slice(0,45);
-    $('eventLog').innerHTML=state.log.map(x=>'<div class="logitem"><span class="muted">'+escapeHtml(x.time)+'</span><span>'+escapeHtml(x.message)+'</span><b class="'+(x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted')+'">'+(x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':'')+'</b></div>').join('');
+    // event_seq é o cursor global do banco, inclusive para eventos internos
+    // que não são exibidos no diário. Isso evita reler páginas antigas.
+    const highWater=Number(eventSeq);
+    if(Number.isFinite(highWater)&&highWater>=0){
+      state.lastRunnerEventSeq=Math.max(state.lastRunnerEventSeq,highWater);
+    }
+  }
+  function applyRunnerStreamEvent(event,runnerId){
+    if(!event)return;
+    const id=String(runnerId||state.cloudRunner?.runnerId||'');
+    if(state.lastRunnerEventRunnerId!==id){
+      state.lastRunnerEventRunnerId=id;
+      state.lastRunnerEventSeq=0;
+      state.seenRunnerEventIds=new Set();
+      state.log=[];
+      renderPurchaseLog();
+    }
+    if(String(event.type||'')==='TRADE_SETTLED'){
+      renderTradeResults([...state.tradeResults,event]);
+      return;
+    }
+    appendRunnerPurchaseEvent(event);
+  }
+  function applyLiveRunnerPrediction(message){
+    if(!message||!state.cloudRunner||String(message.runner_id||'')!==String(state.cloudRunner.runnerId))return;
+    const seq=Number(message.seq);
+    if(!Number.isFinite(seq)||seq<=state.runnerLiveSeq)return;
+    state.runnerLiveSeq=seq;
+    state.neuralSeq=Math.max(state.neuralSeq,seq);
+    state.lastPrediction={
+      seq,
+      pEven:Number(message.p_even),
+      pOdd:Number(message.p_odd),
+      decision:String(message.decision||'WAIT'),
+      votesEven:Number(message.votes_even||0),
+      votesOdd:Number(message.votes_odd||0),
+      votesNeutral:Number(message.votes_neutral||0),
+      samples:Number(message.forecast_count||0),
+      forecastId:message.forecast_id||null,
+      contextKey:message.context_key||null,
+      pDecision:message.decision_probability===null||message.decision_probability===undefined?null:Number(message.decision_probability),
+      eligible:false
+    };
+    updatePredictionUI(state.lastPrediction);
+    const timing=message.timing&&typeof message.timing==='object'?message.timing:{};
+    const interval=Number(timing.deriv_tick_interval_ms);
+    const model=Number(timing.model_ms),persist=Number(timing.persistence_ms);
+    const roundTrip=Number(timing.worker_to_server_ms),server=Number(timing.server_total_ms);
+    const format=value=>Number.isFinite(value)?value.toFixed(1)+' ms':'—';
+    $('neuralLatency').textContent=
+      'Tick Deriv #'+seq+
+      ' · intervalo da fonte: '+(Number.isFinite(interval)?format(interval):'epoch não informado')+
+      ' · motor: '+format(model)+
+      ' · banco: '+format(persist)+
+      ' · servidor total: '+format(server)+
+      ' · worker→servidor: '+format(roundTrip);
+  }
+  function closeRunnerLiveStream(){
+    if(state.runnerLiveReconnectTimer){clearTimeout(state.runnerLiveReconnectTimer);state.runnerLiveReconnectTimer=null;}
+    const socket=state.runnerLiveSocket;
+    state.runnerLiveSocket=null;
+    if(socket){
+      socket.onclose=null;
+      try{socket.close();}catch(_){}
+    }
+  }
+  function startRunnerLiveStream(){
+    if(!state.cloudRunner)return;
+    if(state.runnerLiveSocket&&(state.runnerLiveSocket.readyState===WebSocket.CONNECTING||state.runnerLiveSocket.readyState===WebSocket.OPEN))return;
+    const runner=state.cloudRunner;
+    const protocol=location.protocol==='https:'?'wss:':'ws:';
+    const url=protocol+'//'+location.host+'/ws/runner/'+encodeURIComponent(runner.runnerId);
+    let socket;
+    try{socket=new WebSocket(url);}catch(_){return;}
+    state.runnerLiveSocket=socket;
+    socket.onopen=()=>{
+      if(state.runnerLiveSocket!==socket||!state.cloudRunner)return;
+      socket.send(JSON.stringify({control_token:runner.controlToken}));
+    };
+    socket.onmessage=event=>{
+      if(state.runnerLiveSocket!==socket)return;
+      let payload;
+      try{payload=JSON.parse(event.data);}catch(_){return;}
+      if(payload.type==='prediction')applyLiveRunnerPrediction(payload);
+      else if(payload.type==='runner_event')applyRunnerStreamEvent(payload.event,payload.runner_id);
+    };
+    socket.onclose=()=>{
+      if(state.runnerLiveSocket===socket)state.runnerLiveSocket=null;
+      if(state.cloudRunner&&!state.runnerLiveReconnectTimer){
+        state.runnerLiveReconnectTimer=setTimeout(()=>{
+          state.runnerLiveReconnectTimer=null;
+          startRunnerLiveStream();
+        },2500);
+      }
+    };
+    socket.onerror=()=>{};
   }
 
   function applyServerRunnerStatus(payload){
     if(!payload||!payload.ok)return;
     const session=payload.session||{};
-    applyRunnerEventJournal(session.events,payload.runner_id);
+    applyRunnerEventJournal(session.events,payload.runner_id,payload.event_seq);
+    renderTradeResults(session.trade_results||[]);
     if(payload.symbol&&payload.symbol!==state.symbol){
       state.symbol=payload.symbol;
       $('symbol').value=payload.symbol;
@@ -2894,6 +2987,8 @@
     }
     if(payload.status==='STOPPED'){
       if(serverRunnerPollTimer){clearInterval(serverRunnerPollTimer);serverRunnerPollTimer=null;}
+      closeRunnerLiveStream();
+      state.runnerLiveSeq=0;
       state.cloudRunner=null;
       try{localStorage.removeItem(SERVER_RUNNER_KEY);}catch(_){}
       $('symbol').disabled=false;
@@ -2932,9 +3027,10 @@
   function startServerRunnerPolling(){
     if(serverRunnerPollTimer)clearInterval(serverRunnerPollTimer);
     pollServerRunner(true);
-    // O snapshot neural é vivo; consultar em intervalos curtos aproxima o painel
-    // do ritmo dos ticks sem impor uma espera artificial de 2 segundos.
-    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),250);
+    startRunnerLiveStream();
+    // O estado de conta e os painéis pesados usam consulta eventual.
+    // Cada previsão/tick chega pelo WebSocket, sem polling de snapshots a cada 250 ms.
+    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),5000);
   }
   async function restoreServerRunner(){
     let saved=null;
