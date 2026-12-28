@@ -483,16 +483,10 @@ class PrequentialArena:
         n = int(stats.get("n", 0))
         recent = list(self.core_aggregation_recent)
         recent_n = len(recent)
-        paired_differences = [
-            float(row["mean_brier"]) - float(row["median_brier"])
-            for row in self.core_aggregation_recent
-            if _finite(row.get("mean_brier")) and _finite(row.get("median_brier"))
-        ]
-        hac = _newey_west_mean_interval(paired_differences, max_lag=10)
-        full_hac = _newey_west_mean_interval(
+        # O intervalo usa as últimas 250 diferenças pareadas em ordem temporal.
+        # O histórico completo pode ser reconstituído no endpoint de replay.
+        recent_hac = _newey_west_mean_interval(
             [
-                # Persistimos a diferença em resumo acumulado; os intervalos
-                # reprodutíveis no replay são calculados com os eventos cronológicos.
                 float(row["mean_brier"]) - float(row["median_brier"])
                 for row in self.core_aggregation_recent
                 if _finite(row.get("mean_brier")) and _finite(row.get("median_brier"))
@@ -512,7 +506,7 @@ class PrequentialArena:
             "required_for_evidence_label": self.qualification_samples,
             "status": "PAIRED_MONITORING" if n else "WARMUP",
             "evidence_status": (
-                "MINIMUM_SAMPLES_REACHED" if n >= self.qualification_samples
+                "MINIMUM_SAMPLES_REACHED" if recent_n >= self.qualification_samples
                 else "INSUFFICIENT_EVIDENCE"
             ),
             "baseline_aggregation": "median_of_six_core_agents",
@@ -525,12 +519,13 @@ class PrequentialArena:
                 (float(stats.get("mean_brier_sum", 0.0)) - float(stats.get("median_brier_sum", 0.0))) / n
                 if n else None
             ),
-            "paired_hac_95": full_hac,
+            "paired_hac_95_recent": recent_hac,
+            "paired_hac_scope": "latest_250_paired_ticks",
             "paired_evidence_status": (
                 "MEDIAN_LOWER_BRIER_SUPPORTED"
-                if n >= self.qualification_samples and full_hac.get("lower_95") is not None and full_hac["lower_95"] > 0.0
+                if recent_n >= self.qualification_samples and recent_hac.get("lower_95") is not None and recent_hac["lower_95"] > 0.0
                 else "MEAN_LOWER_BRIER_SUPPORTED"
-                if n >= self.qualification_samples and full_hac.get("upper_95") is not None and full_hac["upper_95"] < 0.0
+                if recent_n >= self.qualification_samples and recent_hac.get("upper_95") is not None and recent_hac["upper_95"] < 0.0
                 else "NO_CLEAR_DIFFERENCE"
                 if n >= self.qualification_samples
                 else "INSUFFICIENT_EVIDENCE"
