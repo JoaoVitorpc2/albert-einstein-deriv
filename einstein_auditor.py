@@ -148,7 +148,12 @@ class ProfessorEinstein:
         return _clamp(1.0 + (raw - 1.0) * maturity, 0.60, 1.50)
 
     def weighted_probability(
-        self, agents: list[dict[str, Any]], group: str, context_key: str | None = None
+        self,
+        agents: list[dict[str, Any]],
+        group: str,
+        context_key: str | None = None,
+        *,
+        weight_multipliers: dict[str, float] | None = None,
     ) -> tuple[float, dict[str, float]]:
         rows = [
             row for row in agents
@@ -162,7 +167,13 @@ class ProfessorEinstein:
         for row in rows:
             agent_id = str(row.get("agent_id", ""))
             reliability = self.reliability_weight(agent_id, context_key)
-            weighted.append((float(row["p_even"]), reliability, agent_id))
+            ria_multiplier = (
+                _clamp(float(weight_multipliers.get(agent_id, 1.0)), 0.65, 1.35)
+                if isinstance(weight_multipliers, dict)
+                and _finite(weight_multipliers.get(agent_id, 1.0))
+                else 1.0
+            )
+            weighted.append((float(row["p_even"]), reliability * ria_multiplier, agent_id))
         total = math.fsum(item[1] for item in weighted)
         if not _finite(total) or total <= 0:
             return 0.5, {}
