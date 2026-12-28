@@ -3893,11 +3893,19 @@ class NeuralRegistry:
                 session.updated_at = original_updated_at
                 self.model_state_saved = False
                 self.prediction_db_saved = False
-                self.model_state_error = "Falha ao confirmar o resultado financeiro DEMO no banco."
+                safe_error = " ".join(str(exc).split())[:180] or type(exc).__name__
+                self.model_state_error = (
+                    "Falha ao confirmar o resultado financeiro DEMO no banco: "
+                    f"{type(exc).__name__}: {safe_error}"
+                )
                 self.prediction_db_error = self.model_state_error
                 raise HTTPException(
                     status_code=503,
-                    detail="Não foi possível confirmar o resultado no banco. Ele continua pendente e pode ser reenviado.",
+                    detail=(
+                        "Não foi possível confirmar o resultado no banco. "
+                        f"{type(exc).__name__}: {safe_error}. "
+                        "O contrato continua pendente e pode ser reenviado."
+                    ),
                 ) from exc
 
             return {
