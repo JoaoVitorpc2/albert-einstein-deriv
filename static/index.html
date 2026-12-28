@@ -3117,11 +3117,11 @@
     }
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addLog('A Deriv não confirmou a compra.','warn');return;}
+    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addPurchaseLog('A Deriv não confirmou a compra.','warn');return;}
     state.session.trades+=1;state.activeContract=String(buy.contract_id);
     state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
-    addLog(`Contrato demo ${buy.contract_id} comprado. Stake confirmada: ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
+    addPurchaseLog(`Compra confirmada pela Deriv · contrato ${buy.contract_id} · stake ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
     subscribeActiveContract();
   }
   function normalizeSettledContractMeta(meta,contract){
@@ -3198,18 +3198,29 @@
     if(state.contractSubscriptionId)send({forget:state.contractSubscriptionId,req_id:nextId()});
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
+
+    const settledMeta=state.activeContractMeta||{};
+    const outcome=profit>0.0000001?'WIN':profit< -0.0000001?'LOSS':'BREAKEVEN';
+    renderTradeResults([...state.tradeResults,{
+      id:String(contractId),
+      event_id:'local:'+String(contractId),
+      at:Date.now()/1000,
+      details:{
+        contract_id:String(contractId),
+        direction:settledMeta.direction||settledMeta.type||'',
+        stake:Number(settledMeta.amount??state.session.lastStake),
+        profit:Number(profit),
+        outcome,
+        symbol:settledMeta.symbol||state.symbol
+      }
+    }]);
+
     state.session.pl=Number(state.session.pl||0)+profit;
     if(profit>0.0000001){
       state.session.wins+=1;state.session.lossStreak=0;state.session.martingaleStep=0;
-      addLog(`VITÓRIA: +${profit.toFixed(2)} ${state.currency||''}. Martingale reiniciado para a stake-base.`,'win');
     }else if(profit< -0.0000001){
       state.session.losses+=1;state.session.lossStreak+=1;
       state.session.martingaleStep=Math.min(MAX_MARTINGALE_LEVELS+1,(Number(state.session.martingaleStep)||0)+1);
-      const next=getNextStake();
-      if(Number.isFinite(next))addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. Próxima stake calculada: ${next.toFixed(2)} ${state.currency||''} (${MARTINGALE_MULTIPLIER.toFixed(2)}x; nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}).`,'loss');
-      else addLog(`DERROTA: ${profit.toFixed(2)} ${state.currency||''}. A próxima stake ultrapassou a faixa numérica representável ou não pode ser calculada com segurança; novas entradas bloqueadas.`,'loss');
-    }else{
-      addLog(`Contrato encerrado sem lucro nem prejuízo (${profit.toFixed(2)}). Nível do martingale mantido em ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}.`);
     }
     state.activeContract=null;state.activeContractMeta=null;
     const martingaleSaved=await persistMartingaleState();
@@ -3223,8 +3234,6 @@
       pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
-    }else if(state.auto&&state.mode==='demo'&&!state.paused){
-      addLog('Contrato liquidado. A próxima entrada aguardará uma previsão gerada por um novo tick; sinais anteriores não serão reutilizados.');
     }
   }
   async function handleContract(c){
@@ -3423,7 +3432,20 @@
   $('maxMartingaleLevels').addEventListener('change',applyMartingaleConfig);
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
-  $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
+  function setOperationHistoryTab(tab){
+    const purchases=tab==='purchases';
+    $('purchaseHistoryPane').classList.toggle('hidden',!purchases);
+    $('tradeResultsPane').classList.toggle('hidden',purchases);
+    $('purchaseHistoryTab').setAttribute('aria-pressed',purchases?'true':'false');
+    $('tradeResultsTab').setAttribute('aria-pressed',purchases?'false':'true');
+    $('purchaseHistoryTab').classList.toggle('green',purchases);
+    $('purchaseHistoryTab').classList.toggle('secondary',!purchases);
+    $('tradeResultsTab').classList.toggle('green',!purchases);
+    $('tradeResultsTab').classList.toggle('secondary',purchases);
+  }
+  $('purchaseHistoryTab').addEventListener('click',()=>setOperationHistoryTab('purchases'));
+  $('tradeResultsTab').addEventListener('click',()=>setOperationHistoryTab('results'));
+  $('clearLog').addEventListener('click',()=>{state.log=[];renderPurchaseLog();});
   $('runArenaReplay').addEventListener('click',async()=>{
     const button=$('runArenaReplay'),status=$('prequentialArenaReplayStatus');
     button.disabled=true;button.textContent='RECONSTRUINDO...';
@@ -3446,6 +3468,8 @@
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();flushLocalForecastBackup();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
   restoreMartingaleConfig();
+  loadTradeResults();renderTradeResults(state.tradeResults);
+  renderPurchaseLog();setOperationHistoryTab('purchases');
   renderStats();renderDigits();renderNeuralModules(null);updatePredictionUI(null);
   const localForecastsAtStart=loadLocalForecastBackup();
   state.savedForecasts=localForecastsAtStart.items;state.forecastTotal=localForecastsAtStart.total;
