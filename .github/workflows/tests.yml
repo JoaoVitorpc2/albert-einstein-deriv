@@ -44,7 +44,7 @@ jobs:
           PY
           for file in /tmp/albert-einstein-*.js; do node --check "$file"; done
       - name: Compile backend
-        run: python -m py_compile main.py einstein_auditor.py einstein_intelligence.py digit_analyst.py prequential_arena.py server_runner.py tests/runtime_smoke.py
+        run: python -m py_compile main.py einstein_auditor.py einstein_intelligence.py digit_analyst.py prequential_arena.py server_runner.py scripts/import_render_history_to_termux.py tests/runtime_smoke.py
       - name: Run policy migration regression test
         run: |
           python -m unittest discover -s tests -k old_mixed_policy_state_resets_challenger_validation_but_preserves_agents_and_arena -v
