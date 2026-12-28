@@ -229,6 +229,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             await gate.wait()
 
         runner.handle_contract = fake_handle_contract
+        runner.active_contracts["111"] = {"direction": "EVEN"}
         runner._schedule_contract_update({"contract_id": 111, "is_sold": 0})
         await asyncio.wait_for(entered.wait(), timeout=1.0)
 
