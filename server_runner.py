@@ -614,12 +614,8 @@ class DemoRunner:
         prediction_seq = int(prediction.get("seq", 0) or 0)
         if prediction_seq <= 0 or self.seq != prediction_seq:
             return
-        # Reconfirma o comando mais recente antes de solicitar proposta/compra.
-        lease = await self.get_lease()
-        if lease is None:
-            return
-        self.desired_state = str(lease.get("desired_state", "PAUSED")).upper()
-        self.config = lease.get("settings", self.config)
+        # Usa o controle/settings já sincronizado no ciclo de 2 s. A única
+        # revalidação remota ocorre depois da cotação, imediatamente antes da compra.
         if self.desired_state != "RUNNING":
             return
         state = self.session["state"]
