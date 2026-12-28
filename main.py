@@ -1993,6 +1993,12 @@ class NeuralSession:
         # RIA aplica multiplicadores aprendidos apenas com resultados sucessores
         # já observados. O Digit Statistician continua fora dos 18 votantes.
         ria_adaptation_error: str | None = None
+        operation_weight_error: str | None = None
+        operation_agent_weight_multipliers = {
+            f"{group}:{window}": 1.0
+            for group in ("core", "direction", "counter")
+            for window in WINDOWS
+        }
         try:
             # O regime é atualizado com o tick recém-chegado antes de aplicar
             # os pesos à previsão do sucessor, sem contar a mudança duas vezes.
@@ -2005,7 +2011,16 @@ class NeuralSession:
             ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
                 agent_predictions
             )
-            operation_agent_weight_multipliers = self.auditor.operation_weight_multipliers()
+            try:
+                candidate_operation_weights = self.auditor.operation_weight_multipliers()
+                if any(
+                    not _is_finite_number(value) or not 0.85 <= float(value) <= 1.15
+                    for value in candidate_operation_weights.values()
+                ):
+                    raise ArithmeticError("Peso operacional fora do intervalo.")
+                operation_agent_weight_multipliers = candidate_operation_weights
+            except Exception as operation_error:
+                operation_weight_error = f"{type(operation_error).__name__}: {operation_error}"[:160]
             # Combina feedback de regime/tick com resultados liquidados de operações,
             # mas normaliza cada grupo para média 1 e mantém limites conservadores.
             combined_raw = {}
@@ -2130,9 +2145,9 @@ class NeuralSession:
                 if not _is_finite_number(ria_probability) or not 0.0 <= ria_probability <= 1.0:
                     raise ArithmeticError("Probabilidade adaptativa RIA inválida.")
                 ria_adaptation["operation_weight_multipliers"] = operation_agent_weight_multipliers
-                ria_adaptation["settled_operation_feedback_contracts"] = len(
-                    self.auditor.operation_feedback_ids
-                )
+                ria_adaptation["operation_weight_error"] = operation_weight_error
+                ria_adaptation["settled_operation_feedback_contracts"] = self.auditor.operation_feedback_scored_total
+                ria_adaptation["operation_feedback_processed_contracts"] = self.auditor.operation_feedback_total
                 ria_adaptation["operation_feedback_samples"] = sum(
                     int(stats.get("n", 0) or 0)
                     for stats in self.auditor.trade_agent_stats.values()
