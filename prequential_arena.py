@@ -89,6 +89,7 @@ class PrequentialArena:
         self.pending: dict[str, Any] | None = None
         self.last_forecast_seq = 0
         self.last_resolved_seq = 0
+        self.sequence_epoch = 0
         self.total_staged = 0
         self.total_resolved = 0
         self.complete_coverage_forecasts = 0
@@ -180,6 +181,18 @@ class PrequentialArena:
             "agent_count": len(agent_rows),
             "expected_agent_count": self.expected_agent_count,
             "snapshot_hash": self.pending["snapshot_hash"],
+        }
+
+    def begin_sequence_epoch(self, reason: str = "SEQUENCE_RESYNC") -> dict[str, Any]:
+        """Reinicia os números locais de tick sem apagar a evidência acumulada."""
+        abandoned = self.discard_pending(reason)
+        self.last_forecast_seq = 0
+        self.last_resolved_seq = 0
+        self.sequence_epoch += 1
+        return {
+            "sequence_epoch": self.sequence_epoch,
+            "abandoned_forecast": abandoned,
+            "total_resolved_preserved": self.total_resolved,
         }
 
     def discard_pending(self, reason: str = "DISCONTINUITY") -> dict[str, Any] | None:
@@ -383,6 +396,7 @@ class PrequentialArena:
             "version": self.VERSION,
             "name": "Arena Prequential",
             "status": "MONITORING" if self.total_resolved else "WARMUP",
+            "sequence_epoch": self.sequence_epoch,
             "total_staged": self.total_staged,
             "total_resolved": self.total_resolved,
             "complete_coverage_forecasts": self.complete_coverage_forecasts,
@@ -424,6 +438,7 @@ class PrequentialArena:
             "pending": deepcopy(self.pending),
             "last_forecast_seq": self.last_forecast_seq,
             "last_resolved_seq": self.last_resolved_seq,
+            "sequence_epoch": self.sequence_epoch,
             "total_staged": self.total_staged,
             "total_resolved": self.total_resolved,
             "complete_coverage_forecasts": self.complete_coverage_forecasts,
@@ -461,7 +476,7 @@ class PrequentialArena:
                     }
             except (TypeError, ValueError, OverflowError):
                 self.pending = None
-        for key in ("last_forecast_seq", "last_resolved_seq", "total_staged", "total_resolved", "complete_coverage_forecasts", "incomplete_coverage_forecasts", "total_unpaired", "invalid_forecasts"):
+        for key in ("last_forecast_seq", "last_resolved_seq", "sequence_epoch", "total_staged", "total_resolved", "complete_coverage_forecasts", "incomplete_coverage_forecasts", "total_unpaired", "invalid_forecasts"):
             try:
                 setattr(self, key, max(0, int(data.get(key, 0))))
             except (TypeError, ValueError, OverflowError):
