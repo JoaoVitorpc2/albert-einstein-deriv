@@ -2435,8 +2435,15 @@
     const responseReqId=data?.req_id??data?.echo_req?.req_id;
     if(!pending||responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pending.statementReqId))return false;
     pending.statementReqId=null;
-    const transactions=data.statement&&Array.isArray(data.statement.transactions)
-      ?data.statement.transactions:[];
+    if(!data.statement||!Array.isArray(data.statement.transactions)){
+      pending.lastReconciliationError='Resposta statement sem statement.transactions; consulta inconclusiva.';
+      persistMartingaleState();
+      pauseBot('A Deriv respondeu à consulta do extrato sem uma lista válida de transações. A compra permanece pendente e nenhuma nova entrada será liberada.');
+      addLog('Extrato incompleto: a tentativa continua bloqueada até uma resposta statement completa.','warn');
+      if(Number(pending.reconciliationAttempts||0)<3)setTimeout(()=>reconcilePendingBuyStatement(),3000);
+      return false;
+    }
+    const transactions=data.statement.transactions;
     const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
     const predictionEpoch=positiveDerivEpoch(pending.derivEpoch)||sentAtEpoch;
     const expectedAmount=Number(pending.amount);
