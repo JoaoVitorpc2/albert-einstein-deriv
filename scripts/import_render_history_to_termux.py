@@ -325,7 +325,7 @@ def main_cli() -> int:
         if not candidates:
             print("Nenhum identificador com previsões foi encontrado na tabela forecasts.")
             return 1
-        print("\\nIdentificadores encontrados no Render:")
+        print("\nIdentificadores encontrados no Render:")
         for index, item in enumerate(candidates, start=1):
             print(
                 f"{index}) {item['client_id']} · "
@@ -337,7 +337,7 @@ def main_cli() -> int:
             print("Somente um identificador encontrado; ele será importado.")
         else:
             choice = input(
-                "\\nDigite o número da sessão que contém suas aproximadamente 11 mil previsões: "
+                "\nDigite o número da sessão que contém suas aproximadamente 11 mil previsões: "
             ).strip()
             if not choice.isdigit() or not 1 <= int(choice) <= len(candidates):
                 print("Seleção inválida. Nenhum dado local foi alterado.")
