@@ -314,7 +314,10 @@ class RegimeIntelligence:
         transition_shift, transition_evidence = self._transition_shift(history)
         performance_shift, performance_evidence = self._performance_degradation()
 
-        probabilities = [float(item["p_even"]) for item in agents]
+        # O consenso mede os 18 agentes votantes; o Digit Statistician permanece
+        # como especialista externo e recebe seu próprio feedback prequential.
+        voter_agents = [item for item in agents if item["group"] in GROUPS]
+        probabilities = [float(item["p_even"]) for item in voter_agents]
         if probabilities:
             mean_probability = math.fsum(probabilities) / len(probabilities)
             variance = math.fsum((value - mean_probability) ** 2 for value in probabilities) / len(probabilities)
@@ -428,9 +431,12 @@ class RegimeIntelligence:
         distribution = _distribution(digits[-100:])
         distribution_p = _clamp(math.fsum(distribution[::2]))
         transition_p = self._transition_probability(digits)
+        voter_probabilities = [
+            float(item["p_even"]) for item in agents if item["group"] in GROUPS
+        ]
         consensus_p = (
-            math.fsum(float(item["p_even"]) for item in agents) / len(agents)
-            if agents else 0.5
+            math.fsum(voter_probabilities) / len(voter_probabilities)
+            if voter_probabilities else 0.5
         )
         recent_ensemble = self.layer_stats["ensemble"]
         history_accuracy = (int(recent_ensemble.get("correct", 0)) + 2.0) / (
