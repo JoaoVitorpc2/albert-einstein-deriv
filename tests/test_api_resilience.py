@@ -34,6 +34,11 @@ class ApiResilienceTests(unittest.TestCase):
                     msg=f"{path} deve ser despachada no thread pool do FastAPI.",
                 )
 
+    def test_tick_batch_cannot_create_forecasts_without_per_tick_epochs(self):
+        source = inspect.getsource(main.neural_tick_batch)
+        self.assertIn("allow_forecast=False", source)
+        self.assertIn("tick_result.get(\"new_forecast\")", source)
+
     def test_health_check_remains_async_and_lightweight(self):
         routes = {
             route.path: route.endpoint
