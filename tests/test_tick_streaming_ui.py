@@ -158,7 +158,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data.msg_type==='statement'", on_message)
         self.assertIn("data.msg_type==='proposal'", on_message)
         self.assertIn("state.pendingBuyMeta", switch)
-        self.assertIn("state.pendingBuyMeta||state.activeContract", on_message)
+        auto_resume = self.html[
+            self.html.index("function maybeResumeAutoAfterNeuralSync(){"):
+            self.html.index("function beginNeuralRecovery(")
+        ]
+        self.assertIn("state.pendingBuyMeta||state.activeContract", auto_resume)
 
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
