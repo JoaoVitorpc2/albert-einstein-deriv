@@ -513,12 +513,87 @@ class EinsteinEngineTests(unittest.TestCase):
         }
         result = session._predict_ensemble(modules, shadow)
         self.assertAlmostEqual(result["combined_agents_probability_even"], 0.72, places=6)
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=6)
+        self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.72, places=6)
+        self.assertAlmostEqual(result["p_even"], 0.60, places=6)
+        self.assertEqual(result["professor"]["active_model"], "baseline")
         self.assertEqual(result["decision"], "EVEN")
         self.assertEqual(result["shadow_active"], 12)
         self.assertEqual(len(result["rl_context"]), main.ContextualBandit.CONTEXT_SIZE)
         self.assertIn("digit_analyst", result)
         self.assertEqual(result["votes_even"], 4)
         self.assertEqual(result["votes_odd"], 2)
+
+    def test_shadow_agents_and_council_only_influence_oos_challenger(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.council.n = main.MIN_EVALUATIONS
+        session.council.forward = lambda features: 0.99
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.60,
+                "vote": "EVEN" if index < 4 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        shadow = {
+            "direction": {
+                "active": 6, "votes_even": 6, "votes_odd": 0,
+                "mean_p_even": 0.90, "agents": [],
+            },
+            "counter": {
+                "active": 6, "votes_even": 6, "votes_odd": 0,
+                "mean_p_even": 0.90, "agents": [],
+            },
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=12)
+        self.assertGreater(result["professor"]["challenger_p_even"], 0.60)
+        self.assertEqual(result["professor"]["active_model"], "baseline")
+        self.assertAlmostEqual(result["p_even"], 0.60, places=12)
+        self.assertAlmostEqual(result["council_weight"], 0.35, places=12)
+        self.assertEqual(result["decision"], "EVEN")
+
+    def test_old_mixed_policy_state_resets_challenger_validation_but_preserves_agents_and_arena(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.models[10].n = 17
+        session.last_seq = 90
+        session.ensemble_n = 42
+        session.ensemble_correct = 25
+        session.ensemble_rolling.append({"hit": 1.0, "brier": 0.04})
+        session.ensemble_pending = {"forecast_id": "old-mix-pending", "seq": 90}
+        session.last_response = {"ensemble": {"decision": "ODD"}}
+        session.auditor.active_model = "challenger"
+        session.auditor.total_evaluated = 250
+        session.auditor.paired.append({
+            "baseline_brier": 0.22,
+            "challenger_brier": 0.10,
+        })
+        session.prequential_arena.stage_forecast(_forecast("old-mix-pending", 90))
+        state = session.state_dict()
+        state["ensemble_policy_version"] = main.ENSEMBLE_POLICY_VERSION - 1
+
+        restored = main.NeuralSession.from_state_dict(state)
+
+        self.assertTrue(restored.ensemble_policy_migrated)
+        self.assertEqual(restored.ensemble_policy_version, main.ENSEMBLE_POLICY_VERSION)
+        self.assertEqual(restored.policy_interrupted_forecast_id, "old-mix-pending")
+        self.assertEqual(restored.auditor.active_model, "baseline")
+        self.assertEqual(restored.auditor.total_evaluated, 0)
+        self.assertEqual(len(restored.auditor.paired), 0)
+        self.assertEqual(restored.ensemble_n, 0)
+        self.assertEqual(len(restored.ensemble_rolling), 0)
+        self.assertIsNone(restored.ensemble_pending)
+        self.assertIsNone(restored.last_response)
+        self.assertEqual(restored.models[10].n, 17)
+        self.assertEqual(restored.prequential_arena.total_staged, 1)
+        self.assertEqual(restored.prequential_arena.total_unpaired, 1)
+        self.assertIsNone(restored.prequential_arena.pending)
 
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)
