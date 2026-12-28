@@ -121,6 +121,7 @@ PREDICTION_DB_FILE = Path(
 )
 FALLBACK_PREDICTION_DB_FILE = Path("/tmp/deriv_evenodd_predictions.sqlite3")
 MAX_FORECAST_PAGE = 100
+ARENA_REPLAY_MAX_ROWS = 20_000
 
 if not STATIC_DIR.is_dir():
     raise RuntimeError(
@@ -3488,6 +3489,86 @@ class NeuralRegistry:
             self.prediction_db_error = str(exc)[:240]
             return [], 0
 
+    def prequential_arena_replay(
+        self, client_id: str, symbol: str, limit: int = 10_000
+    ) -> dict[str, Any]:
+        """Reconstrói a Arena a partir dos snapshots e resultados persistidos."""
+        if self.db is None:
+            return {
+                "status": "UNAVAILABLE",
+                "reason": "Banco de previsões indisponível.",
+                "replay_source": "persisted_forecasts",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+            }
+        limit = max(1, min(ARENA_REPLAY_MAX_ROWS, int(limit)))
+        try:
+            total_row = self.db.execute(
+                """SELECT COUNT(*) FROM forecasts
+                   WHERE client_id=? AND symbol=? AND status='EVALUATED'
+                     AND architecture_version=?""",
+                (client_id, symbol, ARCHITECTURE_VERSION),
+            ).fetchone()
+            total_rows = int(total_row[0]) if total_row else 0
+            rows = self.db.execute(
+                """SELECT forecast_id, seq, created_at, audit_json,
+                          actual_digit, resolved_seq
+                   FROM forecasts
+                   WHERE client_id=? AND symbol=? AND status='EVALUATED'
+                     AND architecture_version=?
+                   ORDER BY seq DESC LIMIT ?""",
+                (client_id, symbol, ARCHITECTURE_VERSION, limit),
+            ).fetchall()
+            records: list[dict[str, Any]] = []
+            malformed_rows = 0
+            # O banco entrega do mais novo para o mais antigo; o replay exige ordem crescente.
+            for row in reversed(rows):
+                try:
+                    audit = json.loads(row[3]) if isinstance(row[3], str) else row[3]
+                    if not isinstance(audit, dict):
+                        raise ValueError("audit_json inválido")
+                    agent_predictions = audit.get("agent_predictions")
+                    if not isinstance(agent_predictions, list) or not agent_predictions:
+                        raise ValueError("snapshot de agentes ausente")
+                    actual_digit = int(row[4])
+                    if not 0 <= actual_digit <= 9:
+                        raise ValueError("dígito-alvo inválido")
+                    seq = int(row[1])
+                    resolved_seq = int(row[5]) if row[5] is not None else seq + 1
+                    records.append({
+                        "forecast_id": str(row[0]),
+                        "seq": seq,
+                        "created_at": float(row[2]),
+                        "context_key": str(audit.get("context_key") or "unknown"),
+                        "agent_predictions": agent_predictions,
+                        "actual_digit": actual_digit,
+                        "target_seq": resolved_seq,
+                    })
+                except (TypeError, ValueError, KeyError, OverflowError):
+                    malformed_rows += 1
+            report = PrequentialArena.replay(records, expected_agent_count=18)
+            report["replay"] = {
+                "replay_source": "persisted_forecasts",
+                "rows_available": total_rows,
+                "rows_loaded": len(rows),
+                "valid_snapshots": len(records),
+                "malformed_rows": malformed_rows,
+                "truncated": total_rows > len(rows),
+                "row_limit": limit,
+                "reproducible_digest": report.get("event_digest"),
+                "chronology": "ascending_forecast_sequence",
+            }
+            report["decision_effect"] = "DIAGNOSTIC_ONLY"
+            report["influence_enabled"] = False
+            return report
+        except Exception as exc:
+            self.prediction_db_error = str(exc)[:240]
+            return {
+                "status": "ERROR",
+                "reason": "Não foi possível reconstruir a Arena a partir do histórico persistido.",
+                "replay_source": "persisted_forecasts",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+            }
+
     def correlation_report(self, client_id: str, symbol: str) -> dict[str, Any]:
         """Correlacao de probabilidades, sinais, erros e co-erros da versao atual."""
         if self.db is None:
@@ -4556,6 +4637,32 @@ def neural_state(payload: NeuralStateRequest) -> JSONResponse:
     with NEURAL.lock:
         result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/neural/arena")
+def neural_arena(payload: NeuralStateRequest) -> JSONResponse:
+    """Retorna auditoria da Arena em memória e replay independente do arquivo."""
+    with NEURAL.lock:
+        session = NEURAL.get(payload.client_id, payload.symbol)
+        live_report = session.prequential_arena.snapshot()
+        replay_report = NEURAL.prequential_arena_replay(
+            payload.client_id, payload.symbol
+        )
+        return JSONResponse(
+            content={
+                "ok": True,
+                "symbol": payload.symbol,
+                "live": live_report,
+                "replay": replay_report,
+                "decision_effect": "DIAGNOSTIC_ONLY",
+                "influence_enabled": False,
+                "message": (
+                    "A Arena mede os 18 agentes em ordem cronológica. "
+                    "Ela não altera a previsão, o quorum 4/6 ou a execução."
+                ),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 @app.post("/api/neural/settings")
