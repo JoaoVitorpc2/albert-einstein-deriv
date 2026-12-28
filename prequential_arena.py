@@ -139,11 +139,10 @@ class PrequentialArena:
         if not forecast_id or not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
             self.invalid_forecasts += 1
             return {"status": "REJECTED", "reason": "INVALID_FORECAST_ID_OR_SEQUENCE"}
-        if forecast_id in self.resolved_ids:
+        if forecast_id in self.resolved_ids or (
+            self.pending is not None and forecast_id == self.pending.get("forecast_id")
+        ):
             return {"status": "DUPLICATE", "forecast_id": forecast_id}
-        if self.pending is not None:
-            self.total_unpaired += 1
-            self.pending = None
         if seq <= self.last_forecast_seq:
             self.invalid_forecasts += 1
             return {"status": "REJECTED", "reason": "NON_MONOTONIC_FORECAST_SEQUENCE"}
@@ -152,6 +151,12 @@ class PrequentialArena:
         except (TypeError, ValueError, OverflowError):
             self.invalid_forecasts += 1
             return {"status": "REJECTED", "reason": "INVALID_AGENT_SNAPSHOT"}
+        if not agent_rows:
+            self.invalid_forecasts += 1
+            return {"status": "REJECTED", "reason": "EMPTY_AGENT_SNAPSHOT"}
+        if self.pending is not None:
+            self.total_unpaired += 1
+            self.pending = None
         self.pending = {
             "forecast_id": forecast_id,
             "seq": int(seq),
@@ -517,9 +522,11 @@ class PrequentialArena:
                     }
         errors = data.get("error_memory", [])
         if isinstance(errors, list):
-            self.error_memory.extendleft(
-                deepcopy([row for row in errors[-ERROR_MEMORY_LIMIT:] if isinstance(row, dict)])
+            clean_errors = deepcopy(
+                [row for row in errors[-ERROR_MEMORY_LIMIT:] if isinstance(row, dict)]
             )
+            # to_dict() exporta do mais novo para o mais antigo; restaura a mesma ordem.
+            self.error_memory.extendleft(reversed(clean_errors))
         ids = data.get("resolved_ids", [])
         if isinstance(ids, list):
             self.resolved_ids.extend(str(value)[:120] for value in ids[-RESOLVED_ID_LIMIT:])
