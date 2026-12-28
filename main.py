@@ -2492,6 +2492,7 @@ class NeuralSession:
                 regime_report["monitoring_active"] = True
                 regime_report["decision_effect"] = "DIAGNOSTIC_ONLY"
                 regime_report["influence_enabled"] = False
+                self.regime_intelligence.last_report = regime_report
             agent_feedback = regime_report.get("agent_feedback", {})
             if isinstance(teacher_detail, dict):
                 for agent_row in live_agent_predictions if isinstance(live_agent_predictions, list) else []:
