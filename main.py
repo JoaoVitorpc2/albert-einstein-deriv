@@ -1295,6 +1295,9 @@ class NeuralSession:
                 model.pending = None
         self.council.pending = None
         self.ensemble_pending = None
+        # O navegador reinicia a sequência local ao ressincronizar o histórico.
+        # A Arena abre um novo ciclo de sequência, mas preserva as métricas antigas.
+        self.prequential_arena.begin_sequence_epoch("HISTORICAL_RESYNC")
         self.last_seq = 0
         self.tick_gaps = 0
         self.resync_count += 1
@@ -3573,12 +3576,14 @@ class NeuralRegistry:
                    FROM forecasts
                    WHERE client_id=? AND symbol=? AND status='EVALUATED'
                      AND architecture_version=?
-                   ORDER BY seq DESC LIMIT ?""",
+                   ORDER BY created_at DESC, seq DESC, forecast_id DESC LIMIT ?""",
                 (client_id, symbol, ARCHITECTURE_VERSION, limit),
             ).fetchall()
             records: list[dict[str, Any]] = []
             malformed_rows = 0
-            # O banco entrega do mais novo para o mais antigo; o replay exige ordem crescente.
+            # A sequência enviada pelo navegador pode recomeçar após ressincronização.
+            # Ordenamos por tempo e normalizamos um índice de replay; a continuidade
+            # de cada previsão é conferida usando o seq/resolved_seq originais.
             for row in reversed(rows):
                 try:
                     audit = json.loads(row[3]) if isinstance(row[3], str) else row[3]
@@ -3590,16 +3595,20 @@ class NeuralRegistry:
                     actual_digit = int(row[4])
                     if not 0 <= actual_digit <= 9:
                         raise ValueError("dígito-alvo inválido")
-                    seq = int(row[1])
-                    resolved_seq = int(row[5]) if row[5] is not None else seq + 1
+                    source_seq = int(row[1])
+                    resolved_seq = int(row[5]) if row[5] is not None else source_seq + 1
+                    replay_seq = len(records) + 1
+                    # Só pontua quando o registro original foi resolvido no tick sucessor.
+                    replay_target_seq = replay_seq + 1 if resolved_seq == source_seq + 1 else replay_seq + 2
                     records.append({
                         "forecast_id": str(row[0]),
-                        "seq": seq,
+                        "seq": replay_seq,
+                        "source_seq": source_seq,
                         "created_at": float(row[2]),
                         "context_key": str(audit.get("context_key") or "unknown"),
                         "agent_predictions": agent_predictions,
                         "actual_digit": actual_digit,
-                        "target_seq": resolved_seq,
+                        "target_seq": replay_target_seq,
                     })
                 except (TypeError, ValueError, KeyError, OverflowError):
                     malformed_rows += 1
@@ -3613,7 +3622,7 @@ class NeuralRegistry:
                 "truncated": total_rows > len(rows),
                 "row_limit": limit,
                 "reproducible_digest": report.get("event_digest"),
-                "chronology": "ascending_forecast_sequence",
+                "chronology": "created_at_ascending_with_source_successor_validation",
             }
             report["decision_effect"] = "DIAGNOSTIC_ONLY"
             report["influence_enabled"] = False
