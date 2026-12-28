@@ -2885,6 +2885,7 @@
     return 'Deriv '+format(data.deriv_tick_interval_ms)+
       ' · chegada '+format(data.worker_arrival_interval_ms)+
       ' · fila '+format(data.queue_wait_ms)+
+      ' · worker→servidor '+format(data.worker_to_server_ms)+
       ' · lock '+format(data.lock_wait_ms)+
       ' · neural '+format(data.model_ms)+
       ' · cálculo servidor '+format(data.server_compute_ms)+
@@ -2911,6 +2912,7 @@
       ' · intervalo Deriv: '+format(interval)+
       ' · chegada: '+format(arrival)+
       ' · fila: '+format(queue)+
+      ' · worker→servidor: '+format(telemetryValue(data.worker_to_server_ms))+
       ' · lock: '+format(lock)+
       ' · neural: '+format(model)+
       ' · cálculo servidor: '+format(compute)+
