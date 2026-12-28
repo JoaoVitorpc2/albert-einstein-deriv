@@ -32,7 +32,7 @@ O Professor Einstein é uma camada de auditoria independente. Depois que o tick 
 
 ### Arena Prequential — registro e avaliação independente dos 18 agentes
 
-A Arena congela os 18 snapshots de previsão (seis principais, seis direcionais e seis de contestação) antes de conhecer o tick-alvo. Cada snapshot só é resolvido quando chega exatamente o tick seguinte. Lacunas de sequência são descartadas sem pontuação, identificadores resolvidos não podem ser contados novamente e o estado pendente sobrevive à reinicialização junto com a sessão neural.
+A Arena congela os 18 snapshots de previsão (seis principais, seis direcionais e seis de contestação) antes de conhecer o tick-alvo. Cada snapshot só é resolvido quando chega exatamente o tick seguinte. Lacunas de sequência são descartadas sem pontuação, identificadores resolvidos não podem ser contados novamente e o estado pendente sobrevive à reinicialização junto com a sessão neural. Quando o navegador ressincroniza o histórico e reinicia sua sequência local, a Arena abre um novo ciclo numerado sem apagar as métricas acumuladas; o replay do banco ordena os registros por data e hora e confere se cada alvo era o sucessor real da previsão.
 
 O relatório mede cada agente e cada contexto separadamente por número de previsões, acurácia, Brier, log loss e calibração por faixas (ECE). Também mantém uma memória limitada de erros, marcando erros de alta confiança. Cada snapshot recebe um hash e os eventos resolvidos alimentam um digest encadeado. O endpoint `POST /api/neural/arena` reexecuta o histórico salvo em ordem crescente de sequência; o painel permite solicitar esse replay e comparar seu digest.
 
