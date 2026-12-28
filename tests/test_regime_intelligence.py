@@ -174,6 +174,43 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["regime_intelligence"]["status"], "RIA_ERROR")
         self.assertEqual(result["regime_intelligence"]["decision_effect"], "DIAGNOSTIC_ONLY")
 
+    def test_legacy_state_bootstraps_ria_from_existing_history(self):
+        session = main.NeuralSession(
+            "ria-legacy-state", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        for seq, digit in enumerate([1, 2, 3, 4, 5, 6, 7, 8, 9, 0] * 5, start=1):
+            session.process_tick(seq, digit)
+        state = session.state_dict()
+        state.pop("regime_intelligence", None)
+
+        restored = main.NeuralSession.from_state_dict(state)
+
+        self.assertEqual(restored.regime_intelligence.snapshot()["history_samples"], 50)
+        self.assertEqual(restored.regime_intelligence.total_resolved, 0)
+        self.assertIsNone(restored.regime_intelligence.pending)
+        self.assertFalse(restored.regime_intelligence.snapshot()["prequential_training_from_seed"])
+
+    def test_policy_migration_resets_ria_sequence_but_preserves_evidence(self):
+        session = main.NeuralSession(
+            "ria-policy-migration", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.process_tick(1, 4)
+        session.process_tick(2, 7)
+        state = session.state_dict()
+        state["ensemble_policy_version"] = 1
+
+        restored = main.NeuralSession.from_state_dict(state)
+
+        self.assertEqual(restored.regime_intelligence.last_seq, 0)
+        self.assertIsNone(restored.regime_intelligence.pending)
+        self.assertEqual(restored.regime_intelligence.total_resolved, 1)
+        self.assertGreaterEqual(restored.regime_intelligence.sequence_epochs, 1)
+        self.assertEqual(restored.regime_intelligence.snapshot()["history_samples"], 2)
+
     def test_neural_session_exposes_ria_and_scores_exact_next_tick(self):
         session = main.NeuralSession(
             "ria-integration-test", "R_10",
