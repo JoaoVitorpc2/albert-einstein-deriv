@@ -2768,7 +2768,12 @@
         require_brier_improvement:state.requireBrierImprovement
       });
       if(data.mode!=='demo'||!data.runner_id||!data.control_token)throw new Error('O servidor não confirmou a criação da sessão DEMO.');
+      closeRunnerLiveStream();
       state.cloudRunner={runnerId:data.runner_id,controlToken:data.control_token};
+      state.runnerLiveSeq=0;
+      state.lastRunnerEventSeq=0;
+      state.lastRunnerEventRunnerId=null;
+      state.seenRunnerEventIds=new Set();
       try{localStorage.setItem(SERVER_RUNNER_KEY,JSON.stringify(state.cloudRunner));}
       catch(_){throw new Error('Não foi possível guardar a chave local de controle do worker. Nenhum PAT foi salvo no aparelho.');}
       state.demoAccountId=accountId;state.mode='demo';state.auto=false;state.paused=true;
