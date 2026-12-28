@@ -255,6 +255,30 @@ class PrequentialArenaEngineIntegrationTests(unittest.TestCase):
             "persist-me",
         )
 
+    def test_neural_session_resync_restarts_arena_sequence_without_erasing_metrics(self):
+        session = main.NeuralSession(
+            "testclient123", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.prequential_arena.stage_forecast(_forecast("before-resync", 77))
+        session.prequential_arena.resolve(78, 2)
+        session.prequential_arena.stage_forecast(_forecast("interrupted-resync", 79))
+        session.last_seq = 79
+
+        session.seed([index % 10 for index in range(30)])
+
+        self.assertEqual(session.last_seq, 0)
+        self.assertEqual(session.prequential_arena.last_forecast_seq, 0)
+        self.assertEqual(session.prequential_arena.snapshot()["sequence_epoch"], 1)
+        self.assertIsNone(session.prequential_arena.pending)
+        self.assertEqual(session.prequential_arena.total_resolved, 1)
+        self.assertEqual(session.prequential_arena.total_unpaired, 1)
+
+        live = session.process_tick(1, 4)
+        self.assertEqual(live["new_forecast"]["prequential_arena_stage"]["status"], "STAGED")
+        self.assertEqual(live["prequential_arena"]["pending_forecast"]["seq"], 1)
+
     def test_registry_rebuilds_chronological_arena_from_persisted_forecasts(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "arena-replay.sqlite3"
