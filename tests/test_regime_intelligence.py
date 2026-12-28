@@ -396,6 +396,10 @@ class RegimeIntelligenceTests(unittest.TestCase):
 
         self.assertEqual(adapted["status"], "ADAPTIVE_FROM_FIRST_FEEDBACK")
         self.assertEqual(adapted["resolved_samples"], 1)
+        self.assertEqual(adapted["reliability_regime_samples"], 1)
+        self.assertEqual(
+            ria.regime_layer_stats[f"{ria.regime_id}|ensemble_reliability"]["n"], 1
+        )
         self.assertGreater(adapted["adjusted_probability"], 0.80)
         self.assertGreater(adapted["adjusted_probability"], 0.5)
         self.assertAlmostEqual(sum(adapted["layer_weights"].values()), 1.0)
