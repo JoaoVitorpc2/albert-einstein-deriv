@@ -5034,15 +5034,22 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
         row = _runner_get_authorized_row(db, payload.runner_id, payload.control_token)
         item = _runner_row_to_dict(row)
         legacy_events = item["state"].get("events", []) if isinstance(item["state"], dict) else []
-        # Migra eventos recentes de sessões criadas antes do arquivo append-only.
+        legacy_purchase_events = [
+            event for event in legacy_events
+            if isinstance(event, dict)
+            and str(event.get("type", "")) in RUNNER_PURCHASE_EVENT_TYPES | RUNNER_RESULT_EVENT_TYPES
+        ]
+        # Migra somente notificações de compra e liquidações para o diário visível.
         inserted_legacy = NEURAL._persist_runner_event_rows(
-            payload.runner_id, legacy_events
+            payload.runner_id, legacy_purchase_events
         )
         if inserted_legacy:
             db.commit()
+        event_types = tuple(sorted(RUNNER_PURCHASE_EVENT_TYPES))
+        placeholders = ",".join("?" for _ in event_types)
         event_count = int(db.execute(
-            "SELECT COUNT(*) FROM runner_events WHERE runner_id=?",
-            (payload.runner_id,),
+            f"SELECT COUNT(*) FROM runner_events WHERE runner_id=? AND event_type IN ({placeholders})",
+            (payload.runner_id, *event_types),
         ).fetchone()[0])
         max_event_row = db.execute(
             "SELECT COALESCE(MAX(event_seq),0) FROM runner_events WHERE runner_id=?",
@@ -5051,17 +5058,17 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
         event_seq = int(max_event_row[0] or 0)
         if int(payload.since_event_seq) <= 0:
             event_rows = db.execute(
-                """SELECT event_seq,event_id,created_at,event_type,message,details_json
-                   FROM runner_events WHERE runner_id=?
-                   ORDER BY event_seq DESC LIMIT 200""",
-                (payload.runner_id,),
+                f"""SELECT event_seq,event_id,created_at,event_type,message,details_json
+                    FROM runner_events WHERE runner_id=? AND event_type IN ({placeholders})
+                    ORDER BY event_seq DESC LIMIT 200""",
+                (payload.runner_id, *event_types),
             ).fetchall()[::-1]
         else:
             event_rows = db.execute(
-                """SELECT event_seq,event_id,created_at,event_type,message,details_json
-                   FROM runner_events WHERE runner_id=? AND event_seq>?
-                   ORDER BY event_seq ASC LIMIT 200""",
-                (payload.runner_id, int(payload.since_event_seq)),
+                f"""SELECT event_seq,event_id,created_at,event_type,message,details_json
+                    FROM runner_events WHERE runner_id=? AND event_seq>? AND event_type IN ({placeholders})
+                    ORDER BY event_seq ASC LIMIT 200""",
+                (payload.runner_id, int(payload.since_event_seq), *event_types),
             ).fetchall()
         synced_events = []
         for event_row in event_rows:
@@ -5082,6 +5089,28 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
         session_state["eventSeq"] = max(
             int(session_state.get("eventSeq", 0) or 0), event_seq
         )
+        result_rows = db.execute(
+            """SELECT event_seq,event_id,created_at,event_type,message,details_json
+               FROM runner_events
+               WHERE runner_id=? AND event_type='TRADE_SETTLED'
+               ORDER BY event_seq DESC LIMIT 100""",
+            (payload.runner_id,),
+        ).fetchall()[::-1]
+        trade_results = []
+        for result_row in result_rows:
+            try:
+                result_details = json.loads(result_row[5]) if result_row[5] else {}
+            except (TypeError, ValueError):
+                result_details = {}
+            trade_results.append({
+                "id": int(result_row[0]),
+                "event_id": str(result_row[1]),
+                "at": float(result_row[2]),
+                "type": str(result_row[3]),
+                "message": str(result_row[4]),
+                "details": result_details if isinstance(result_details, dict) else {},
+            })
+        session_state["trade_results"] = trade_results
         # Estado do worker, cursor do journal e previsão neural são lidos sob o mesmo lock.
         neural_sync = NEURAL.runner_sync_snapshot(
             item["client_id"], item["symbol"], forecast_limit=40
@@ -5111,6 +5140,72 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.websocket("/ws/runner/{runner_id}")
+async def runner_live_websocket(websocket: WebSocket, runner_id: str) -> None:
+    """Canal push autenticado para previsões de cada tick e eventos de compra."""
+    global _runner_stream_loop
+    await websocket.accept()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=32)
+    registered = False
+    try:
+        auth_message = await asyncio.wait_for(websocket.receive_json(), timeout=8.0)
+        control_token = (
+            str(auth_message.get("control_token", ""))
+            if isinstance(auth_message, dict) else ""
+        )
+        db = _runner_db_required()
+        with NEURAL.lock:
+            row = _runner_get_authorized_row(db, runner_id, control_token)
+            item = _runner_row_to_dict(row)
+            session = NEURAL.get(item["client_id"], item["symbol"])
+            latest = session.last_response if isinstance(session.last_response, dict) else None
+            saved_telemetry = (
+                item["state"].get("lastTickTelemetry")
+                if isinstance(item.get("state"), dict) else None
+            )
+        _runner_stream_loop = asyncio.get_running_loop()
+        with _runner_stream_lock:
+            _runner_stream_clients.setdefault(runner_id, set()).add(queue)
+            registered = True
+        await websocket.send_json({"type": "ready", "runner_id": runner_id})
+        initial = _runner_live_message(
+            runner_id,
+            item["symbol"],
+            latest,
+            saved_telemetry if isinstance(saved_telemetry, dict) else None,
+        )
+        if initial is not None:
+            await websocket.send_json(initial)
+        while True:
+            message = await asyncio.wait_for(queue.get(), timeout=30.0)
+            await websocket.send_json(message)
+    except WebSocketDisconnect:
+        pass
+    except asyncio.TimeoutError:
+        try:
+            await websocket.close(code=4408)
+        except Exception:
+            pass
+    except HTTPException:
+        try:
+            await websocket.close(code=4401)
+        except Exception:
+            pass
+    except Exception:
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            pass
+    finally:
+        if registered:
+            with _runner_stream_lock:
+                clients = _runner_stream_clients.get(runner_id)
+                if clients is not None:
+                    clients.discard(queue)
+                    if not clients:
+                        _runner_stream_clients.pop(runner_id, None)
 
 
 @app.post("/api/runner/internal/lease")
@@ -5217,6 +5312,11 @@ def runner_internal_update(
             f"UPDATE runner_sessions SET {', '.join(assignments)} WHERE runner_id = ?",
             tuple(values),
         )
+        events_to_push = [
+            event for event in (payload.state.get("events", []) if isinstance(payload.state, dict) else [])
+            if isinstance(event, dict)
+            and str(event.get("type", "")) in RUNNER_PURCHASE_EVENT_TYPES | RUNNER_RESULT_EVENT_TYPES
+        ]
         if payload.state is not None:
             NEURAL._persist_runner_event_rows(
                 payload.runner_id, payload.state.get("events")
@@ -5227,6 +5327,11 @@ def runner_internal_update(
         ).fetchone()
         persisted_event_seq = int(persisted_event_row[0] or 0)
         db.commit()
+    for event in events_to_push:
+        _broadcast_runner_stream(
+            payload.runner_id,
+            {"type": "runner_event", "event": event},
+        )
     return JSONResponse(
         content={
             "ok": True,
