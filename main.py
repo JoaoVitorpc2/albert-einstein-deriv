@@ -1215,7 +1215,7 @@ class NeuralSession:
         self.council = CouncilMeta()
         self.contextual_bandit = ContextualBandit()
         self.auditor = ProfessorEinstein()
-        # Camada independente e somente diagnóstica; nunca controla o sinal.
+        # Arena é auditoria independente; RIA é a camada adaptativa do ensemble.
         self.prequential_arena = PrequentialArena(expected_agent_count=18)
         self.digit_analyst = DigitStatisticalAnalyst()
         self.digit_statistician = DigitStatistician()
@@ -2194,7 +2194,8 @@ class NeuralSession:
         return self._correlation_cache
 
     def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
-        # Cada camada do RIA só recebe o rótulo após o sucessor exato da previsão congelada.
+        # Cada camada do RIA só recebe o rótulo após o sucessor exato da previsão congelada;
+        # os pesos da previsão seguinte passam a refletir esse feedback já resolvido.
         regime_resolution = None
         if current_seq is not None:
             try:
