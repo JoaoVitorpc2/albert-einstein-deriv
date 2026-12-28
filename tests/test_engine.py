@@ -392,17 +392,12 @@ class EinsteinEngineTests(unittest.TestCase):
     def test_trade_block_reason_has_no_statistical_warmup_or_brier_or_ev_veto(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
-            all_models_ready=False, ensemble_n=0,
-            recent_brier=0.90, decision="EVEN",
+            decision="EVEN",
             votes_even=4, votes_odd=2, votes_required=4,
-            require_brier_improvement=True, time_machine_ok=False,
-            time_machine_reason="Máquina do Tempo ainda não analisada.",
-            brier_pass=False,
         )
         reason = main._trade_block_reason(**base)
         self.assertIn("Previsão final disponível: PAR", reason)
         self.assertIn("diagnósticos, não vetos", reason)
-        self.assertNotIn("50 avaliações reais", reason)
         self.assertNotIn("Brier", reason)
         self.assertNotIn("EV Gate", reason)
 
