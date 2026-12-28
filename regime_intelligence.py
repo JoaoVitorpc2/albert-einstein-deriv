@@ -114,6 +114,7 @@ class RegimeIntelligence:
         self.regime_agent_stats: dict[str, dict[str, Any]] = {}
         self.regime_layer_stats: dict[str, dict[str, Any]] = {}
         self.pending: dict[str, Any] | None = None
+        self.prepared_context: dict[str, Any] | None = None
         self.total_staged = 0
         self.total_resolved = 0
         self.total_unpaired = 0
@@ -423,6 +424,40 @@ class RegimeIntelligence:
             if change_score < 0.30:
                 self.alert_active = False
         return self.regime_id
+
+    def prepare_regime(
+        self,
+        seq: int,
+        history: list[int] | deque[int],
+        agent_predictions: Any,
+        base_probability: float,
+    ) -> dict[str, Any]:
+        """Detect the regime from the just-arrived tick before weighting its next forecast."""
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1 or seq <= self.last_seq:
+            raise ValueError("Sequência inválida ao preparar o regime RIA.")
+        if isinstance(self.prepared_context, dict) and int(self.prepared_context.get("seq", 0)) == seq:
+            return dict(self.prepared_context)
+        digits = [int(value) for value in list(history)[-1000:]]
+        if any(value < 0 or value > 9 for value in digits):
+            raise ValueError("RIA recebeu histórico inválido ao preparar o regime.")
+        agents = self._clean_agents(agent_predictions)
+        probability = (
+            _clamp(float(base_probability))
+            if _finite(base_probability) and 0.0 <= float(base_probability) <= 1.0
+            else 0.5
+        )
+        diagnostics = self._diagnostics(digits, agents, probability)
+        if seq != self.last_seq + 1:
+            # Um intervalo sem ticks nunca pode contar como confirmação consecutiva.
+            self.alert_candidate_streak = 0
+        regime_id = self._update_regime(seq, float(diagnostics["change_score"]))
+        self.history_tail = deque(digits, maxlen=1000)
+        self.prepared_context = {
+            "seq": int(seq),
+            "regime_id": regime_id,
+            "diagnostics": diagnostics,
+        }
+        return dict(self.prepared_context)
 
     @staticmethod
     def _stats_brier(stats: Any) -> tuple[float, int]:
@@ -744,8 +779,23 @@ class RegimeIntelligence:
             # Pontua a base do Professor, não o próprio overlay do RIA.
             "ensemble": _clamp(float(base_layer_probability)),
         }
-        diagnostics = self._diagnostics(digits, agents, ensemble_p)
-        regime_id = self._update_regime(seq, float(diagnostics["change_score"]))
+        prepared = (
+            self.prepared_context
+            if isinstance(self.prepared_context, dict)
+            and int(self.prepared_context.get("seq", 0)) == seq
+            else None
+        )
+        if prepared is not None:
+            diagnostics = prepared["diagnostics"]
+            regime_id = str(prepared["regime_id"])
+            self.prepared_context = None
+        else:
+            if isinstance(self.prepared_context, dict):
+                self.prepared_context = None
+            diagnostics = self._diagnostics(digits, agents, ensemble_p)
+            if seq != self.last_seq + 1:
+                self.alert_candidate_streak = 0
+            regime_id = self._update_regime(seq, float(diagnostics["change_score"]))
         self.history_tail = deque(digits, maxlen=1000)
 
         self.pending = {
@@ -938,6 +988,7 @@ class RegimeIntelligence:
         return {"type": "NO_PENDING_FORECAST", "reason": str(reason)[:80]}
 
     def begin_sequence_epoch(self, reason: str = "HISTORICAL_RESYNC") -> dict[str, Any]:
+        self.prepared_context = None
         discarded = self.discard_pending(reason)
         self.sequence_epochs += 1
         self.last_seq = 0
