@@ -89,19 +89,35 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertFalse(after["influence_enabled"])
 
     def test_median_vs_mean_comparison_reaches_250_paired_oos_samples(self):
-        core_values = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
-        agents = _agents_18(0.7)
-        for index, row in enumerate(item for item in agents if item["group"] == "core"):
-            row["p_even"] = core_values[index]
-            row["vote"] = "EVEN" if core_values[index] > 0.5 else "ODD"
+        even_patterns = [
+            [0.55, 0.56, 0.57, 0.58, 0.01, 0.02],
+            [0.70, 0.71, 0.72, 0.73, 0.05, 0.06],
+            [0.62, 0.63, 0.64, 0.65, 0.00, 0.01],
+            [0.58, 0.59, 0.60, 0.61, 0.02, 0.03],
+            [0.68, 0.69, 0.70, 0.71, 0.03, 0.04],
+        ]
+        odd_patterns = [
+            [0.45, 0.44, 0.43, 0.42, 0.99, 0.98],
+            [0.30, 0.31, 0.32, 0.33, 0.99, 0.98],
+            [0.38, 0.37, 0.36, 0.35, 1.00, 0.99],
+            [0.42, 0.41, 0.40, 0.39, 0.98, 0.99],
+            [0.32, 0.33, 0.34, 0.35, 0.99, 0.98],
+        ]
         records = []
         for index in range(250):
             seq = index * 2 + 1
+            is_even = index % 2 == 0
+            pattern = (index // 2) % 5
+            core_values = (even_patterns if is_even else odd_patterns)[pattern]
+            agents = _agents_18(0.7)
+            for agent_index, row in enumerate(item for item in agents if item["group"] == "core"):
+                row["p_even"] = core_values[agent_index]
+                row["vote"] = "EVEN" if core_values[agent_index] > 0.5 else "ODD"
             records.append({
                 "forecast_id": f"median-control-{index:04d}",
                 "seq": seq,
                 "target_seq": seq + 1,
-                "actual_digit": 2,
+                "actual_digit": 2 if is_even else 3,
                 "context_key": "synthetic-paired-control",
                 "agent_predictions": deepcopy_agents(agents),
             })
@@ -119,6 +135,15 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertEqual(comparison["paired_evidence_status"], "MEDIAN_LOWER_BRIER_SUPPORTED")
         self.assertFalse(comparison["influence_enabled"])
         self.assertEqual(comparison["decision_effect"], "DIAGNOSTIC_ONLY")
+
+    def test_hac_interval_does_not_claim_evidence_for_zero_variance_differences(self):
+        from prequential_arena import _newey_west_mean_interval
+
+        interval = _newey_west_mean_interval([0.125] * 250, max_lag=10)
+        self.assertTrue(interval["degenerate_variance"])
+        self.assertIsNone(interval["standard_error"])
+        self.assertIsNone(interval["lower_95"])
+        self.assertIsNone(interval["upper_95"])
 
     def test_median_vs_mean_comparison_survives_arena_state_round_trip(self):
         arena = PrequentialArena(expected_agent_count=18)
