@@ -100,7 +100,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS runner_events", backend)
         self.assertIn("since_event_seq: int = Field(default=0, ge=0)", backend)
         self.assertIn('"event_seq": event_seq', backend)
-        self.assertIn('"events": synced_events', backend)
+        self.assertIn('session_state["events"] = synced_events', backend)
+        self.assertIn('"persisted_event_seq": persisted_event_seq', backend)
 
     def test_professor_exposes_operation_level_prequential_learning(self):
         self.assertIn("operationPrequential=trades.operation_prequential||{}", UI)
