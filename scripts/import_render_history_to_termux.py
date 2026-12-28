@@ -212,6 +212,11 @@ def run_import(source_url: str) -> dict[str, object]:
                     imported += connection.total_changes - before
                     batch.clear()
 
+            if read_count != source_count:
+                raise RuntimeError(
+                    f"A leitura de {table} retornou {read_count} linhas, "
+                    f"mas a origem informou {source_count}. A transação foi cancelada."
+                )
             if batch and cursor is not None and insert_statement is not None:
                 before = connection.total_changes
                 cursor.executemany(insert_statement, batch)
