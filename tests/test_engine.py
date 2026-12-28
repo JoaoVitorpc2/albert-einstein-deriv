@@ -93,7 +93,13 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertLess(result["challenger_raw_p_even"], 0.5)
         self.assertTrue(result["challenger_alignment_guard"])
         self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.515)
-        self.assertAlmostEqual(result["p_even"], 0.515)
+        self.assertAlmostEqual(
+            result["regime_adaptation"]["base_probability"], 0.515
+        )
+        self.assertAlmostEqual(
+            result["p_even"], result["regime_adaptation"]["adjusted_probability"]
+        )
+        self.assertGreater(result["p_even"], 0.5)
         self.assertEqual(result["decision"], "EVEN")
 
     def test_quorum_signal_uses_equal_votes_and_robust_median_not_extreme_probability(self):
@@ -689,7 +695,13 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertAlmostEqual(result["combined_agents_probability_even"], 0.72, places=6)
         self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=6)
         self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.72, places=6)
-        self.assertAlmostEqual(result["p_even"], 0.60, places=6)
+        self.assertAlmostEqual(
+            result["regime_adaptation"]["base_probability"], 0.60, places=12
+        )
+        self.assertAlmostEqual(
+            result["p_even"], result["regime_adaptation"]["adjusted_probability"], places=12
+        )
+        self.assertNotAlmostEqual(result["p_even"], 0.60, places=6)
         self.assertEqual(result["professor"]["active_model"], "baseline")
         self.assertEqual(result["decision"], "EVEN")
         self.assertEqual(result["shadow_active"], 12)
@@ -698,7 +710,7 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertEqual(result["votes_even"], 4)
         self.assertEqual(result["votes_odd"], 2)
 
-    def test_shadow_agents_and_council_only_influence_oos_challenger(self):
+    def test_shadow_agents_drive_ria_overlay_while_challenger_stays_unpromoted(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         session.council.n = main.MIN_EVALUATIONS
         session.council.forward = lambda features: 0.99
@@ -737,7 +749,13 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=12)
         self.assertGreater(result["professor"]["challenger_p_even"], 0.60)
         self.assertEqual(result["professor"]["active_model"], "baseline")
-        self.assertAlmostEqual(result["p_even"], 0.60, places=12)
+        self.assertAlmostEqual(
+            result["regime_adaptation"]["base_probability"], 0.60, places=12
+        )
+        self.assertAlmostEqual(
+            result["p_even"], result["regime_adaptation"]["adjusted_probability"], places=12
+        )
+        self.assertNotAlmostEqual(result["p_even"], 0.60, places=6)
         self.assertAlmostEqual(result["council_weight"], 0.35, places=12)
         self.assertEqual(result["decision"], "EVEN")
 
