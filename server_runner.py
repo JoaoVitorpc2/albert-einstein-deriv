@@ -273,6 +273,7 @@ class DemoRunner:
     async def update(self, status: str, *, error: str | None = None, desired_state: str | None = None) -> None:
         if not self.session:
             return
+        self._sync_active_contract_state()
         worker_state = self.session.get("state", {})
         worker_state = worker_state if isinstance(worker_state, dict) else {}
         persisted_event_seq = int(worker_state.get("persistedEventSeq", 0) or 0)
@@ -290,7 +291,6 @@ class DemoRunner:
             "events": pending_events,
             "tickTelemetryHistory": pending_telemetry,
         }
-        self._sync_active_contract_state()
         payload: dict[str, Any] = {
             "runner_id": self.session["runner_id"],
             "worker_id": WORKER_ID,
@@ -1043,6 +1043,33 @@ class DemoRunner:
             event_at=prediction_epoch,
         )
         await self.update("BUYING")
+        # A persistência do estado pode demorar. Se um tick mais novo chegou
+        # durante esse I/O, a ordem antiga não pode ser enviada atrasada.
+        if (
+            self.desired_state != "RUNNING"
+            or self.seq != prediction_seq
+            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
+                != self.latest_received_tick_counter
+        ):
+            pending_requests.pop(str(prediction_seq), None)
+            state["buyUncertain"] = any(
+                bool(item.get("uncertain"))
+                for item in pending_requests.values() if isinstance(item, dict)
+            )
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada descartada: o sinal deixou de pertencer ao tick atual antes do envio à Deriv.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                timing=meta.get("timing"),
+                event_at=prediction_epoch,
+            )
+            status_after_skip = (
+                "CONTRACT_OPEN" if self.has_open_contracts()
+                else "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+            )
+            await self.update(status_after_skip)
+            return
 
         try:
             purchased = await self.connection.request({
