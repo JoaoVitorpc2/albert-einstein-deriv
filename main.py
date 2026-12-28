@@ -2168,12 +2168,18 @@ class NeuralSession:
 
     def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
         # Cada camada do RIA só recebe o rótulo após o sucessor exato da previsão congelada.
-        regime_resolution = (
-            self.regime_intelligence.resolve_pending(int(current_seq), int(digit))
-            if current_seq is not None else None
-        )
-        if regime_resolution is not None:
-            self.auditor.last_regime_feedback = self.regime_intelligence.snapshot()
+        regime_resolution = None
+        if current_seq is not None:
+            try:
+                regime_resolution = self.regime_intelligence.resolve_pending(
+                    int(current_seq), int(digit)
+                )
+                if regime_resolution is not None:
+                    self.auditor.last_regime_feedback = self.regime_intelligence.snapshot()
+            except (ArithmeticError, OverflowError, ValueError, TypeError, KeyError, AttributeError):
+                # O Sentinela e observador; uma falha nunca interrompe o treino
+                # dos 18 agentes, o cálculo do ensemble ou o tick principal.
+                self.regime_intelligence.discard_pending("RIA_RESOLUTION_ERROR")
         # O rótulo só é revelado após a previsão; a Arena exige o tick sucessor exato.
         self.digit_analyst.resolve(int(digit))
         try:
@@ -2470,13 +2476,22 @@ class NeuralSession:
                 teacher_detail.get("agent_predictions", [])
                 if isinstance(teacher_detail, dict) else []
             )
-            regime_report = self.regime_intelligence.stage_forecast(
-                int(seq),
-                list(self.history),
-                live_agent_predictions,
-                float(ensemble.get("p_even", 0.5)),
-                str(ensemble.get("decision", "WAIT")),
-            )
+            try:
+                regime_report = self.regime_intelligence.stage_forecast(
+                    int(seq),
+                    list(self.history),
+                    live_agent_predictions,
+                    float(ensemble.get("p_even", 0.5)),
+                    str(ensemble.get("decision", "WAIT")),
+                )
+            except (ArithmeticError, OverflowError, ValueError, TypeError, KeyError, AttributeError) as ria_error:
+                self.regime_intelligence.discard_pending("RIA_STAGE_ERROR")
+                regime_report = self.regime_intelligence.snapshot()
+                regime_report["status"] = "RIA_ERROR"
+                regime_report["last_error"] = str(ria_error)[:160]
+                regime_report["monitoring_active"] = True
+                regime_report["decision_effect"] = "DIAGNOSTIC_ONLY"
+                regime_report["influence_enabled"] = False
             agent_feedback = regime_report.get("agent_feedback", {})
             if isinstance(teacher_detail, dict):
                 for agent_row in live_agent_predictions if isinstance(live_agent_predictions, list) else []:
