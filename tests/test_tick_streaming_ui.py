@@ -57,10 +57,9 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function clearForecastLogsVisually(){"):
             self.html.index("function updateSavedForecastsFromTick(result){")
         ]
-        render = self.html[
-            self.html.index("function renderSavedForecasts(items,total,persistence){"):
-            self.html.index("function correlationTone(", self.html.index("function renderSavedForecasts(items,total,persistence){"))
-        ]
+        render_start = self.html.index("function renderSavedForecasts(items,total,persistence){")
+        render_end = self.html.index("function applyNeuralSnapshot(", render_start)
+        render = self.html[render_start:render_end]
         self.assertIn('id="clearForecastLogs"', self.html)
         self.assertIn("clearForecastLogs').addEventListener", self.html)
         self.assertIn("state.forecastVisualClearThroughSeq", clear)
