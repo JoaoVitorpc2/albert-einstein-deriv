@@ -733,12 +733,16 @@ class RegimeIntelligence:
             0.05, 0.95,
         )
 
+        base_layer_probability = policy_snapshot.get("base_probability", ensemble_p)
+        if not _finite(base_layer_probability) or not 0.0 <= float(base_layer_probability) <= 1.0:
+            base_layer_probability = ensemble_p
         layer_forecasts = {
             "parity": parity_p,
             "digit_distribution": distribution_p,
             "transition": transition_p,
             "consensus": _clamp(consensus_p),
-            "ensemble": ensemble_p,
+            # Pontua a base do Professor, não o próprio overlay do RIA.
+            "ensemble": _clamp(float(base_layer_probability)),
         }
         diagnostics = self._diagnostics(digits, agents, ensemble_p)
         regime_id = self._update_regime(seq, float(diagnostics["change_score"]))
