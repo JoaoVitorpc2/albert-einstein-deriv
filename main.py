@@ -4084,9 +4084,10 @@ class NeuralRegistry:
                 # A verdade do prequential vem do forecast congelado no banco,
                 # nunca de probabilidades/agentes reenviados pelo navegador.
                 frozen_agents: list[dict[str, Any]] | None = None
-                authoritative_context = context_key
-                authoritative_probability = prediction_probability
-                authoritative_votes = votes_for
+                authoritative_context = context_key or "unknown"
+                # Sem forecast persistido e conferido, não pontua probabilidade enviada pelo cliente.
+                authoritative_probability = None
+                authoritative_votes = None
                 forecast_snapshot_status = "FORECAST_SNAPSHOT_UNAVAILABLE"
                 if forecast_id:
                     forecast_row = self.db.execute(
