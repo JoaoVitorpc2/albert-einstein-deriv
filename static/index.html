@@ -2380,6 +2380,114 @@
     return state.neuralQueue;
   }
 
+  function reconcilePendingBuyStatement(ws=state.ws){
+    const pending=state.pendingBuyMeta;
+    if(!pending||state.mode!=="demo"||!ws||state.ws!==ws||ws.readyState!==WebSocket.OPEN)return false;
+    if(pending.statementReqId!==null&&pending.statementReqId!==undefined)return false;
+    const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const appId=String(pending.appId||state.demoAuth?.appId||"");
+    if(sentAtEpoch===null||!appId){
+      pauseBot("Não foi possível identificar com segurança a tentativa de compra pendente. Nenhuma nova entrada será permitida.");
+      addLog("Compra sem confirmação: faltam o horário ou App ID para conciliar com o extrato da Deriv.","warn");
+      return false;
+    }
+    const reqId=nextId();
+    pending.statementReqId=reqId;
+    pending.uncertain=true;
+    pending.reconciliationAttempts=(Number(pending.reconciliationAttempts)||0)+1;
+    persistMartingaleState();
+    const sent=send({
+      statement:1,
+      action_type:"buy",
+      date_from:Math.max(0,Math.floor(sentAtEpoch)-10),
+      date_to:Math.floor(Date.now()/1000)+5,
+      description:1,
+      limit:999,
+      req_id:reqId
+    });
+    if(!sent){
+      pending.statementReqId=null;
+      persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(ws),2500);
+      return false;
+    }
+    addLog("Conferindo o extrato oficial da Deriv para localizar uma compra cuja confirmação WebSocket foi perdida.","warn");
+    return true;
+  }
+
+  function handlePendingBuyStatement(data){
+    const pending=state.pendingBuyMeta;
+    if(!pending||String(data?.req_id)!==String(pending.statementReqId))return false;
+    pending.statementReqId=null;
+    const transactions=data.statement&&Array.isArray(data.statement.transactions)
+      ?data.statement.transactions:[];
+    const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const nowEpoch=Math.floor(Date.now()/1000);
+    const expectedAmount=Number(pending.amount);
+    const expectedAppId=String(pending.appId||state.demoAuth?.appId||"");
+    const expectedSymbol=String(pending.symbol||state.symbol).toUpperCase();
+    const expectedDirection=pending.type==="DIGITEVEN"?"DIGITEVEN":"DIGITODD";
+    const inTimeWindow=tx=>{
+      const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
+      return at!==null&&sentAtEpoch!==null&&at>=sentAtEpoch-10&&at<=Math.max(sentAtEpoch+90,nowEpoch+5);
+    };
+    const sameApp=tx=>String(tx?.app_id??"")===expectedAppId;
+    const sameAmount=tx=>{
+      const amount=Math.abs(Number(tx?.amount));
+      return Number.isFinite(amount)&&Number.isFinite(expectedAmount)&&Math.abs(amount-expectedAmount)<=0.0100001;
+    };
+    const buyRows=transactions.filter(tx=>String(tx?.action_type||"").toLowerCase()==="buy"
+      &&Boolean(tx?.contract_id)&&sameApp(tx)&&sameAmount(tx)&&inTimeWindow(tx));
+    const strictMatches=buyRows.filter(tx=>{
+      const shortcode=String(tx.shortcode||"").toUpperCase();
+      const descriptor=[
+        shortcode,String(tx.longcode||"").toUpperCase(),
+        String(tx.contract_type||"").toUpperCase(),
+        String(tx.underlying_symbol||tx.symbol||"").toUpperCase()
+      ].join(" ");
+      return descriptor.includes(expectedSymbol)&&descriptor.includes(expectedDirection);
+    });
+    if(strictMatches.length===1){
+      const tx=strictMatches[0];
+      const contractId=String(tx.contract_id);
+      const purchaseEpoch=positiveDerivEpoch(tx.transaction_time??tx.purchase_time);
+      addLog("Compra localizada no extrato da Deriv após perda da confirmação WebSocket. Contrato "+contractId+" será acompanhado; nenhuma nova compra será enviada.");
+      handleBuy({
+        req_id:pending.buyReqId,
+        buy:{
+          contract_id:tx.contract_id,
+          buy_price:Math.abs(Number(tx.amount)),
+          purchase_time:purchaseEpoch,
+          start_time:positiveDerivEpoch(tx.start_time)||purchaseEpoch,
+          shortcode:tx.shortcode||null,
+          transaction_id:tx.transaction_id||null
+        }
+      });
+      return true;
+    }
+    if(strictMatches.length>1||buyRows.length>0){
+      const reason=strictMatches.length>1
+        ?"O extrato retornou mais de uma compra compatível com a tentativa pendente."
+        :"Há compras com valor e horário compatíveis, mas sem identificação inequívoca de ativo/direção no extrato.";
+      pauseBot(reason+" A tentativa ficará bloqueada para evitar abrir um segundo contrato.");
+      addLog(reason+" Verifique o extrato e o contrato antes de retomar o automático.","warn");
+      persistMartingaleState();
+      return false;
+    }
+    if(Number(pending.reconciliationAttempts||0)<2){
+      addLog("Primeira consulta ao extrato sem compra correspondente. Repetindo a conferência antes de liberar novas entradas.","warn");
+      persistMartingaleState();
+      setTimeout(()=>reconcilePendingBuyStatement(),1500);
+      return false;
+    }
+    state.pendingBuyMeta=null;
+    persistMartingaleState();
+    releaseDerivTradeReservation();
+    addLog("Duas consultas ao extrato da Deriv não encontraram compra correspondente (App ID, stake, ativo/direção e horário). A tentativa foi descartada; o sinal antigo não será reenviado.");
+    maybeResumeAutoAfterNeuralSync();
+    return true;
+  }
+
   function maybeResumeAutoAfterNeuralSync(){
     if(!state.autoResumeAfterNeuralRecovery||state.paused||state.manualDisconnect)return false;
     if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.pendingBuyMeta||state.activeContract||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
@@ -2736,6 +2844,7 @@
       startConnectionKeepalive(ws);
       requestFeed();
       if(mode==='demo'&&state.activeContract)subscribeActiveContract();
+      if(mode==='demo'&&state.pendingBuyMeta)setTimeout(()=>{if(state.ws===ws)reconcilePendingBuyStatement(ws);},1000);
     };
     ws.onmessage=(event)=>{
       if(state.ws!==ws)return;
@@ -2778,7 +2887,13 @@
         }
         return;
       }
-      if(data.msg_type==='proposal'&&state.pendingProposal){handleProposal(data);return;}
+      if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id)===String(state.pendingBuyMeta.statementReqId)){
+        handlePendingBuyStatement(data);return;
+      }
+      if(data.msg_type==='proposal'&&state.pendingProposal){
+        if(String(data.req_id)!==String(state.pendingProposal.proposalReqId))return;
+        handleProposal(data);return;
+      }
       if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
         const contractId=String(data.proposal_open_contract.contract_id||state.activeContract||'');
@@ -2807,6 +2922,12 @@
       }
       state.ws=null;clearConnectionTimers();
       state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+      if(state.pendingBuyMeta){
+        state.pendingBuyMeta.uncertain=true;
+        state.pendingBuyMeta.statementReqId=null;
+        persistMartingaleState();
+        addLog('A conexão caiu após o envio de uma compra sem confirmação. A tentativa foi preservada e será conciliada no extrato antes de permitir outra entrada.','warn');
+      }
       releaseDerivTradeReservation();
       setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
