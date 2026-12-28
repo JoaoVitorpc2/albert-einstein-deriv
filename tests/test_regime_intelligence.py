@@ -40,7 +40,7 @@ class RegimeIntelligenceTests(unittest.TestCase):
     def test_all_six_layers_are_frozen_then_scored_only_by_successor(self):
         ria = RegimeIntelligence("R_10")
         agents = agent_rows(0.8)
-        report = ria.stage_forecast(10, [2, 4, 6, 8, 1], agents, 0.8, "EVEN")
+        report = ria.stage_forecast(10, [2, 4, 6, 8, 1], agents, 0.8, "WAIT")
 
         self.assertEqual(
             set(report["layers"]["live_forecasts"]),
@@ -62,6 +62,7 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(ria.layer_stats["parity"]["n"], 1)
         self.assertEqual(ria.layer_stats["ensemble"]["n"], 1)
         self.assertEqual(ria.layer_stats["ensemble_reliability"]["n"], 1)
+        self.assertTrue(resolution["layers"]["ensemble_reliability"]["scored"])
         self.assertEqual(ria.agent_stats["core:10"]["n"], 1)
         self.assertEqual(ria.agent_stats["core:10"]["correct"], 1)
         self.assertEqual(ria.total_resolved, 1)
