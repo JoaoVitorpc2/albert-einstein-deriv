@@ -80,7 +80,7 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertIsNone(timed_event["details"]["timing"]["persistence_ms"])
         state["events"] = state["events"][-1:]
         restored = runner.state_defaults()
-        self.assertEqual(restored["eventSeq"], 3)
+        self.assertEqual(restored["eventSeq"], 4)
         self.assertEqual(len(restored["events"]), 1)
 
     def test_demo_detection_does_not_accept_real_account(self):
@@ -161,6 +161,11 @@ class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
             "state": {
                 "eventSeq": 1,
                 "persistedEventSeq": 1,
+                "persistedTelemetrySeq": 9,
+                "tickTelemetryHistory": [
+                    {"forecast_id": "f9", "seq": 9, "timing": {"model_ms": 1.0}},
+                    {"forecast_id": "f10", "seq": 10, "timing": {"model_ms": 2.0}},
+                ],
                 "events": [
                     {"id": 1, "type": "PREDICTION"},
                     {"id": 2, "type": "ENTRY_SUBMITTED"},
@@ -174,7 +179,7 @@ class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
             captured["path"] = path
             captured["payload"] = payload
             captured["internal"] = internal
-            return {"ok": True, "persisted_event_seq": 3}
+            return {"ok": True, "persisted_event_seq": 3, "persisted_telemetry_seq": 10}
 
         runner.api_post = fake_api_post
         await runner.update("RUNNING")
@@ -186,6 +191,11 @@ class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
             [2, 3],
         )
         self.assertEqual(runner.session["state"]["persistedEventSeq"], 3)
+        self.assertEqual(
+            captured["payload"]["state"]["tickTelemetryHistory"],
+            [{"forecast_id": "f10", "seq": 10, "timing": {"model_ms": 2.0}}],
+        )
+        self.assertEqual(runner.session["state"]["persistedTelemetrySeq"], 10)
         self.assertEqual(runner.session["state"]["eventSeq"], 3)
 
 
