@@ -2850,6 +2850,7 @@
   function renderTickTelemetry(timing,seq){
     const data=timing&&typeof timing==='object'?timing:{};
     const interval=Number(data.deriv_tick_interval_ms);
+    const arrival=Number(data.worker_arrival_interval_ms);
     const queue=Number(data.queue_wait_ms??data.worker_queue_wait_ms);
     const model=Number(data.model_ms??data.model_processing_ms);
     const persist=Number(data.persistence_ms);
@@ -2859,7 +2860,8 @@
     const format=value=>Number.isFinite(value)?value.toFixed(1)+' ms':'—';
     $('neuralLatency').textContent=
       'Tick Deriv #'+String(seq||data.seq||'—')+
-      ' · intervalo epoch: '+(Number.isFinite(interval)?format(interval):'indisponível na mensagem Deriv')+
+      ' · epoch Deriv: '+(Number.isFinite(interval)?format(interval):'não enviado')+
+      ' · chegada ao worker: '+format(arrival)+
       ' · fila: '+format(queue)+
       ' · cálculo: '+format(model)+
       ' · banco: '+format(persist)+
