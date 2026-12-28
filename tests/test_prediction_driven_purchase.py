@@ -210,8 +210,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"worker_received_at": received_at', tick)
         self.assertIn("self.seq != prediction_seq", trade)
         self.assertIn("latest_received_tick_counter", trade)
-        self.assertIn("Cotação descartada: chegou um novo tick antes da compra", trade)
-        self.assertEqual(trade.count("await self.get_lease()"), 1)
+        self.assertIn('"buy": "1"', trade)
+        self.assertIn('"parameters": {', trade)
+        self.assertIn('"duration": 1', trade)
+        self.assertNotIn('"proposal": 1', trade)
+        self.assertNotIn("await self.get_lease()", trade)
 
     def test_browser_never_reuses_previous_forecast_after_settlement(self):
         settlement = source_block(
@@ -329,13 +332,43 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         method = methods[0]
         lines = RUNNER.splitlines()
         body = "\n".join(lines[method.lineno - 1:method.end_lineno])
-        self.assertIn('prediction["decision"] not in ("EVEN", "ODD")', body)
+        self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', body)
         self.assertNotIn("eligible_for_demo_trade", body)
         self.assertNotIn("expected_value_gate", body)
-        self.assertIn("if self.active_contract or state.get(\"buyUncertain\")", body)
+        self.assertNotIn("if self.active_contract or", body)
+        self.assertIn("state.get(\"buyUncertain\")", body)
+        self.assertIn("len(self.active_contracts)", body)
+        self.assertIn('pending_requests[str(prediction_seq)] = dict(meta)', body)
         self.assertIn("if float(state.get(\"pl\", 0.0)) <= -abs(max_loss)", body)
         self.assertIn("if amount > self.balance", body)
         self.assertIn('contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"', body)
+
+    def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
+        trade = source_block(
+            RUNNER,
+            "async def maybe_trade(self, result:",
+            "async def _pause_on_server",
+        )
+        settled = source_block(
+            RUNNER,
+            "async def handle_contract(self, contract:",
+            "async def main()",
+        )
+        dispatch = source_block(
+            RUNNER,
+            "async def handle_tick(",
+            "def _observe_trade_task",
+        )
+        self.assertIn('"buy": "1"', trade)
+        self.assertIn('"underlying_symbol": self.session["symbol"]', trade)
+        self.assertIn('"proposal_open_contract": 1', trade)
+        self.assertIn('self.active_contracts[contract_id] = meta', trade)
+        self.assertIn('self.active_contracts.pop(contract_id, None)', settled)
+        self.assertIn('contract.get("exit_spot_time")', settled)
+        self.assertIn('self.settling_contracts', settled)
+        self.assertIn('len(self.active_contracts) + pending_buy_count < MAX_ACTIVE_CONTRACTS', dispatch)
+        self.assertIn('len(self.trade_tasks) < MAX_PENDING_TRADE_TASKS', dispatch)
+        self.assertNotIn('and not self.active_contract', dispatch)
 
     def test_cloud_worker_retains_statistical_eligibility_as_diagnostic_metadata(self):
         self.assertIn('"eligible": bool(result.get("eligible_for_demo_trade"))', RUNNER)
