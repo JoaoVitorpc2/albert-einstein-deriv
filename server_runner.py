@@ -194,7 +194,9 @@ class DemoRunner:
         self.last_control_poll = 0.0
         self.last_tick_at = 0.0
         self.seq = 0
-        self.pip_size = 2
+        self.pip_size: int | None = None
+        self.last_deriv_epoch: int | None = None
+        self.last_deriv_tick_id: str | None = None
         self.balance: float | None = None
         self.currency: str | None = None
         self.active_contract: str | None = None
@@ -430,7 +432,17 @@ class DemoRunner:
         }, timeout=25.0)
         history = history_response.get("history", {})
         prices = history.get("prices", []) if isinstance(history, dict) else []
-        self.pip_size = int(finite_number(history_response.get("pip_size") or history.get("pip_size")) or 2)
+        history_times = history.get("times", []) if isinstance(history, dict) else []
+        reported_pip_size = finite_number(history_response.get("pip_size"))
+        if reported_pip_size is None or not reported_pip_size.is_integer():
+            raise RunnerError("A Deriv não informou pip_size válido no histórico; o worker não vai inventar a precisão da cotação.")
+        self.pip_size = int(reported_pip_size)
+        self.last_deriv_epoch = (
+            int(finite_number(history_times[-1]))
+            if isinstance(history_times, list) and history_times
+            and finite_number(history_times[-1]) is not None else None
+        )
+        self.last_deriv_tick_id = None
         digits = [
             value for value in (last_digit_from_quote(price, self.pip_size) for price in prices)
             if value is not None
@@ -533,20 +545,76 @@ class DemoRunner:
     async def handle_tick(self, tick: dict[str, Any]) -> None:
         if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
             return
+
+        # pip_size é o único campo garantido no objeto tick da API Deriv.
+        # epoch e id são opcionais; quando a Deriv os fornece, servem para
+        # identificar duplicatas e medir o intervalo real da fonte.
         reported_precision = finite_number(tick.get("pip_size"))
-        if reported_precision is not None:
-            self.pip_size = int(max(0, min(10, reported_precision)))
-        digit = last_digit_from_quote(tick.get("quote"), self.pip_size)
-        if digit is None:
+        if reported_precision is None or not reported_precision.is_integer():
+            raise RunnerError("Tick da Deriv sem pip_size inteiro válido; cálculo de último dígito interrompido.")
+        self.pip_size = int(reported_precision)
+
+        tick_id_value = tick.get("id")
+        tick_id = str(tick_id_value) if tick_id_value is not None else None
+        epoch_value = finite_number(tick.get("epoch"))
+        deriv_epoch = int(epoch_value) if epoch_value is not None and epoch_value.is_integer() else None
+
+        if tick_id and tick_id == self.last_deriv_tick_id:
             return
-        self.last_tick_at = time.time()
+        if deriv_epoch is not None and self.last_deriv_epoch is not None:
+            if deriv_epoch <= self.last_deriv_epoch:
+                return
+            tick_interval_ms = float(deriv_epoch - self.last_deriv_epoch) * 1000.0
+        else:
+            tick_interval_ms = None
+
+        quote = finite_number(tick.get("quote"))
+        if quote is None:
+            raise RunnerError("Tick da Deriv sem quote numérica; nenhuma previsão foi criada.")
+        digit = last_digit_from_quote(quote, self.pip_size)
+        if digit is None:
+            raise RunnerError("Não foi possível extrair o último dígito usando pip_size da Deriv.")
+
+        received_at = time.time()
+        received_monotonic = time.perf_counter()
+        self.last_tick_at = received_at
+        if deriv_epoch is not None:
+            self.last_deriv_epoch = deriv_epoch
+        if tick_id:
+            self.last_deriv_tick_id = tick_id
+
         self.seq += 1
+        api_started = time.perf_counter()
         result = await self.api_post("/api/neural/tick", {
             "client_id": self.session["client_id"],
             "symbol": self.session["symbol"],
             "seq": self.seq,
             "digit": digit,
-        })
+            "runner_id": self.session["runner_id"],
+            "deriv_epoch": deriv_epoch,
+            "deriv_tick_id": tick_id,
+            "worker_received_at": received_at,
+            "worker_tick_interval_ms": tick_interval_ms,
+        }, internal=True)
+        api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
+        prediction_ready_at = time.time()
+        server_timing = result.get("tick_timing") if isinstance(result.get("tick_timing"), dict) else {}
+        telemetry = {
+            "seq": self.seq,
+            "deriv_epoch": deriv_epoch,
+            "deriv_tick_id": tick_id,
+            "deriv_tick_interval_ms": round(tick_interval_ms, 2) if tick_interval_ms is not None else None,
+            "api_round_trip_ms": round(api_round_trip_ms, 2),
+            "worker_to_server_ms": server_timing.get("worker_to_server_ms"),
+            "lock_wait_ms": result.get("lock_wait_ms"),
+            "model_ms": result.get("model_processing_ms"),
+            "persistence_ms": result.get("persistence_ms"),
+            "server_total_ms": result.get("server_processing_ms"),
+            "received_at": received_at,
+            "prediction_ready_at": prediction_ready_at,
+            "worker_processing_ms": round((time.perf_counter() - received_monotonic) * 1000.0, 2),
+        }
+        self.session["state"]["lastTickTelemetry"] = telemetry
         ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
         decision = str(ensemble.get("decision", "WAIT"))
         prediction = {
@@ -565,21 +633,9 @@ class DemoRunner:
         }
         state = self.session["state"]
         state["lastPrediction"] = prediction
-        # Cada tick processado gera seu próprio evento de previsão, sem
-        # temporizador ou amostragem artificial de 2 segundos.
-        self.record_event(
-            "PREDICTION",
-            f"Previsão {decision} no tick {self.seq}.",
-            seq=self.seq,
-            forecast_id=prediction.get("forecastId"),
-            decision=decision,
-            p_even=prediction.get("pEven"),
-            p_odd=prediction.get("pOdd"),
-            votes_even=prediction.get("votesEven"),
-            votes_odd=prediction.get("votesOdd"),
-        )
-        # A análise de cada tick permanece em ordem, mas a cotação/compra roda
-        # em tarefa separada para não bloquear a leitura dos próximos ticks.
+        # Previsões permanecem no histórico neural, não no diário de compras.
+        # O diário de eventos fica reservado a compras e liquidações.
+        # O detalhe de latência de cada previsão segue pelo canal WebSocket ao painel.
         if (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
