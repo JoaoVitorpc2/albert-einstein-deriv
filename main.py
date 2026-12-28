@@ -2950,11 +2950,13 @@ class NeuralSession:
             session.prequential_arena.discard_pending("ARCHITECTURE_MIGRATION")
 
         stored_ensemble_policy = max(1, int(data.get("ensemble_policy_version", 1) or 1))
-        if compatible and stored_ensemble_policy != ENSEMBLE_POLICY_VERSION:
+        if session.architecture_migrated or stored_ensemble_policy != ENSEMBLE_POLICY_VERSION:
             # O modelo-base mudou de uma mistura 60/20/20 para seis agentes
             # principais de pesos iguais. Evidência pareada da política antiga
             # não pode promover o Challenger na política nova.
             pending = session.ensemble_pending
+            if not isinstance(pending, dict):
+                pending = data.get("ensemble_pending")
             session.policy_interrupted_forecast_id = (
                 str(pending.get("forecast_id")) if isinstance(pending, dict)
                 and pending.get("forecast_id") else None
