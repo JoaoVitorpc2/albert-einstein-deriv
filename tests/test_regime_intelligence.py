@@ -142,6 +142,38 @@ class RegimeIntelligenceTests(unittest.TestCase):
             if seq < 399:
                 ria.resolve_pending(seq + 1, rng.randrange(10))
 
+    def test_seed_history_is_analysed_without_fake_prequential_feedback(self):
+        ria = RegimeIntelligence("R_10")
+        history = [index % 10 for index in range(100)]
+        bootstrap = ria.synchronize_history(history)
+        report = ria.snapshot()
+
+        self.assertTrue(bootstrap["monitoring_active"])
+        self.assertFalse(bootstrap["prequential_training_from_seed"])
+        self.assertEqual(report["history_samples"], 100)
+        self.assertEqual(report["status"], "HISTORICAL_CONTEXT_READY")
+        self.assertEqual(report["prequential"]["resolved"], 0)
+        self.assertIsNone(report["prequential"]["pending_seq"])
+        self.assertEqual(ria.layer_stats["ensemble"]["n"], 0)
+
+    def test_ria_failure_cannot_block_core_neural_tick(self):
+        session = main.NeuralSession(
+            "ria-failure-isolation", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+
+        def broken_stage(*args, **kwargs):
+            raise RuntimeError("synthetic RIA failure")
+
+        session.regime_intelligence.stage_forecast = broken_stage
+        result = session.process_tick(1, 6)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["math_guard"]["ok"])
+        self.assertEqual(result["regime_intelligence"]["status"], "RIA_ERROR")
+        self.assertEqual(result["regime_intelligence"]["decision_effect"], "DIAGNOSTIC_ONLY")
+
     def test_neural_session_exposes_ria_and_scores_exact_next_tick(self):
         session = main.NeuralSession(
             "ria-integration-test", "R_10",
@@ -160,6 +192,7 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertEqual(ria["prequential"]["pending_seq"], 2)
         self.assertEqual(ria["layers"]["parity"]["samples"], 1)
         self.assertEqual(ria["layers"]["ensemble"]["samples"], 1)
+        self.assertEqual(ria["layers"]["ensemble_reliability"]["samples"], 1)
         self.assertIn("core:10", ria["agent_feedback"])
         self.assertIn("regime_intelligence", second["professor"])
 
