@@ -80,18 +80,55 @@ def psql_text(env: dict[str, str], sql: str) -> str:
     return completed.stdout.strip()
 
 
-def source_table_count(env: dict[str, str], table: str) -> int | None:
+def sql_text_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def source_client_candidates(env: dict[str, str], limit: int = 25) -> list[dict[str, object]]:
+    sql = f"""SELECT row_to_json(candidate)::text
+              FROM (
+                  SELECT client_id, COUNT(*) AS forecast_count,
+                         STRING_AGG(DISTINCT symbol, ', ' ORDER BY symbol) AS symbols,
+                         MAX(created_at) AS latest
+                  FROM public.forecasts
+                  GROUP BY client_id
+                  ORDER BY COUNT(*) DESC, MAX(created_at) DESC
+                  LIMIT {max(1, min(100, int(limit)))}
+              ) AS candidate;"""
+    output = psql_text(env, sql)
+    candidates = []
+    for line in output.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("client_id"):
+            candidates.append(item)
+    return candidates
+
+
+def source_table_count(env: dict[str, str], table: str, client_id: str) -> int | None:
     exists = psql_text(env, f"SELECT to_regclass('public.{table}') IS NOT NULL;")
     if exists.lower() not in {"t", "true"}:
         return None
-    return int(psql_text(env, f"SELECT COUNT(*) FROM public.{table};") or "0")
+    client_filter = sql_text_literal(client_id)
+    return int(
+        psql_text(
+            env,
+            f"SELECT COUNT(*) FROM public.{table} WHERE client_id={client_filter};",
+        ) or "0"
+    )
 
 
-def stream_source_rows(env: dict[str, str], table: str, sort_column: str):
-    # The table and sort-column names are constants from TABLES, never user input.
+def stream_source_rows(
+    env: dict[str, str], table: str, sort_column: str, client_id: str
+):
+    # The table and sort-column names are constants; client_id is SQL-escaped.
+    client_filter = sql_text_literal(client_id)
     sql = (
         f"COPY (SELECT row_to_json(source_row)::text "
         f"FROM public.{table} AS source_row "
+        f"WHERE source_row.client_id={client_filter} "
         f"ORDER BY source_row.{sort_column} NULLS FIRST) TO STDOUT"
     )
     process = subprocess.Popen(
@@ -162,7 +199,7 @@ def configure_termux_paths() -> None:
         os.environ["NEURAL_DB_PATH"] = str(DATA_DIR / "predictions.sqlite3")
 
 
-def run_import(source_url: str) -> dict[str, object]:
+def run_import(source_url: str, client_id: str) -> dict[str, object]:
     configure_termux_paths()
     try:
         import main
@@ -182,14 +219,21 @@ def run_import(source_url: str) -> dict[str, object]:
 
     # Confirma a autenticação antes de criar/alterar qualquer dado local.
     psql_text(env, "SELECT 1;")
+    available_ids = {
+        str(item["client_id"])
+        for item in source_client_candidates(env, limit=100)
+    }
+    if client_id not in available_ids:
+        raise ValueError("O identificador escolhido não foi encontrado na tabela forecasts do Render.")
     result: dict[str, object] = {
         "backup": str(backup_path),
         "database": str(database_path),
         "tables": {},
+        "client_id": client_id,
     }
 
     for table, sort_column, conflict_keys in TABLES:
-        source_count = source_table_count(env, table)
+        source_count = source_table_count(env, table, client_id)
         if source_count is None:
             result["tables"][table] = {"source": "not_found", "imported": 0}
             continue
@@ -208,7 +252,7 @@ def run_import(source_url: str) -> dict[str, object]:
 
         connection.execute("BEGIN IMMEDIATE")
         try:
-            for row in stream_source_rows(env, table, sort_column):
+            for row in stream_source_rows(env, table, sort_column, client_id):
                 read_count += 1
                 if insert_statement is None:
                     target_columns = [column for column in local_cols if column in row]
@@ -275,7 +319,31 @@ def main_cli() -> int:
         return 2
 
     try:
-        result = run_import(source_url)
+        env = postgres_environment(source_url)
+        psql_text(env, "SELECT 1;")
+        candidates = source_client_candidates(env, limit=100)
+        if not candidates:
+            print("Nenhum identificador com previsões foi encontrado na tabela forecasts.")
+            return 1
+        print("\\nIdentificadores encontrados no Render:")
+        for index, item in enumerate(candidates, start=1):
+            print(
+                f"{index}) {item['client_id']} · "
+                f"{int(item.get('forecast_count') or 0):,} previsões · "
+                f"ativos: {item.get('symbols') or '—'}"
+            )
+        if len(candidates) == 1:
+            selected_client = str(candidates[0]["client_id"])
+            print("Somente um identificador encontrado; ele será importado.")
+        else:
+            choice = input(
+                "\\nDigite o número da sessão que contém suas aproximadamente 11 mil previsões: "
+            ).strip()
+            if not choice.isdigit() or not 1 <= int(choice) <= len(candidates):
+                print("Seleção inválida. Nenhum dado local foi alterado.")
+                return 2
+            selected_client = str(candidates[int(choice) - 1]["client_id"])
+        result = run_import(source_url, selected_client)
     except Exception as exc:
         print("Importação não concluída:", " ".join(str(exc).split())[:400])
         print("O backup local anterior continua preservado.")
@@ -284,6 +352,7 @@ def main_cli() -> int:
     print("\nImportação concluída.")
     print("Backup local:", result["backup"])
     print("Banco Termux:", result["database"])
+    print("Sessão importada:", result["client_id"])
     for table, values in result["tables"].items():
         if values.get("source") == "not_found":
             print(f"- {table}: não existe no banco de origem; ignorada.")
