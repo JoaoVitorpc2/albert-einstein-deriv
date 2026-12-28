@@ -1724,59 +1724,15 @@ class NeuralSession:
         return groups
 
     def _ensemble_weights(self, active: list[dict[str, Any]]) -> list[float]:
+        """Usa pesos iguais no modelo-base até existir evidência OOS para um desafiante."""
         if not active:
             return []
-        # O peso combina skill individual, contribuicao leave-one-out e redundancia.
-        # Um modulo parecido com outro de melhor desempenho perde parte do peso.
-        report = self.correlation_report()
-        contributions = {int(x["window"]): x for x in report.get("modules", [])}
-        corr_rows = {int(x["window"]): x["values"] for x in report.get("probability_correlation", [])}
-        skill_by_window: dict[int, float] = {}
-        for item in active:
-            brier = item.get("brier")
-            recent_n = int(item.get("recent_n", 0))
-            if brier is None or recent_n < 30:
-                skill_by_window[int(item["window"])] = 0.0
-            else:
-                skill_by_window[int(item["window"])] = max(-2.0, min(2.0, (0.25 - float(brier)) * 12.0))
-        scores: list[float] = []
-        for item in active:
-            window = int(item["window"])
-            score = skill_by_window[window]
-            contribution = contributions.get(window)
-            if contribution and int(contribution.get("samples", 0)) >= MIN_CORRELATION_SAMPLES:
-                delta = float(contribution.get("leave_one_out_brier_delta") or 0.0)
-                score += max(-0.75, min(0.75, delta * 30.0))
-
-            values = corr_rows.get(window, [])
-            redundancy_penalty = 0.0
-            comparisons = 0
-            for other in active:
-                other_window = int(other["window"])
-                if other_window == window:
-                    continue
-                try:
-                    corr = values[WINDOWS.index(other_window)]
-                except (IndexError, ValueError, TypeError):
-                    corr = None
-                if corr is None:
-                    continue
-                stronger_gap = max(0.0, skill_by_window[other_window] - skill_by_window[window])
-                redundancy_penalty += max(0.0, float(corr)) * stronger_gap
-                comparisons += 1
-            if comparisons:
-                score -= min(0.6, (redundancy_penalty / comparisons) * 0.20)
-            scores.append(max(-3.0, min(3.0, score)))
-        max_score = max(scores)
-        raw = [math.exp(score - max_score) for score in scores]
-        total = math.fsum(raw)
-        if not math.isfinite(total) or total <= 0:
-            raise ArithmeticError("Normalizacao dos pesos do ensemble falhou.")
-        weights = [value / total for value in raw]
-        # Piso pequeno impede o colapso total de um módulo por amostra curta.
-        weights = [max(0.01, value) for value in weights]
-        total = math.fsum(weights)
-        return [value / total for value in weights]
+        # Nenhum agente recebe vantagem por complexidade, quantidade de parâmetros
+        # ou uma sequência curta de acertos. A reponderação individual permanece
+        # isolada no Challenger, avaliado em previsões pareadas e cronológicas:
+        # mínimo de 250 resultados e limite inferior Newey-West HAC acima da margem.
+        equal_weight = 1.0 / len(active)
+        return [equal_weight for _ in active]
 
     def _build_bandit_context(
         self, modules: list[dict[str, Any]], shadow: dict[str, Any],
