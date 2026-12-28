@@ -1158,6 +1158,45 @@ class EinsteinEngineTests(unittest.TestCase):
             )
             reopened.db.close()
 
+    def test_settled_operation_weights_are_used_in_next_live_ria_forecast(self):
+        session = main.NeuralSession(
+            "operation-weights-live", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        for group in ("core", "direction", "counter"):
+            for window in main.WINDOWS:
+                stats = session.auditor.trade_agent_stats[f"{group}:{window}"]
+                stats["n"] = 64
+                stats["correct"] = 32
+                stats["brier_sum"] = 16.0
+                stats["log_loss_sum"] = 64.0 * 0.6931471805599453
+        session.auditor.trade_agent_stats["core:10"]["brier_sum"] = 1.28
+        session.auditor.trade_agent_stats["core:10"]["correct"] = 61
+        session.auditor.trade_agent_stats["core:25"]["brier_sum"] = 48.0
+        session.auditor.trade_agent_stats["core:25"]["correct"] = 8
+
+        result = None
+        for seq in range(1, 31):
+            result = session.process_tick(seq, seq % 10)
+
+        self.assertIsNotNone(result)
+        adaptation = result["ensemble"]["regime_adaptation"]
+        operation_weights = adaptation["operation_weight_multipliers"]
+        combined_weights = adaptation["agent_weight_multipliers"]
+        self.assertEqual(adaptation["operation_feedback_samples"], 18 * 64)
+        self.assertGreater(operation_weights["core:10"], operation_weights["core:25"])
+        self.assertGreater(combined_weights["core:10"], combined_weights["core:25"])
+        for group in ("core", "direction", "counter"):
+            mean_weight = sum(
+                combined_weights[f"{group}:{window}"] for window in main.WINDOWS
+            ) / 6.0
+            self.assertAlmostEqual(mean_weight, 1.0, places=10)
+        self.assertEqual(
+            result["ensemble"]["decision"],
+            result["ensemble"]["quorum"]["decision"],
+        )
+
     def test_local_sqlite_fallback_is_never_reported_as_durable(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = main.NeuralRegistry(
