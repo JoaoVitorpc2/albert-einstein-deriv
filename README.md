@@ -8,7 +8,7 @@ Aplicação web mobile-first para análise de contratos Digit Even / Digit Odd n
 
 O motor possui 18 MLPs online independentes (19 entradas, 8 neurônios ocultos e 1 saída): seis agentes principais e doze agentes-sombra (seis direcionais e seis de contestação), distribuídos pelas janelas de 10, 25, 50, 75, 100 e 1.000 ticks. Cada rede possui máscara de características, escalas e hiperparâmetros próprios. O feedback é prequential: o modelo só recebe o rótulo real depois de a previsão ter sido emitida.
 
-Os seis agentes principais preservam o quorum direcional: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os seis têm o mesmo peso no modelo-base. Além da contagem, o motor calcula a mediana das seis probabilidades (robusta a um valor extremo isolado), a média, o desvio absoluto mediano (MAD) e um índice de consenso. O índice combina 70% da fração de votos e 30% do suporte direcional da mediana; é um indicador de concordância, **não** uma probabilidade de acerto ou lucro. A mediana precisa confirmar o lado aprovado pelos votos. Os doze agentes adicionais contribuem para a probabilidade combinada e para os diagnósticos de convergência/divergência, mas não votam no quorum.
+Os seis agentes principais preservam o quorum direcional: pelo menos 4 de 6 votos definem PAR ou ÍMPAR. Os seis têm o mesmo peso e formam o modelo-base. Além da contagem, o motor calcula a mediana das seis probabilidades (robusta a um valor extremo isolado), a média, o desvio absoluto mediano (MAD) e um índice de consenso. O índice combina 70% da fração de votos e 30% do suporte direcional da mediana; é um indicador de concordância, **não** uma probabilidade de acerto ou lucro. A mediana precisa confirmar o lado aprovado pelos votos. Os doze agentes direcionais/de contestação e o Conselho continuam aprendendo e sendo avaliados, mas formam apenas o Challenger: não influenciam a probabilidade ativa até o Professor Einstein promovê-lo após comparação prequential pareada, com pelo menos 250 resultados fora da amostra e limite inferior Newey–West HAC acima da margem definida. Eles não votam no quorum.
 
 ### Fila financeira durável no navegador
 
@@ -24,7 +24,7 @@ O módulo avalia em paralelo uma mistura candidata de 5% (analista + 95% probabi
 
 ### Conselho Einstein e aprendizado contextual
 
-O Conselho Einstein aprende com o erro conjunto dos seis agentes principais. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real e exibe uma recomendação diagnóstica; não tem autoridade para vetar nem alterar uma direção aprovada pelo quorum 4/6. A decisão direcional continua pertencendo exclusivamente ao sinal combinado dos seis agentes principais.
+O Conselho Einstein aprende com o erro conjunto dos seis agentes principais e compõe o Challenger, não o modelo-base. Sua influência só pode entrar em produção depois de o Challenger completo superar o baseline em teste pareado fora da amostra. O bandido contextual acompanha recompensas para PAR, ÍMPAR e AGUARDAR após o resultado real e exibe uma recomendação diagnóstica; não tem autoridade para vetar nem alterar uma direção aprovada pelo quorum 4/6. A decisão direcional continua pertencendo exclusivamente ao sinal dos seis agentes principais.
 
 ### Professor Einstein — auditoria e meta-aprendizado
 
