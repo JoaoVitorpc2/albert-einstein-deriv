@@ -3091,6 +3091,9 @@ class NeuralSession:
                     ),
                 }
             session.prequential_arena.begin_sequence_epoch("ENSEMBLE_POLICY_MIGRATION")
+            session.regime_intelligence.begin_sequence_epoch("ENSEMBLE_POLICY_MIGRATION")
+            session.regime_intelligence.synchronize_history(list(session.history))
+            session.auditor.last_regime_feedback = session.regime_intelligence.snapshot()
             session.ensemble_policy_migrated = True
         session.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
         session.updated_at = float(data.get("updated_at", time.time()))
