@@ -142,7 +142,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 RUNNER_PURCHASE_EVENT_TYPES = {
-    "ENTRY_SUBMITTED", "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "TRADE_OPENED",
+    "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "TRADE_OPENED",
 }
 RUNNER_RESULT_EVENT_TYPES = {"TRADE_SETTLED"}
 _runner_stream_lock = threading.Lock()
