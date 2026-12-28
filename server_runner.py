@@ -730,6 +730,7 @@ class DemoRunner:
             # Este tick irregular não gera sinal visível, telemetria de previsão ou compra.
             worker_state = self.session.setdefault("state", self.state_defaults())
             worker_state["lastPrediction"] = None
+            await self.update("RUNNING")
             return
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
