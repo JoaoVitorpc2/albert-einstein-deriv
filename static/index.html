@@ -3022,6 +3022,7 @@
     state.serverRunnerPolling=true;
     try{
       const syncCredentials=runnerCredentials();
+      syncCredentials.include_neural=Boolean(forceNeural);
       const runnerEventCursor=state.lastRunnerEventRunnerId===String(state.cloudRunner.runnerId||'')
         ?Number(state.lastRunnerEventSeq||0):0;
       syncCredentials.since_event_seq=runnerEventCursor;
