@@ -35,7 +35,7 @@ def run() -> None:
         require(health.get("mode") == "demo-only", "Application is not locked to demo mode")
         require(health.get("majority_votes_required") == 4, "Main 4/6 quorum changed")
         require(
-            "conservative-expected-value-gate" in health.get("intelligence_modules", []),
+            "conservative-expected-value-diagnostics" in health.get("intelligence_modules", []),
             "Expected-value module missing from health report",
         )
 

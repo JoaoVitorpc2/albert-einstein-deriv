@@ -293,7 +293,14 @@
           <div class="metric"><b id="evenSamples">0</b><small>Par observados</small></div>
           <div class="metric"><b id="oddSamples">0</b><small>Ímpar observados</small></div>
         </div>
-        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. Os grupos novos contribuem para a probabilidade combinada. Um bandido contextual aprende com recompensas observadas após cada tick, sem explorar entradas aleatórias. A regra de suporte permanece: pelo menos 4 dos 6 agentes originais devem aprovar o mesmo lado; o modelo contextual pode recomendar AGUARDAR, mas nunca inverter sozinho a direção. A camada de entradas não reavalia os votos: apenas executa o lado já definido pela previsão. Cada previsão é pontuada somente quando chega o tick seguinte. Nenhum padrão histórico garante vantagem em uma sequência aleatória.</div>
+        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. O modelo-base usa somente os seis agentes originais, com pesos iguais e quorum de pelo menos 4/6. A mediana das seis probabilidades confirma a direção e mede o consenso sem deixar um valor extremo dominar; dispersão e força do consenso são exibidas separadamente. Os doze agentes adicionais e o Conselho continuam aprendendo e são avaliados pelo Professor Einstein como Challenger, mas só influenciam a previsão ativa após vencerem pelo menos 250 comparações pareadas fora da amostra com intervalo Newey–West HAC. O bandido contextual oferece recomendação diagnóstica, sem autoridade de veto. Cada previsão é avaliada somente quando chega o tick seguinte. A Arena melhora a auditabilidade; ainda não comprova aumento da acurácia.</div>
+        <div class="metrics" id="quorumSignalMetrics">
+          <div class="metric"><b>—</b><small>Quórum principal</small></div>
+          <div class="metric"><b>—</b><small>Índice de consenso · não é probabilidade</small></div>
+          <div class="metric"><b>—</b><small>Mediana das probabilidades</small></div>
+          <div class="metric"><b>—</b><small>Dispersão robusta (MAD)</small></div>
+        </div>
+        <p class="hint" id="quorumSignalNote">Aguardando previsões dos seis agentes principais.</p>
         <div class="switchrow"><input type="checkbox" id="brierRequirement"><div><strong>Alerta de diagnóstico Brier</strong><span>Mostra quando o erro recente é maior que a referência 0,25000; não bloqueia uma entrada aprovada pelos agentes.</span></div></div>
       </section>
 
@@ -309,7 +316,7 @@
         </div>
         <div id="neuralGuardian" class="notice warning">Neural Math Guardian: aguardando dados do servidor.</div>
         <p class="hint" id="neuralLatency">Latência do motor: aguardando a primeira resposta.</p>
-        <p class="hint">Cada janela utiliza escalas e hiperparâmetros próprios. Os pesos do ensemble consideram desempenho recente, contribuição incremental e redundância observada; o Conselho Einstein aprende com os erros conjuntos de todas as redes.</p>
+        <p class="hint">Cada janela utiliza escalas e hiperparâmetros próprios. Os seis agentes originais têm pesos iguais no modelo-base: uma sequência curta de acertos ou a complexidade da rede não dá autoridade extra. O Professor só pode promover uma reponderação experimental após pelo menos 250 previsões pareadas fora da amostra e evidência Newey–West HAC; o Conselho Einstein é acompanhado separadamente.</p>
       </section>
 
       <section class="card">
@@ -327,6 +334,26 @@
         </div>
         <div class="notice warning" id="einsteinIntelligenceReason">Aguardando replay histórico e previsões resolvidas para estimar calibração e EV.</div>
         <p class="hint">Esta camada é diagnóstica. Não muda a direção dos agentes, não remove pesos e não substitui o quorum 4/6. O EV só é calculado com a proposta real; ausência de evidência ou margem suficiente bloqueia a compra. Nenhuma mudança é considerada melhoria sem teste cronológico independente e, depois, validação prospectiva em DEMO.</p>
+        <div class="topline" style="margin-top:16px"><h2>Arena Prequential · auditoria independente dos 18 agentes</h2><span class="tag" id="prequentialArenaStatus">AQUECIMENTO</span></div>
+        <div class="metrics" id="prequentialArenaMetrics">
+          <div class="metric"><b>0</b><small>Previsões congeladas</small></div>
+          <div class="metric"><b>0</b><small>Resultados avaliados no tick seguinte</small></div>
+          <div class="metric"><b>0/18</b><small>Agentes com 250 amostras independentes</small></div>
+          <div class="metric"><b>0</b><small>Snapshots completos com 18 agentes</small></div>
+        </div>
+        <div class="corr-module-grid" id="prequentialArenaAgents"><div class="muted">A Arena aguardará previsões congeladas para avaliar cada agente somente após o tick seguinte.</div></div>
+        <div class="notice" id="prequentialArenaNote">A Arena é somente diagnóstica. Nenhum agente ganha influência sobre a previsão ou sobre a execução.</div>
+        <div class="notice" id="coreAggregationComparison">Comparação pareada mediana × média: aguardando resultados. O índice não altera o sinal nem decide qual agregação terá autoridade.</div>
+        <div class="buttons" style="margin-top:12px"><button type="button" class="secondary small" id="runArenaReplay">RECONSTRUIR REPLAY CRONOLÓGICO</button><span class="hint" id="prequentialArenaReplayStatus">Usa previsões e resultados armazenados no banco.</span></div>
+        <div class="metrics" id="prequentialArenaReplayMetrics">
+          <div class="metric"><b>—</b><small>Registros disponíveis</small></div>
+          <div class="metric"><b>—</b><small>Snapshots válidos</small></div>
+          <div class="metric"><b>—</b><small>Previsões reavaliadas</small></div>
+          <div class="metric"><b>—</b><small>Cobertura completa dos 18 agentes</small></div>
+        </div>
+        <div class="notice warning" id="prequentialArenaReplayNote">O replay ainda não foi solicitado nesta sessão.</div>
+        <div class="notice" id="prequentialArenaReplayAggregation">Comparação histórica mediana × média aparecerá após solicitar o replay.</div>
+        <p class="hint">Qualificação estatística significa apenas evidência acumulada no replay cronológico; não concede peso, não altera a votação 4/6 e não libera compras. São necessárias 250 previsões independentes por agente para sair do aquecimento. Resultados sintéticos de teste não demonstram vantagem no mercado.</p>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
         <div class="topline" style="margin-top:16px"><h2>Professor Einstein · auditoria e meta-aprendizado</h2><span class="tag" id="professorStatus">AQUECIMENTO</span></div>
@@ -1298,11 +1325,13 @@
 
   function renderNeuralModules(result){
     renderDigitAnalyst(result?.digit_analyst||state.neuralResult?.digit_analyst);
+    renderQuorumSignal(result?.ensemble||state.neuralResult?.ensemble);
     const container=$('neuralWindows');
     renderTimeMachine(result?.time_machine);
     renderEinsteinCouncil(result?.council,result?.ensemble);
     renderProfessorEinstein(result?.professor||state.neuralResult?.professor);
     renderEinsteinIntelligence(result?.intelligence||state.neuralResult?.intelligence);
+    renderPrequentialArena(result?.prequential_arena||state.neuralResult?.prequential_arena);
     if(!container)return;
     if(!result||!Array.isArray(result.modules)){
       container.innerHTML=[10,25,50,75,100,1000].map(w=>`<div class="metric"><b>${w} ticks</b><small>Aguardando dados</small></div>`).join('');
@@ -1344,6 +1373,36 @@
       renderCorrelationDiagnostics(result.correlation, result.architecture_migrated===true);
       state.lastCorrelationRenderSeq=correlationSeq;
     }
+  }
+
+  function renderQuorumSignal(ensemble){
+    const panel=$('quorumSignalMetrics'),note=$('quorumSignalNote');
+    if(!panel||!note)return;
+    const quorum=ensemble?.quorum;
+    if(!quorum||typeof quorum!=='object'){
+      panel.innerHTML='<div class="metric"><b>—</b><small>Quórum principal</small></div><div class="metric"><b>—</b><small>Índice de consenso · não é probabilidade</small></div><div class="metric"><b>—</b><small>Mediana das probabilidades</small></div><div class="metric"><b>—</b><small>Dispersão robusta (MAD)</small></div>';
+      note.textContent='Aguardando previsões dos seis agentes principais.';
+      return;
+    }
+    const fmt=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const num=(value,digits=4)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const side=quorum.decision==='EVEN'?'PAR':quorum.decision==='ODD'?'ÍMPAR':'AGUARDAR';
+    const votes=quorum.decision==='EVEN'?Number(quorum.votes_even||0):quorum.decision==='ODD'?Number(quorum.votes_odd||0):Math.max(Number(quorum.votes_even||0),Number(quorum.votes_odd||0));
+    const medianSide=quorum.median_p_even===null||quorum.median_p_even===undefined?'—':(Number(quorum.median_p_even)*100).toFixed(1).replace('.',',')+'% PAR';
+    const bandit=ensemble?.bandit||{};
+    const recommendation=bandit.diagnostic_recommendation==='EVEN'?'PAR':bandit.diagnostic_recommendation==='ODD'?'ÍMPAR':bandit.diagnostic_recommendation==='WAIT'?'AGUARDAR':'AQUECIMENTO';
+    panel.innerHTML=
+      '<div class="metric"><b>'+side+' · '+votes+'/6</b><small>Votos PAR '+Number(quorum.votes_even||0)+' · ÍMPAR '+Number(quorum.votes_odd||0)+' · exigidos '+Number(quorum.votes_required||4)+'</small><small>'+escapeHtml(String(quorum.consensus_level||'NO_QUORUM'))+'</small></div>'+
+      '<div class="metric"><b>'+(quorum.consensus_index===null||quorum.consensus_index===undefined?'—':num(quorum.consensus_index,1)+'/100')+'</b><small>Índice de consenso; não estima chance de ganhar nem de acerto</small><small>Base: 70% fração de votos + 30% suporte da mediana</small></div>'+
+      '<div class="metric"><b>'+medianSide+'</b><small>Média: '+fmt(quorum.mean_p_even)+'</small><small>Agentes ativos: '+Number(quorum.active_core_agents||0)+'/6</small></div>'+
+      '<div class="metric"><b>'+num(quorum.median_absolute_deviation,4)+'</b><small>Desvio absoluto mediano (MAD)</small><small>Menor indica probabilidades mais concentradas</small></div>';
+    const challengerGuard=ensemble?.challenger_alignment_guard===true;
+    const analystGuard=ensemble?.digit_analyst_direction_guard===true;
+    const guardText=[
+      challengerGuard?'Challenger discordou do quórum e voltou à base mediana.':'',
+      analystGuard?'Ajuste estatístico foi limitado para preservar a direção do quórum.':''
+    ].filter(Boolean).join(' ');
+    note.textContent='Recomendação diagnóstica do bandido contextual: '+recommendation+'. Ela não pode alterar o sinal. A decisão continua sendo '+side+' pela regra 4/6, com confirmação pela mediana. '+guardText;
   }
 
   function renderTimeMachine(report){
@@ -1398,19 +1457,110 @@
     const harmful=(contribution.agents||[]).filter(x=>x.status==='NEGATIVE_CONTRIBUTION').length;
     const selectedSide=reference.target_decision==='EVEN'?'PAR':reference.target_decision==='ODD'?'ÍMPAR':'direção atual';
     const evText=evReady
-      ?'Evidência calibrada para '+selectedSide+' · '+Number(reference.samples||0)+' previsões comparáveis · limite inferior Wilson/HAC: '+pct(reference.lower_probability)+'. A compra ainda depende da proposta e de EV acima de 2% do preço.'
-      :'EV Gate bloqueado: '+String(reference.reason||'Amostra cronológica insuficiente.')+'. Replay histórico nunca libera compras do modelo ativo.';
-    status.textContent=supervisor.status==='EVIDENCE_READY_FOR_QUOTE_CHECK'?'EVIDÊNCIA PARA AVALIAR PROPOSTA':'SOMENTE DIAGNÓSTICO';
+      ?'Diagnóstico econômico disponível para '+selectedSide+' · '+Number(reference.samples||0)+' previsões comparáveis · limite inferior Wilson/HAC: '+pct(reference.lower_probability)+'. O cálculo não autoriza nem bloqueia a operação.'
+      :'Diagnóstico econômico ainda sem amostra suficiente: '+String(reference.reason||'evidência cronológica insuficiente')+'. Isso não impede nem atrasa a decisão do quórum.';
+    status.textContent=evReady?'DIAGNÓSTICO EV DISPONÍVEL':'EV EM OBSERVAÇÃO · NÃO É VETO';
     panel.innerHTML=
       '<div class="metric"><b>'+Number(calibration.samples||0)+'</b><small>Previsões calibradas · acerto '+pct(calibration.accuracy)+' · Brier '+num(calibration.brier,5)+'</small><small>ECE '+num(calibration.ece,4)+' · log loss '+num(calibration.log_loss,4)+'</small><small>Fonte: '+(Number(currentCalibration.samples||0)>0?'MODELO ATIVO':'REPLAY OOS · DIAGNÓSTICO')+'</small></div>'+
-      '<div class="metric"><b>'+(evReady?pct(reference.lower_probability):'BLOQUEADO')+'</b><small>Limite inferior da probabilidade · '+Number(reference.samples||0)+' comparáveis</small><small>EV usa payout e ask reais da proposta</small></div>'+
+      '<div class="metric"><b>'+(evReady?pct(reference.lower_probability):'SEM AMOSTRA')+'</b><small>Limite inferior diagnóstico · '+Number(reference.samples||0)+' comparáveis</small><small>Não veta nem autoriza compras; não altera PAR/ÍMPAR</small></div>'+
       '<div class="metric"><b>'+Number(contribution.samples||0)+'</b><small>Previsões com ablação · '+best+' agentes com valor incremental · '+harmful+' com contribuição negativa</small><small>Reconstrução: '+escapeHtml(String(contribution.reconstruction_status||'NÃO DISPONÍVEL'))+' · erro máx. '+num(contribution.reconstruction_max_abs_error,7)+'</small><small>Reconstrução conferida: '+Number(contribution.reconstruction_verified_samples||0)+'/'+Number(contribution.candidate_rows||0)+' · ausentes: '+Number(contribution.reconstruction_missing_samples||0)+' · divergentes: '+Number(contribution.reconstruction_mismatched_samples||0)+'</small><small>Fonte: '+(useReplayContribution?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
       '<div class="metric"><b>'+escapeHtml(String(regime.status||'WARMUP'))+'</b><small>Drift Brier: '+num(regime.delta,4)+'</small><small>IC HAC 95%: '+num(regime.hac_lower_95,4)+' a '+num(regime.hac_upper_95,4)+'</small><small>Fonte: '+(useReplayRegime?'REPLAY OOS · DIAGNÓSTICO':'MODELO ATIVO')+'</small></div>'+
       '<div class="metric"><b>'+escapeHtml(String(uncertainty.status||'INSUFFICIENT_DATA'))+'</b><small>Dispersão: '+num(uncertainty.probability_stddev,4)+'</small><small>Concordância: '+pct(uncertainty.vote_agreement)+' · agentes: '+Number(uncertainty.agents||0)+'</small></div>'+
       '<div class="metric"><b>'+Number(economics.trades||0)+' contratos</b><small>P/L: '+num(economics.net_profit,2)+' · ROI: '+pct(economics.return_on_stake)+'</small><small>Conferência EV: '+Number(integrity.ev_recalculations||0)+' · Deriv conciliada: NÃO</small></div>';
     reason.textContent=evText+' Integridade: '+String(integrity.status||'AGUARDANDO')+
       '. Os resultados financeiros são informados pelo cliente/Worker e não são reconsultados diretamente à Deriv. Diagnóstico não é comprovação de melhoria.';
-    reason.className='notice '+(evReady?'':'warning');
+    reason.className='notice';
+  }
+
+  function renderPrequentialArena(report,replayReport=null){
+    const panel=$('prequentialArenaMetrics'),agentsPanel=$('prequentialArenaAgents');
+    const status=$('prequentialArenaStatus'),note=$('prequentialArenaNote');
+    const replayMetrics=$('prequentialArenaReplayMetrics'),replayNote=$('prequentialArenaReplayNote');
+    const aggregationNote=$('coreAggregationComparison');
+    const replayAggregationNote=$('prequentialArenaReplayAggregation');
+    if(!panel||!agentsPanel||!status||!note)return;
+    if(!report||typeof report!=='object'){
+      status.textContent='AQUECIMENTO';
+      panel.innerHTML='<div class="metric"><b>0</b><small>Previsões congeladas</small></div><div class="metric"><b>0</b><small>Resultados avaliados no tick seguinte</small></div><div class="metric"><b>0/18</b><small>Agentes com 250 amostras independentes</small></div><div class="metric"><b>0</b><small>Snapshots completos com 18 agentes</small></div>';
+      agentsPanel.innerHTML='<div class="muted">Aguardando o primeiro snapshot dos agentes.</div>';
+      note.textContent='A Arena só pontua uma previsão quando chega o tick imediatamente seguinte. Ela não controla o sinal nem a execução.';
+      if(aggregationNote)aggregationNote.textContent='Comparação pareada mediana × média: aguardando resultados dos seis agentes principais. O indicador é diagnóstico e não altera o sinal.';
+      return;
+    }
+    const number=value=>Number.isFinite(Number(value))?Number(value):0;
+    const pct=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const num=(value,digits=4)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const qualified=number(report.qualified_agent_count),expected=number(report.expected_agent_count)||18;
+    const resolved=number(report.total_resolved),staged=number(report.total_staged);
+    const coverage=number(report.complete_coverage_forecasts);
+    const partial=number(report.incomplete_coverage_forecasts);
+    const errors=Array.isArray(report.error_memory)?report.error_memory:[];
+    const highErrors=errors.filter(row=>row.high_confidence_error===true).length;
+    status.textContent=resolved?'MONITORAMENTO PREQUENTIAL':'AQUECIMENTO';
+    panel.innerHTML=
+      '<div class="metric"><b>'+staged+'</b><small>Previsões congeladas · snapshots capturados antes do resultado</small></div>'+
+      '<div class="metric"><b>'+resolved+'</b><small>Resultados avaliados somente no tick seguinte · não pareados: '+number(report.total_unpaired)+'</small></div>'+
+      '<div class="metric"><b>'+qualified+'/'+expected+'</b><small>Agentes com pelo menos '+number(report.qualification_samples||250)+' amostras independentes</small></div>'+
+      '<div class="metric"><b>'+coverage+'</b><small>Snapshots completos com 18 agentes · parciais: '+partial+'</small></div>';
+    const agentSource=replayReport&&Array.isArray(replayReport.agents)?replayReport:report;
+    const rows=Array.isArray(agentSource.agents)?agentSource.agents:[];
+    agentsPanel.innerHTML=rows.length?rows.map(agent=>{
+      const group=agent.group==='core'?'ORIGINAL':agent.group==='direction'?'DIRECIONAL':'CONTESTAÇÃO';
+      const qualifiedAgent=agent.evidence_status==='INDEPENDENTLY_EVALUATED';
+      const calibration=agent.calibration||{};
+      return '<div class="corr-module"><b>'+escapeHtml(String(agent.agent_id||'Agente'))+' · '+group+'</b>'+
+        '<small>Amostras: '+number(agent.samples)+' · acerto: '+pct(agent.accuracy)+' · '+(qualifiedAgent?'AVALIADO':'AQUECIMENTO')+'</small>'+
+        '<small>Brier: '+num(agent.brier,5)+' · log loss: '+num(agent.log_loss,5)+'</small>'+
+        '<small>ECE: '+num(calibration.expected_calibration_error,4)+' · influência: NÃO CONCEDIDA</small></div>';
+    }).join(''):'<div class="muted">Nenhum agente recebeu resultado pareado na Arena ainda.</div>';
+    note.textContent='Erros de alta confiança na memória recente: '+highErrors+'. Digest do histórico: '+String(report.event_digest||'—').slice(0,20)+'… . A Arena é somente diagnóstica e não altera a previsão, a votação 4/6 ou as compras.';
+    const aggregate=report.core_aggregation_comparison||{};
+    if(aggregationNote){
+      const delta=aggregate.mean_brier_minus_median_brier;
+      const winner=delta===null||delta===undefined?'ainda sem comparação':delta>0?'mediana com Brier menor':delta<0?'média com Brier menor':'empate em Brier';
+      const hac=aggregate.paired_hac_95_recent||{};
+      aggregationNote.textContent='Comparação pareada mediana × média · n='+number(aggregate.samples)+
+        ' · Brier mediana '+num(aggregate.median_brier,5)+' · Brier média '+num(aggregate.mean_brier,5)+
+        ' · acurácia mediana '+pct(aggregate.median_accuracy)+' · acurácia média '+pct(aggregate.mean_accuracy)+
+        ' · '+winner+' · vitórias em Brier: mediana '+number(aggregate.median_wins)+', média '+number(aggregate.mean_wins)+', empates '+number(aggregate.ties)+
+        ' · HAC 95% recente ['+num(hac.lower_95,5)+'; '+num(hac.upper_95,5)+'] ('+number(hac.samples)+' pares, até '+number(hac.max_lag)+' defasagens)'+
+        ' · '+String(aggregate.paired_evidence_status||aggregate.evidence_status||'INSUFFICIENT_EVIDENCE')+
+        '. Mesmos ticks e alvos; o intervalo é Newey–West HAC e não concede influência automática.';
+    }
+    if(replayMetrics&&replayNote){
+      if(!replayReport||typeof replayReport!=='object'){
+        replayNote.textContent='O replay histórico ainda não foi solicitado nesta sessão.';
+      }else{
+        const meta=replayReport.replay||{};
+        const reportRows=number(replayReport.total_resolved);
+        replayMetrics.innerHTML=
+          '<div class="metric"><b>'+number(meta.rows_available)+'</b><small>Registros resolvidos disponíveis no banco</small></div>'+
+          '<div class="metric"><b>'+number(meta.valid_snapshots)+'</b><small>Snapshots íntegros carregados para o replay</small></div>'+
+          '<div class="metric"><b>'+reportRows+'</b><small>Previsões reavaliadas em ordem cronológica</small></div>'+
+          '<div class="metric"><b>'+number(replayReport.complete_coverage_forecasts)+'</b><small>Resultados com cobertura dos 18 agentes · parciais '+number(replayReport.incomplete_coverage_forecasts)+'</small></div>';
+        const warnings=[];
+        if(meta.truncated===true)warnings.push('limite de registros atingido; replay parcial');
+        if(number(meta.malformed_rows)>0)warnings.push(number(meta.malformed_rows)+' registro(s) inválido(s) ignorado(s)');
+        replayNote.textContent=(replayReport.status==='ERROR'||replayReport.status==='UNAVAILABLE'
+          ?String(replayReport.reason||'Replay indisponível.')
+          :'Replay '+String(meta.chronology||'cronológico')+' concluído · fonte: banco de previsões.')+
+          (warnings.length?' Avisos: '+warnings.join('; ')+'.':'')+
+          ' Digest reproduzível: '+String(meta.reproducible_digest||replayReport.event_digest||'—')+'. A execução não foi modificada.';
+        replayNote.className='notice '+(replayReport.status==='ERROR'||replayReport.status==='UNAVAILABLE'||warnings.length?'warning':'');
+        if(replayAggregationNote){
+          const comparison=replayReport.core_aggregation_comparison||{};
+          const delta=comparison.mean_brier_minus_median_brier;
+          const winner=delta===null||delta===undefined?'sem evidência':delta>0?'mediana teve Brier menor':delta<0?'média teve Brier menor':'empate em Brier';
+          const hac=comparison.paired_hac_95_recent||{};
+          replayAggregationNote.textContent='Replay pareado mediana × média · n='+number(comparison.samples)+
+            ' · Brier mediana '+num(comparison.median_brier,5)+' · média '+num(comparison.mean_brier,5)+
+            ' · acurácia mediana '+pct(comparison.median_accuracy)+' · média '+pct(comparison.mean_accuracy)+
+            ' · '+winner+' · vitórias: mediana '+number(comparison.median_wins)+', média '+number(comparison.mean_wins)+', empates '+number(comparison.ties)+
+            ' · HAC 95% recente ['+num(hac.lower_95,5)+'; '+num(hac.upper_95,5)+']'+
+            '. Fonte: snapshots individuais e alvos guardados no banco. O resultado é diagnóstico e não concede influência à agregação vencedora.';
+        }
+      }
+    }
   }
 
   function renderEinsteinCouncil(council, ensemble){
@@ -1428,11 +1578,14 @@
     const agreementLabel=comparedVotes?`${agreementVotes}/${comparedVotes} votos na mesma direção`:'Aguardando agentes ativos';
     const agentLine=group=>(Array.isArray(group?.agents)?group.agents:[]).map(a=>`${a.window}t: ${a.vote==='EVEN'?'PAR':a.vote==='ODD'?'ÍMPAR':'NEUTRO'} · acerto ${pct(a.accuracy)} · n=${Number(a.recent_n||0)}${Number(a.recent_n||0)<50?' (amostra curta)':''}`).join(' | ');
     const bandit=ensemble?.bandit||{};
-    const rlStatus=Number(bandit.samples||0)>=Number(bandit.minimum_samples||250)?'Aprendizado ativo':'Aquecimento · sem influência decisória';
+    const rlStatus=Number(bandit.samples||0)>=Number(bandit.minimum_samples||250)?'Aprendizado diagnóstico':'Aquecimento · diagnóstico';
     const qLine=`Q PAR ${Number(bandit.q_even||0).toFixed(3)} · Q ÍMPAR ${Number(bandit.q_odd||0).toFixed(3)} · Q AGUARDAR ${Number(bandit.q_wait||0).toFixed(3)}`;
+    const recommendation=bandit.diagnostic_recommendation==='EVEN'?'PAR':bandit.diagnostic_recommendation==='ODD'?'ÍMPAR':bandit.diagnostic_recommendation==='WAIT'?'AGUARDAR':'AQUECIMENTO';
     const shadowHtml=`<div class="metric"><b>${Number(dir.votes_even||0)} PAR · ${Number(dir.votes_odd||0)} ÍMPAR</b><small>6 agentes direcionais integrados</small><small>${agentLine(dir)}</small></div><div class="metric"><b>${Number(counter.votes_even||0)} PAR · ${Number(counter.votes_odd||0)} ÍMPAR</b><small>6 agentes de contestação integrados</small><small>${agentLine(counter)}</small></div><div class="metric"><b>${alignmentLabel}</b><small>${agreementLabel}</small><small>Comparação entre os dois grupos adicionais.</small></div>`;
-    const rlHtml=`<div class="metric"><b>Aprendizado contextual · ${Number(bandit.samples||0)} feedbacks</b><small>${rlStatus}</small><small>${qLine}</small><small>Política anterior: recompensa recente ${bandit.recent_reward===null||bandit.recent_reward===undefined?'—':Number(bandit.recent_reward).toFixed(3)}</small><small>${bandit.veto_reason?escapeHtml(bandit.veto_reason):'O modelo pode confirmar ou recomendar aguardar; nunca inverte sozinho o quorum original 4/6.'}</small></div>`;
-    panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência do Conselho</small></div><div class="metric"><b>12 agentes integrados</b><small>Direção + contestação contribuem com 40% da probabilidade combinada quando os dois grupos estão ativos.</small><small>Amostras curtas não comprovam vantagem preditiva.</small></div>${shadowHtml}${rlHtml}`;
+    const rlHtml=`<div class="metric"><b>Aprendizado contextual · ${Number(bandit.samples||0)} feedbacks</b><small>${rlStatus}</small><small>${qLine}</small><small>Recomendação diagnóstica: ${recommendation} · recompensa recente ${bandit.recent_reward===null||bandit.recent_reward===undefined?'—':Number(bandit.recent_reward).toFixed(3)}</small><small>Sem autoridade de decisão: não veta, não altera o quorum e não muda PAR/ÍMPAR.</small></div>`;
+    const activeModel=ensemble?.professor?.active_model||'baseline';
+    const challengerActive=activeModel==='challenger';
+    panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho · diagnóstico</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${challengerActive?'PROMOVIDO':'EM TESTE'}</b><small>Influência do Conselho</small></div><div class="metric"><b>12 agentes candidatos</b><small>Direção + contestação formam parte do Challenger, junto ao Conselho. Somente influenciam após promoção OOS pareada (250 resultados + HAC).</small><small>Modelo-base: seis agentes originais com pesos iguais.</small></div>${shadowHtml}${rlHtml}`;
 
   }
 
@@ -1664,7 +1817,8 @@
     state.neuralResult={
       ...(snapshot.last_prediction||snapshot),
       professor:snapshot.professor||snapshot.last_prediction?.professor,
-      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence
+      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence,
+      prequential_arena:snapshot.prequential_arena||snapshot.last_prediction?.prequential_arena
     };
     const last=snapshot.last_prediction;
     if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
@@ -2715,6 +2869,24 @@
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
   $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
+  $('runArenaReplay').addEventListener('click',async()=>{
+    const button=$('runArenaReplay'),status=$('prequentialArenaReplayStatus');
+    button.disabled=true;button.textContent='RECONSTRUINDO...';
+    status.textContent='Lendo previsões e resultados salvos em ordem cronológica.';
+    try{
+      const result=await apiPost('/api/neural/arena',{client_id:state.neuralClientId,symbol:state.symbol});
+      renderPrequentialArena(result.live||state.neuralResult?.prequential_arena,result.replay||null);
+      const replayMeta=result.replay?.replay||{};
+      status.textContent='Replay concluído · '+Number(replayMeta.valid_snapshots||0)+' snapshots válidos.';
+      addLog('Arena Prequential: replay histórico concluído para '+state.symbol+'.');
+    }catch(error){
+      status.textContent='Falha no replay: '+String(error.message||error);
+      $('prequentialArenaReplayNote').textContent=status.textContent;
+      $('prequentialArenaReplayNote').className='notice warning';
+    }finally{
+      button.disabled=false;button.textContent='RECONSTRUIR REPLAY CRONOLÓGICO';
+    }
+  });
   window.addEventListener('beforeunload',()=>{saveStore();flushLocalForecastBackup();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();flushLocalForecastBackup();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}

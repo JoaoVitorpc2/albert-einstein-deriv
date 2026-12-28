@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from cryptography.fernet import Fernet, InvalidToken
 
 from einstein_auditor import ProfessorEinstein
+from prequential_arena import PrequentialArena
 from digit_analyst import DigitStatisticalAnalyst, DigitStatistician
 from einstein_intelligence import (
     build_intelligence_report,
@@ -70,10 +71,10 @@ SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 FEATURE_COUNT = 19
 HIDDEN_UNITS = 8
 MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
-MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
-DECISION_POLICY_VERSION = 5
-TRADE_POLICY_VERSION = 8
+DECISION_POLICY_VERSION = 6
+TRADE_POLICY_VERSION = 9
+ENSEMBLE_POLICY_VERSION = 2
 ROLLING_SIZE = 250
 # Evidência prequential recuperada do arquivo de previsões do mesmo cliente/ativo.
 EV_EVIDENCE_LIMIT = 10_000
@@ -120,6 +121,7 @@ PREDICTION_DB_FILE = Path(
 )
 FALLBACK_PREDICTION_DB_FILE = Path("/tmp/deriv_evenodd_predictions.sqlite3")
 MAX_FORECAST_PAGE = 100
+ARENA_REPLAY_MAX_ROWS = 20_000
 
 if not STATIC_DIR.is_dir():
     raise RuntimeError(
@@ -1212,6 +1214,8 @@ class NeuralSession:
         self.council = CouncilMeta()
         self.contextual_bandit = ContextualBandit()
         self.auditor = ProfessorEinstein()
+        # Camada independente e somente diagnóstica; nunca controla o sinal.
+        self.prequential_arena = PrequentialArena(expected_agent_count=18)
         self.digit_analyst = DigitStatisticalAnalyst()
         self.digit_statistician = DigitStatistician()
         self.digit_statistician_report: dict[str, Any] = self.digit_statistician.analyze([])
@@ -1244,6 +1248,9 @@ class NeuralSession:
         self.legacy_model_metrics: dict[str, Any] = {}
         self.legacy_ensemble_metrics: dict[str, Any] = {}
         self.architecture_migrated = False
+        self.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
+        self.ensemble_policy_migrated = False
+        self.policy_interrupted_forecast_id: str | None = None
         self.updated_at = time.time()
 
     @staticmethod
@@ -1291,6 +1298,9 @@ class NeuralSession:
                 model.pending = None
         self.council.pending = None
         self.ensemble_pending = None
+        # O navegador reinicia a sequência local ao ressincronizar o histórico.
+        # A Arena abre um novo ciclo de sequência, mas preserva as métricas antigas.
+        self.prequential_arena.begin_sequence_epoch("HISTORICAL_RESYNC")
         self.last_seq = 0
         self.tick_gaps = 0
         self.resync_count += 1
@@ -1618,6 +1628,106 @@ class NeuralSession:
         return transformed
 
     @staticmethod
+    def _quorum_signal(active: list[dict[str, Any]]) -> dict[str, Any]:
+        """Mede o consenso dos seis agentes principais sem dar pesos individuais."""
+        denominator = len(WINDOWS)
+        probabilities = sorted(
+            float(item["p_even"])
+            for item in active
+            if item.get("ready") is True
+            and _is_finite_number(item.get("p_even"))
+            and 0.0 <= float(item["p_even"]) <= 1.0
+        )
+        votes_even = sum(1 for item in active if item.get("vote") == "EVEN")
+        votes_odd = sum(1 for item in active if item.get("vote") == "ODD")
+        votes_neutral = max(0, len(active) - votes_even - votes_odd)
+        required = MAJORITY_VOTES_REQUIRED
+
+        if votes_even >= required:
+            candidate = "EVEN"
+            selected_votes = votes_even
+        elif votes_odd >= required:
+            candidate = "ODD"
+            selected_votes = votes_odd
+        else:
+            candidate = "WAIT"
+            selected_votes = max(votes_even, votes_odd)
+
+        median_probability = None
+        mean_probability = None
+        median_absolute_deviation = None
+        if probabilities:
+            middle = len(probabilities) // 2
+            median_probability = (
+                probabilities[middle]
+                if len(probabilities) % 2
+                else (probabilities[middle - 1] + probabilities[middle]) / 2.0
+            )
+            mean_probability = math.fsum(probabilities) / len(probabilities)
+            deviations = sorted(abs(value - median_probability) for value in probabilities)
+            deviation_middle = len(deviations) // 2
+            median_absolute_deviation = (
+                deviations[deviation_middle]
+                if len(deviations) % 2
+                else (deviations[deviation_middle - 1] + deviations[deviation_middle]) / 2.0
+            )
+
+        aligned_median_margin = None
+        robust_probability_support = 0.0
+        if candidate == "EVEN" and median_probability is not None:
+            aligned_median_margin = median_probability - 0.5
+            robust_probability_support = min(1.0, max(0.0, aligned_median_margin * 2.0))
+            if aligned_median_margin <= 0.0:
+                candidate = "WAIT"
+        elif candidate == "ODD" and median_probability is not None:
+            aligned_median_margin = 0.5 - median_probability
+            robust_probability_support = min(1.0, max(0.0, aligned_median_margin * 2.0))
+            if aligned_median_margin <= 0.0:
+                candidate = "WAIT"
+
+        selected_votes = (
+            votes_even if candidate == "EVEN"
+            else votes_odd if candidate == "ODD"
+            else max(votes_even, votes_odd)
+        )
+        vote_share = selected_votes / denominator
+        consensus_index = (
+            100.0 * (0.70 * vote_share + 0.30 * robust_probability_support)
+            if candidate in ("EVEN", "ODD") else None
+        )
+        if candidate == "WAIT":
+            consensus_level = "NO_QUORUM"
+        elif selected_votes == denominator:
+            consensus_level = "UNANIMOUS"
+        elif selected_votes >= denominator - 1:
+            consensus_level = "SUPERMAJORITY"
+        else:
+            consensus_level = "MINIMUM_QUORUM"
+
+        return {
+            "decision": candidate,
+            "votes_even": votes_even,
+            "votes_odd": votes_odd,
+            "votes_neutral": votes_neutral,
+            "votes_required": required,
+            "active_core_agents": len(probabilities),
+            "expected_core_agents": denominator,
+            "unavailable_core_agents": max(0, denominator - len(probabilities)),
+            "selected_votes": selected_votes,
+            "vote_share_of_six": vote_share,
+            "vote_margin_of_six": (votes_even - votes_odd) / denominator,
+            "median_p_even": median_probability,
+            "mean_p_even": mean_probability,
+            "aligned_median_margin": aligned_median_margin,
+            "median_absolute_deviation": median_absolute_deviation,
+            "robust_probability_support": robust_probability_support,
+            "consensus_index": consensus_index,
+            "consensus_level": consensus_level,
+            "index_is_probability": False,
+            "decision_basis": "equal_agent_votes_4_of_6_with_median_probability_confirmation",
+        }
+
+    @staticmethod
     def _compare_shadow_groups(direction: dict[str, Any], counter: dict[str, Any]) -> dict[str, Any]:
         """Compara alinhamento entre grupos; empate de margens nao significa discordancia."""
         direction_edge = int(direction.get("votes_even", 0)) - int(direction.get("votes_odd", 0))
@@ -1720,59 +1830,15 @@ class NeuralSession:
         return groups
 
     def _ensemble_weights(self, active: list[dict[str, Any]]) -> list[float]:
+        """Usa pesos iguais no modelo-base até existir evidência OOS para um desafiante."""
         if not active:
             return []
-        # O peso combina skill individual, contribuicao leave-one-out e redundancia.
-        # Um modulo parecido com outro de melhor desempenho perde parte do peso.
-        report = self.correlation_report()
-        contributions = {int(x["window"]): x for x in report.get("modules", [])}
-        corr_rows = {int(x["window"]): x["values"] for x in report.get("probability_correlation", [])}
-        skill_by_window: dict[int, float] = {}
-        for item in active:
-            brier = item.get("brier")
-            recent_n = int(item.get("recent_n", 0))
-            if brier is None or recent_n < 30:
-                skill_by_window[int(item["window"])] = 0.0
-            else:
-                skill_by_window[int(item["window"])] = max(-2.0, min(2.0, (0.25 - float(brier)) * 12.0))
-        scores: list[float] = []
-        for item in active:
-            window = int(item["window"])
-            score = skill_by_window[window]
-            contribution = contributions.get(window)
-            if contribution and int(contribution.get("samples", 0)) >= MIN_CORRELATION_SAMPLES:
-                delta = float(contribution.get("leave_one_out_brier_delta") or 0.0)
-                score += max(-0.75, min(0.75, delta * 30.0))
-
-            values = corr_rows.get(window, [])
-            redundancy_penalty = 0.0
-            comparisons = 0
-            for other in active:
-                other_window = int(other["window"])
-                if other_window == window:
-                    continue
-                try:
-                    corr = values[WINDOWS.index(other_window)]
-                except (IndexError, ValueError, TypeError):
-                    corr = None
-                if corr is None:
-                    continue
-                stronger_gap = max(0.0, skill_by_window[other_window] - skill_by_window[window])
-                redundancy_penalty += max(0.0, float(corr)) * stronger_gap
-                comparisons += 1
-            if comparisons:
-                score -= min(0.6, (redundancy_penalty / comparisons) * 0.20)
-            scores.append(max(-3.0, min(3.0, score)))
-        max_score = max(scores)
-        raw = [math.exp(score - max_score) for score in scores]
-        total = math.fsum(raw)
-        if not math.isfinite(total) or total <= 0:
-            raise ArithmeticError("Normalizacao dos pesos do ensemble falhou.")
-        weights = [value / total for value in raw]
-        # Piso pequeno impede o colapso total de um módulo por amostra curta.
-        weights = [max(0.01, value) for value in weights]
-        total = math.fsum(weights)
-        return [value / total for value in weights]
+        # Nenhum agente recebe vantagem por complexidade, quantidade de parâmetros
+        # ou uma sequência curta de acertos. A reponderação individual permanece
+        # isolada no Challenger, avaliado em previsões pareadas e cronológicas:
+        # mínimo de 250 resultados e limite inferior Newey-West HAC acima da margem.
+        equal_weight = 1.0 / len(active)
+        return [equal_weight for _ in active]
 
     def _build_bandit_context(
         self, modules: list[dict[str, Any]], shadow: dict[str, Any],
@@ -1821,13 +1887,26 @@ class NeuralSession:
                 "digit_analyst": self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
             }
 
+        # Mantém o relatório de correlação como diagnóstico; ele não altera os pesos.
         report = self.correlation_report()
+        quorum = self._quorum_signal(active)
         weights = self._ensemble_weights(active)
         for item, weight in zip(active, weights):
             item["ensemble_weight"] = weight
-        base_probability = math.fsum(item["p_even"] * weight for item, weight in zip(active, weights))
+        base_mean_probability = math.fsum(
+            item["p_even"] * weight for item, weight in zip(active, weights)
+        )
+        # Modelo-base robusto: mediana dos seis agentes, não média sensível
+        # a duas probabilidades extremas. A média é mantida como diagnóstico.
+        median_probability = quorum.get("median_p_even")
+        base_probability = (
+            float(median_probability)
+            if _is_finite_number(median_probability)
+            else base_mean_probability
+        )
         if not math.isfinite(base_probability) or not 0.0 <= base_probability <= 1.0:
-            raise ArithmeticError("Saida ponderada do ensemble invalida.")
+            raise ArithmeticError("Saida mediana do modelo-base invalida.")
+        candidate = str(quorum["decision"])
 
         council_probability = 0.5
         council_weight = 0.0
@@ -1929,47 +2008,58 @@ class NeuralSession:
         challenger_agents_probability = math.fsum(
             value * weight for value, weight in challenger_components
         ) / challenger_component_total
-        baseline_p_even = (
-            (1.0 - council_weight) * combined_agents_probability
-            + council_weight * council_probability
-        )
-        challenger_p_even = (
+        # O modelo-base permanece nos seis agentes originais com pesos iguais.
+        # Os doze agentes sombra e o Conselho formam o Challenger e só ganham
+        # influência depois de promoção OOS pareada contra esse baseline.
+        baseline_p_even = base_probability
+        challenger_raw_p_even = (
             (1.0 - council_weight) * challenger_agents_probability
             + council_weight * council_probability
         )
         if any(
             not math.isfinite(value) or not 0.0 <= value <= 1.0
-            for value in (baseline_p_even, challenger_p_even)
+            for value in (baseline_p_even, challenger_raw_p_even)
         ):
             raise ArithmeticError("Probabilidade do Professor Einstein invalida.")
+        challenger_alignment_guard = bool(
+            (candidate == "EVEN" and challenger_raw_p_even < 0.5)
+            or (candidate == "ODD" and challenger_raw_p_even > 0.5)
+        )
+        # O Challenger não pode contradizer a direção 4/6. Quando diverge,
+        # usa-se a mediana dos seis principais e registra-se o fallback.
+        challenger_p_even = (
+            baseline_p_even if challenger_alignment_guard else challenger_raw_p_even
+        )
         active_model = self.auditor.active_model
-        p_even = challenger_p_even if active_model == "challenger" else baseline_p_even
+        selected_model_probability = (
+            challenger_p_even if active_model == "challenger" else baseline_p_even
+        )
+        p_even = selected_model_probability
         # O analista estatístico só ajusta a probabilidade após validação
         # prequential independente; o quorum direcional 4/6 permanece intacto.
         digit_analysis = self.digit_analyst.stage_forecast(
             p_even, list(self.history), tick_gaps=self.tick_gaps
         )
         p_even = float(digit_analysis["forecast"]["combined_p_even"])
+        digit_analyst_direction_guard = bool(
+            (candidate == "EVEN" and p_even < 0.5)
+            or (candidate == "ODD" and p_even > 0.5)
+        )
+        if digit_analyst_direction_guard:
+            # O especialista pode ajustar a confiança, nunca contrariar o lado 4/6.
+            p_even = selected_model_probability
+            digit_analysis["forecast"]["combined_p_even"] = p_even
+            if isinstance(self.digit_analyst.pending_forecast, dict):
+                self.digit_analyst.pending_forecast["combined_p_even"] = p_even
         p_odd = 1.0 - p_even
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
 
-        votes_even = sum(1 for item in active if item.get("vote") == "EVEN")
-        votes_odd = sum(1 for item in active if item.get("vote") == "ODD")
-        votes_neutral = sum(1 for item in active if item.get("vote") not in ("EVEN", "ODD"))
-        # A previsao final preserva a regra original dos seis agentes:
-        # pelo menos 4/6 votos definem PAR ou IMPAR. Essa decisao pertence
-        # somente a camada de previsao. A camada de execucao consome o campo
-        # `decision` e nao reconta nem reaplica o requisito de votos.
-        if votes_even >= MAJORITY_VOTES_REQUIRED:
-            candidate = "EVEN"
-            selected_votes = votes_even
-        elif votes_odd >= MAJORITY_VOTES_REQUIRED:
-            candidate = "ODD"
-            selected_votes = votes_odd
-        else:
-            candidate = "WAIT"
-            selected_votes = max(votes_even, votes_odd)
+        votes_even = int(quorum["votes_even"])
+        votes_odd = int(quorum["votes_odd"])
+        votes_neutral = int(quorum["votes_neutral"])
+        candidate = str(quorum["decision"])
+        selected_votes = int(quorum["selected_votes"])
 
         direction_edge = int(direction_group.get("votes_even", 0)) - int(direction_group.get("votes_odd", 0))
         counter_edge = int(counter_group.get("votes_even", 0)) - int(counter_group.get("votes_odd", 0))
@@ -1979,15 +2069,13 @@ class NeuralSession:
         )
         bandit_values = self.contextual_bandit.values(rl_context)
         bandit_trained = self.contextual_bandit.n >= ContextualBandit.MIN_SAMPLES
+        diagnostic_recommendation = (
+            max(bandit_values, key=bandit_values.get) if bandit_trained else "WARMUP"
+        )
+
+        # O bandido aprende e reporta valores contrafactuais, mas nao tem
+        # autoridade para vetar nem mudar uma direcao aprovada pelo quorum.
         decision = candidate
-        rl_veto_reason = None
-        if candidate in ("EVEN", "ODD") and bandit_trained:
-            candidate_value = bandit_values[candidate]
-            opposite = "ODD" if candidate == "EVEN" else "EVEN"
-            # O modelo pode recomendar abstencao, nunca inverter o quorum original.
-            if candidate_value <= max(0.0, bandit_values[opposite]):
-                decision = "WAIT"
-                rl_veto_reason = "O bandido contextual nao encontrou retorno esperado positivo para o lado aprovado pelo quorum 4/6."
         decision_probability = p_even if decision == "EVEN" else p_odd if decision == "ODD" else None
 
         return {
@@ -1999,9 +2087,17 @@ class NeuralSession:
             "votes_odd": votes_odd,
             "votes_neutral": votes_neutral,
             "votes_required": MAJORITY_VOTES_REQUIRED,
-            "vote_agreement": selected_votes / len(active) if active else 0.0,
+            "vote_agreement": float(quorum["vote_share_of_six"]),
+            "quorum": quorum,
+            "quorum_consensus_index": quorum["consensus_index"],
+            "quorum_consensus_level": quorum["consensus_level"],
             "decision_probability": decision_probability,
             "base_probability_even": base_probability,
+            "base_mean_probability_even": base_mean_probability,
+            "core_median_probability_even": base_probability,
+            "challenger_raw_p_even": challenger_raw_p_even,
+            "challenger_alignment_guard": challenger_alignment_guard,
+            "digit_analyst_direction_guard": digit_analyst_direction_guard,
             "council_p_even": council_probability,
             "council_weight": council_weight,
             "council_samples": self.council.n,
@@ -2041,8 +2137,10 @@ class NeuralSession:
                 "q_odd": bandit_values["ODD"],
                 "q_wait": bandit_values["WAIT"],
                 "candidate": candidate,
-                "decision": decision,
-                "veto_reason": rl_veto_reason,
+                "decision": candidate,
+                "diagnostic_recommendation": diagnostic_recommendation,
+                "can_override_quorum": False,
+                "veto_reason": None,
             },
             "rl_context": rl_context,
             "digit_analyst": digit_analysis,
@@ -2063,9 +2161,18 @@ class NeuralSession:
             self._correlation_dirty = False
         return self._correlation_cache
 
-    def _record_previous_outcome(self, digit: int) -> dict[str, Any] | None:
-        # O rótulo do analista só é revelado depois da previsão do tick anterior.
+    def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
+        # O rótulo só é revelado após a previsão; a Arena exige o tick sucessor exato.
         self.digit_analyst.resolve(int(digit))
+        try:
+            arena_resolution = (
+                self.prequential_arena.resolve(int(current_seq), int(digit))
+                if current_seq is not None else None
+            )
+        except Exception:
+            # Uma falha na auditoria jamais interrompe o cálculo da previsão principal.
+            self.prequential_arena.discard_pending("RESOLUTION_ERROR")
+            arena_resolution = {"status": "ERROR", "reason": "ARENA_RESOLUTION_ERROR"}
         target = 1 if digit % 2 == 0 else 0
         resolved_forecast: dict[str, Any] | None = None
         for model in self.models.values():
@@ -2192,7 +2299,9 @@ class NeuralSession:
                 "brier": float(brier),
                 "resolved_at": time.time(),
                 "status": "EVALUATED",
+                "target_seq": int(current_seq) if current_seq is not None else int(self.ensemble_pending.get("seq", 0)) + 1,
                 "professor_audit": professor_audit,
+                "prequential_arena": arena_resolution,
             }
             self.ensemble_pending = None
         return resolved_forecast
@@ -2322,7 +2431,8 @@ class NeuralSession:
         sequence_gap = bool(self.last_seq and seq != self.last_seq + 1)
         if sequence_gap:
             self.tick_gaps += abs(seq - self.last_seq - 1)
-            # Nunca pontuar uma previsão contra um tick que não é seu sucessor.
+            # Nunca pontuar previsões contra ticks que não são seus sucessores.
+            self.prequential_arena.discard_pending("SEQUENCE_GAP")
             self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
@@ -2333,7 +2443,7 @@ class NeuralSession:
             self.ensemble_pending = None
 
         try:
-            resolved_forecast = self._record_previous_outcome(digit)
+            resolved_forecast = self._record_previous_outcome(digit, current_seq=int(seq))
             if self.enable_live_time_machine_monitor:
                 self._refresh_live_validation()
             self.digit_analyst.observe_digit(int(digit), continuity=not sequence_gap)
@@ -2432,27 +2542,37 @@ class NeuralSession:
                 }
             else:
                 self.ensemble_pending = None
+
+            # Congela as 18 previsões após o cálculo do sinal. A Arena não participa
+            # da composição da previsão nem da política de execução.
+            if new_forecast is not None:
+                try:
+                    arena_stage = self.prequential_arena.stage_forecast({
+                        "forecast_id": new_forecast["forecast_id"],
+                        "seq": new_forecast["seq"],
+                        "created_at": new_forecast["created_at"],
+                        "context_key": audit_snapshot["context_key"],
+                        "agent_predictions": audit_snapshot["agent_predictions"],
+                    })
+                except Exception:
+                    # A Arena é observadora: uma falha sua não pode bloquear o sinal.
+                    arena_stage = {"status": "ERROR", "reason": "ARENA_STAGE_ERROR"}
+                new_forecast["prequential_arena_stage"] = arena_stage
+                if isinstance(new_forecast.get("audit"), dict):
+                    new_forecast["audit"]["prequential_arena_stage"] = arena_stage
+
             self.last_seq = seq
             self.updated_at = time.time()
             rolling = list(self.ensemble_rolling)
             recent_accuracy = _mean([x["hit"] for x in rolling]) if rolling else None
             recent_brier = _mean([x["brier"] for x in rolling]) if rolling else None
-            all_models_ready = all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS)
-            confidence = float(ensemble["confidence"])
             math_ok = self._math_guard(modules, ensemble)
-            # A autorização operacional usa aquecimento neural, integridade,
-            # quorum e, apenas se configurado à parte, o filtro Brier adicional.
-            brier_pass = (
-                not self.require_brier_improvement
-                or (recent_brier is not None and recent_brier < 0.25)
-            )
-            time_machine_ok, time_machine_reason = _time_machine_trade_gate(
-                self.time_machine_report
-            )
             agent_predictions = (
                 ensemble.get("professor", {}).get("agent_predictions", [])
                 if isinstance(ensemble.get("professor"), dict) else []
             )
+            # EV, Brier, evidência histórica e Máquina do Tempo ficam nos painéis.
+            # Não têm autoridade para vetar uma direção aprovada pelo quórum.
             intelligence = self._live_intelligence_report(
                 current_probability=ensemble.get("decision_probability"),
                 current_agents=agent_predictions,
@@ -2463,43 +2583,42 @@ class NeuralSession:
             ev_evidence_ready = bool(
                 isinstance(ev_reference, dict) and ev_reference.get("ready") is True
             )
-            # A Máquina do Tempo não decide direção. O EV Gate só pode ser
-            # avaliado depois de existir histórico prequential comparável.
+            # Apenas informativo: não participa de eligible nem do lado escolhido.
+            brier_pass = (
+                recent_brier is not None and recent_brier < 0.25
+            )
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
                 and ensemble["full_ensemble"]
-                and all_models_ready
-                and self.ensemble_n >= MIN_TRADE_EVALUATIONS
-                and time_machine_ok
-                and brier_pass
-                and ev_evidence_ready
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
             base_trade_reason = _trade_block_reason(
                 math_ok=math_ok,
                 tick_gaps=self.tick_gaps,
                 full_ensemble=bool(ensemble["full_ensemble"]),
-                all_models_ready=all_models_ready,
-                ensemble_n=self.ensemble_n,
-                recent_brier=recent_brier,
                 decision=str(ensemble["decision"]),
                 votes_even=int(ensemble["votes_even"]),
                 votes_odd=int(ensemble["votes_odd"]),
                 votes_required=int(ensemble["votes_required"]),
-                require_brier_improvement=self.require_brier_improvement,
-                time_machine_ok=time_machine_ok,
-                time_machine_reason=time_machine_reason,
-                brier_pass=brier_pass,
             )
-            other_trade_requirements_pass = bool(
-                math_ok and self.tick_gaps == 0 and ensemble["full_ensemble"]
-                and all_models_ready and self.ensemble_n >= MIN_TRADE_EVALUATIONS
-                and brier_pass and ensemble["decision"] in ("EVEN", "ODD")
-            )
-            if other_trade_requirements_pass and not ev_evidence_ready:
-                base_trade_reason = "EV Gate: " + str(
-                    ev_reference.get("reason", "calibração cronológica insuficiente.")
+            if not math_ok:
+                base_trade_reason = "Validador matemático bloqueou o sinal."
+            elif self.tick_gaps:
+                base_trade_reason = "Existem ticks ausentes; sincronize novamente o histórico."
+            elif not ensemble["full_ensemble"]:
+                base_trade_reason = "Contexto inicial incompleto: são necessários 25 ticks para calcular as seis janelas."
+            elif ensemble["decision"] == "WAIT":
+                base_trade_reason = (
+                    f"Previsão aguardando consenso: PAR {int(ensemble['votes_even'])}/6 · "
+                    f"ÍMPAR {int(ensemble['votes_odd'])}/6. São necessários pelo menos 4/6 "
+                    "e confirmação pela mediana."
+                )
+            else:
+                side = "PAR" if ensemble["decision"] == "EVEN" else "ÍMPAR"
+                base_trade_reason = (
+                    f"Previsão final disponível: {side} pelo quórum 4/6. "
+                    "EV, Brier, Máquina do Tempo e a Arena são diagnósticos, não vetos."
                 )
             response = {
                 "ok": True,
@@ -2517,16 +2636,23 @@ class NeuralSession:
                 "brier_delta": (recent_brier - 0.25) if recent_brier is not None else None,
                 "require_brier_improvement": self.require_brier_improvement,
                 "brier_filter_passed": brier_pass,
+                "brier_diagnostic_passed": brier_pass,
+                "ev_evidence_ready": ev_evidence_ready,
+                "ev_is_diagnostic_only": True,
+                "statistical_diagnostics_can_veto": False,
                 "modules": modules,
                 "ensemble": ensemble,
                 "council": self.council.metrics(),
                 "professor": self.auditor.snapshot(),
+                "prequential_arena": self.prequential_arena.snapshot(),
                 "digit_analyst": ensemble.get("digit_analyst") or self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
                 "digit_statistician": ensemble.get("digit_statistician") or self.digit_statistician_report,
                 "time_machine": self.time_machine_report,
                 "correlation": self.correlation_report(),
                 "intelligence": intelligence,
                 "architecture_version": ARCHITECTURE_VERSION,
+                "ensemble_policy_version": self.ensemble_policy_version,
+                "ensemble_policy_migrated": self.ensemble_policy_migrated,
                 "architecture_migrated": self.architecture_migrated,
                 "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
                 "math_guard": {
@@ -2545,14 +2671,10 @@ class NeuralSession:
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A direção continua seguindo o quorum principal 4/6. O EV Gate exige "
-                    "calibração prequential histórica e proposta econômica favorável; "
-                    "nenhum módulo novo é considerado melhoria sem teste cronológico independente e DEMO."
+                    "A direção segue os seis agentes principais com pesos iguais, quorum 4/6 e confirmação pela mediana. "
+                    "EV, Brier, calibração, replay e Arena são diagnósticos e não vetam nem atrasam o sinal."
                 ),
-                "trade_block_reason": (
-                    base_trade_reason if not eligible else
-                    "Quorum 4/6 e evidência calibrada válidos; a proposta ainda precisa superar o EV Gate."
-                ),
+                "trade_block_reason": base_trade_reason,
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
                 "duplicate": False,
@@ -2563,6 +2685,7 @@ class NeuralSession:
             self.math_errors += 1
             # Falha matematica sempre bloqueia recomendacao; nao tenta inventar sinal.
             self.ensemble_pending = None
+            self.prequential_arena.discard_pending("PROCESSING_ERROR")
             self.digit_analyst.clear_pending()
             for model in self.models.values():
                 model.pending = None
@@ -2623,6 +2746,7 @@ class NeuralSession:
             "ensemble_correct": self.ensemble_correct,
             "ensemble_rolling": list(self.ensemble_rolling),
             "ensemble_pending": self.ensemble_pending,
+            "prequential_arena": self.prequential_arena.to_dict(),
             "tick_gaps": self.tick_gaps,
             "math_errors": self.math_errors,
             "require_brier_improvement": self.require_brier_improvement,
@@ -2630,6 +2754,7 @@ class NeuralSession:
             "trade_policy_version": TRADE_POLICY_VERSION,
             "resync_count": self.resync_count,
             "architecture_version": ARCHITECTURE_VERSION,
+            "ensemble_policy_version": self.ensemble_policy_version,
             "legacy_model_metrics": self.legacy_model_metrics,
             "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
             "architecture_migrated": self.architecture_migrated,
@@ -2830,8 +2955,8 @@ class NeuralSession:
         session.math_errors = max(0, int(data.get("math_errors", 0)))
         stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
         if stored_trade_policy < TRADE_POLICY_VERSION:
-            # A política nova torna a Máquina do Tempo apenas diagnóstica,
-            # preservando uma preferência Brier separada se o usuário a configurou.
+            # A política nova deixa Brier apenas como alerta/diagnóstico,
+            # preservando a preferência de exibição se o usuário a configurou.
             explicit_brier_policy = bool(data.get("brier_policy_initialized", False))
             session.require_brier_improvement = (
                 bool(data.get("require_brier_improvement", False))
@@ -2843,6 +2968,63 @@ class NeuralSession:
             session.brier_policy_initialized = bool(data.get("brier_policy_initialized", False))
         session.resync_count = max(0, int(data.get("resync_count", 0)))
         session.last_response = None if not compatible else data.get("last_response")
+        saved_arena = data.get("prequential_arena")
+        if compatible and isinstance(saved_arena, dict):
+            try:
+                session.prequential_arena.load_dict(saved_arena)
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                session.prequential_arena = PrequentialArena(expected_agent_count=18)
+        elif not compatible:
+            session.prequential_arena.discard_pending("ARCHITECTURE_MIGRATION")
+
+        stored_ensemble_policy = max(1, int(data.get("ensemble_policy_version", 1) or 1))
+        if session.architecture_migrated or stored_ensemble_policy != ENSEMBLE_POLICY_VERSION:
+            # O modelo-base mudou de uma mistura 60/20/20 para seis agentes
+            # principais de pesos iguais. Evidência pareada da política antiga
+            # não pode promover o Challenger na política nova.
+            pending = session.ensemble_pending
+            if not isinstance(pending, dict):
+                pending = data.get("ensemble_pending")
+            session.policy_interrupted_forecast_id = (
+                str(pending.get("forecast_id")) if isinstance(pending, dict)
+                and pending.get("forecast_id") else None
+            )
+            session.ensemble_pending = None
+            session.last_seq = 0
+            session.last_response = None
+            session.ensemble_n = 0
+            session.ensemble_correct = 0
+            session.ensemble_rolling.clear()
+            session.auditor.active_model = "baseline"
+            session.auditor.paired.clear()
+            session.auditor.pending = None
+            session.auditor.total_evaluated = 0
+            session.auditor.regime_status = "WARMUP"
+            session.auditor.regime_delta = None
+            session.auditor.last_diagnosis = (
+                "Nova política de mistura: modelo-base nos seis agentes principais; "
+                "aguardando 250 comparações OOS pareadas para avaliar o Challenger integrado."
+            )
+            # A aprovação do Digit Analyst foi medida contra a mistura anterior;
+            # preservamos as transições aprendidas, mas reiniciamos a sua validação
+            # prequential e descartamos somente o forecast pendente da política antiga.
+            session.digit_analyst.reset_validation_window()
+            session.digit_analyst.clear_pending()
+            if isinstance(session.time_machine_report, dict):
+                session.time_machine_report = {
+                    **session.time_machine_report,
+                    "passed": False,
+                    "validates_active_model": False,
+                    "validation_scope": "legacy_ensemble_policy_diagnostic_only",
+                    "status": "DIAGNOSTIC_ONLY",
+                    "reason": (
+                        "Replay mantido como histórico, mas criado sob a política de mistura anterior. "
+                        "Não valida a nova base mediana dos seis agentes."
+                    ),
+                }
+            session.prequential_arena.begin_sequence_epoch("ENSEMBLE_POLICY_MIGRATION")
+            session.ensemble_policy_migrated = True
+        session.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
         session.updated_at = float(data.get("updated_at", time.time()))
         return session
 
@@ -2854,35 +3036,25 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
 
 def _trade_block_reason(
     *, math_ok: bool, tick_gaps: int, full_ensemble: bool,
-    all_models_ready: bool, ensemble_n: int,
-    recent_brier: float | None, decision: str,
-    votes_even: int, votes_odd: int, votes_required: int,
-    require_brier_improvement: bool,
-    time_machine_ok: bool, time_machine_reason: str, brier_pass: bool,
+    decision: str, votes_even: int, votes_odd: int, votes_required: int,
 ) -> str:
+    """Mostra apenas integridade, contexto e a decisão final do quórum."""
     if not math_ok:
         return "Validador matemático bloqueou o sinal."
     if tick_gaps:
         return "Existem ticks ausentes; sincronize novamente o histórico."
     if not full_ensemble:
-        return "As seis janelas ainda não estão prontas; carregue pelo menos 25 ticks de contexto inicial."
-    if not all_models_ready or ensemble_n < MIN_TRADE_EVALUATIONS:
-        return (
-            f"Aquecimento neural: cada uma das seis redes precisa de pelo menos "
-            f"{MIN_TRADE_EVALUATIONS} avaliações reais; acumule mais resultados."
-        )
-    if not time_machine_ok:
-        return time_machine_reason
-    if require_brier_improvement and not brier_pass:
-        value = "indisponível" if recent_brier is None else f"{recent_brier:.5f}"
-        return f"Filtro Brier adicional ativado: valor recente {value}; é necessário ficar abaixo de 0,25000."
+        return "Contexto inicial incompleto: são necessários 25 ticks para calcular as seis janelas."
     if decision not in ("EVEN", "ODD"):
         return (
             f"Previsão aguardando consenso: PAR {votes_even}/6 · ÍMPAR {votes_odd}/6. "
-            f"São necessários pelo menos {votes_required}/6 votos para publicar uma direção."
+            f"São necessários pelo menos {votes_required}/6 votos e confirmação pela mediana."
         )
     side = "PAR" if decision == "EVEN" else "ÍMPAR"
-    return f"Previsão combinada disponível: {side}; os critérios técnicos e o quorum foram atendidos para DEMO."
+    return (
+        f"Previsão final disponível: {side} pelo quórum 4/6. "
+        "EV, Brier, Máquina do Tempo e Arena são diagnósticos, não vetos."
+    )
 
 
 # =============================================================================
@@ -2964,7 +3136,8 @@ class NeuralRegistry:
                 brier DOUBLE PRECISION,
                 resolved_at DOUBLE PRECISION,
                 architecture_version INTEGER NOT NULL DEFAULT 2,
-                audit_json TEXT NOT NULL DEFAULT '{}'
+                audit_json TEXT NOT NULL DEFAULT '{}',
+                resolved_seq BIGINT
             )
         """)
         if connection.backend == "sqlite":
@@ -2980,12 +3153,19 @@ class NeuralRegistry:
                 connection.execute(
                     "ALTER TABLE forecasts ADD COLUMN audit_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if "resolved_seq" not in columns:
+                connection.execute(
+                    "ALTER TABLE forecasts ADD COLUMN resolved_seq BIGINT"
+                )
         else:
             connection.execute(
                 "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS architecture_version INTEGER NOT NULL DEFAULT 2"
             )
             connection.execute(
                 "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS audit_json TEXT NOT NULL DEFAULT '{}'"
+            )
+            connection.execute(
+                "ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS resolved_seq BIGINT"
             )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
@@ -3211,16 +3391,18 @@ class NeuralRegistry:
                 continue
             try:
                 session = NeuralSession.from_state_dict(item)
-                if session.architecture_migrated:
+                if session.architecture_migrated or session.ensemble_policy_migrated:
                     pending = item.get("ensemble_pending")
-                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    pending_id = (
+                        session.policy_interrupted_forecast_id
+                        or (pending.get("forecast_id") if isinstance(pending, dict) else None)
+                    )
                     session.last_seq = 0
                     session.ensemble_pending = None
-                    if pending_id:
-                        self._write_prediction_events(
-                            session.client_id, session.symbol, None, None,
-                            str(pending_id), session=session,
-                        )
+                    self._write_prediction_events(
+                        session.client_id, session.symbol, None, None,
+                        str(pending_id) if pending_id else None, session=session,
+                    )
                 self.sessions[(session.client_id, session.symbol)] = session
                 loaded_any = True
             except Exception:
@@ -3247,9 +3429,12 @@ class NeuralRegistry:
                     raise ValueError("Estado neural não é um objeto JSON.")
                 session = NeuralSession.from_state_dict(item)
                 self.sessions[(session.client_id, session.symbol)] = session
-                if session.architecture_migrated:
+                if session.architecture_migrated or session.ensemble_policy_migrated:
                     pending = session.ensemble_pending
-                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    pending_id = (
+                        session.policy_interrupted_forecast_id
+                        or (pending.get("forecast_id") if isinstance(pending, dict) else None)
+                    )
                     session.last_seq = 0
                     session.ensemble_pending = None
                     self._write_prediction_events(
@@ -3353,8 +3538,8 @@ class NeuralRegistry:
                 )
             if resolved:
                 self.db.execute(
-                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?
-                       WHERE forecast_id=? AND client_id=? AND symbol=?""",
+                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?, resolved_seq=?
+                       WHERE forecast_id=? AND client_id=? AND symbol=? AND status='PENDING'""",
                     (
                         str(resolved.get("status", "EVALUATED")),
                         int(resolved["actual_digit"]),
@@ -3362,6 +3547,7 @@ class NeuralRegistry:
                         1 if resolved.get("hit") else 0,
                         float(resolved["brier"]),
                         float(resolved["resolved_at"]),
+                        int(resolved.get("target_seq", int(resolved.get("seq", 0)) + 1)),
                         str(resolved["forecast_id"]), client_id, symbol,
                     ),
                 )
@@ -3413,7 +3599,7 @@ class NeuralRegistry:
             ).fetchone()[0]
             rows = self.db.execute(
                 """SELECT forecast_id, seq, created_at, p_even, p_odd, prediction, modules_json,
-                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version, audit_json
+                          status, actual_digit, actual_parity, hit, brier, resolved_at, architecture_version, audit_json, resolved_seq
                    FROM forecasts WHERE client_id=? AND symbol=?
                    ORDER BY created_at DESC LIMIT ?""",
                 (client_id, symbol, limit),
@@ -3436,11 +3622,98 @@ class NeuralRegistry:
                     "brier": row[11], "resolved_at": row[12],
                     "architecture_version": row[13],
                     "audit": audit,
+                    "target_seq": row[15],
                 })
             return forecasts, int(total)
         except Exception as exc:
             self.prediction_db_error = str(exc)[:240]
             return [], 0
+
+    def prequential_arena_replay(
+        self, client_id: str, symbol: str, limit: int = 10_000
+    ) -> dict[str, Any]:
+        """Reconstrói a Arena a partir dos snapshots e resultados persistidos."""
+        if self.db is None:
+            return {
+                "status": "UNAVAILABLE",
+                "reason": "Banco de previsões indisponível.",
+                "replay_source": "persisted_forecasts",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+            }
+        limit = max(1, min(ARENA_REPLAY_MAX_ROWS, int(limit)))
+        try:
+            total_row = self.db.execute(
+                """SELECT COUNT(*) FROM forecasts
+                   WHERE client_id=? AND symbol=? AND status='EVALUATED'
+                     AND architecture_version=?""",
+                (client_id, symbol, ARCHITECTURE_VERSION),
+            ).fetchone()
+            total_rows = int(total_row[0]) if total_row else 0
+            rows = self.db.execute(
+                """SELECT forecast_id, seq, created_at, audit_json,
+                          actual_digit, resolved_seq
+                   FROM forecasts
+                   WHERE client_id=? AND symbol=? AND status='EVALUATED'
+                     AND architecture_version=?
+                   ORDER BY created_at DESC, seq DESC, forecast_id DESC LIMIT ?""",
+                (client_id, symbol, ARCHITECTURE_VERSION, limit),
+            ).fetchall()
+            records: list[dict[str, Any]] = []
+            malformed_rows = 0
+            # A sequência enviada pelo navegador pode recomeçar após ressincronização.
+            # Ordenamos por tempo e normalizamos um índice de replay; a continuidade
+            # de cada previsão é conferida usando o seq/resolved_seq originais.
+            for row in reversed(rows):
+                try:
+                    audit = json.loads(row[3]) if isinstance(row[3], str) else row[3]
+                    if not isinstance(audit, dict):
+                        raise ValueError("audit_json inválido")
+                    agent_predictions = audit.get("agent_predictions")
+                    if not isinstance(agent_predictions, list) or not agent_predictions:
+                        raise ValueError("snapshot de agentes ausente")
+                    actual_digit = int(row[4])
+                    if not 0 <= actual_digit <= 9:
+                        raise ValueError("dígito-alvo inválido")
+                    source_seq = int(row[1])
+                    resolved_seq = int(row[5]) if row[5] is not None else source_seq + 1
+                    replay_seq = len(records) + 1
+                    # Só pontua quando o registro original foi resolvido no tick sucessor.
+                    replay_target_seq = replay_seq + 1 if resolved_seq == source_seq + 1 else replay_seq + 2
+                    records.append({
+                        "forecast_id": str(row[0]),
+                        "seq": replay_seq,
+                        "source_seq": source_seq,
+                        "created_at": float(row[2]),
+                        "context_key": str(audit.get("context_key") or "unknown"),
+                        "agent_predictions": agent_predictions,
+                        "actual_digit": actual_digit,
+                        "target_seq": replay_target_seq,
+                    })
+                except (TypeError, ValueError, KeyError, OverflowError):
+                    malformed_rows += 1
+            report = PrequentialArena.replay(records, expected_agent_count=18)
+            report["replay"] = {
+                "replay_source": "persisted_forecasts",
+                "rows_available": total_rows,
+                "rows_loaded": len(rows),
+                "valid_snapshots": len(records),
+                "malformed_rows": malformed_rows,
+                "truncated": total_rows > len(rows),
+                "row_limit": limit,
+                "reproducible_digest": report.get("event_digest"),
+                "chronology": "created_at_ascending_with_source_successor_validation",
+            }
+            report["decision_effect"] = "DIAGNOSTIC_ONLY"
+            report["influence_enabled"] = False
+            return report
+        except Exception as exc:
+            self.prediction_db_error = str(exc)[:240]
+            return {
+                "status": "ERROR",
+                "reason": "Não foi possível reconstruir a Arena a partir do histórico persistido.",
+                "replay_source": "persisted_forecasts",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+            }
 
     def correlation_report(self, client_id: str, symbol: str) -> dict[str, Any]:
         """Correlacao de probabilidades, sinais, erros e co-erros da versao atual."""
@@ -3830,8 +4103,8 @@ class NeuralRegistry:
                 else None
             )
             if replay_intelligence is not None:
-                # O relatório do replay serve para diagnóstico imediato, mas
-                # nunca é utilizado como evidência do EV Gate do modelo ativo.
+                # O replay antigo serve apenas como diagnóstico; a mudança de política
+                # exige novas comparações pareadas para validar o Challenger atual.
                 intelligence["historical_replay"] = {
                     "validation_scope": session.time_machine_report.get(
                         "validation_scope", "historical_diagnostic_only"
@@ -3867,11 +4140,9 @@ class NeuralRegistry:
                 "require_brier_improvement": session.require_brier_improvement,
                 "brier_policy_initialized": session.brier_policy_initialized,
                 "trade_policy_version": TRADE_POLICY_VERSION,
-                "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
                 "statistical_warning": (
-                    "A Máquina do Tempo não demonstrou vantagem estatística. O modo alta frequência está liberado somente para teste em DEMO; isso não indica vantagem nem garante lucro."
-                    if not (session.time_machine_report and session.time_machine_report.get("passed") is True) else
-                    "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros."
+                    "EV, Brier, Máquina do Tempo e Arena são diagnósticos; não vetam nem atrasam a previsão 4/6. "
+                    "Nenhum resultado histórico ou sintético garante vantagem ou lucro."
                 ),
                 "tick_gaps": session.tick_gaps,
                 "math_errors": session.math_errors,
@@ -3880,6 +4151,7 @@ class NeuralRegistry:
                 "ensemble": last_ensemble,
                 "council": session.council.metrics(),
                 "professor": session.auditor.snapshot(),
+                "prequential_arena": session.prequential_arena.snapshot(),
                 "digit_analyst": digit_analyst_report,
                 "intelligence": intelligence,
                 "time_machine": session.time_machine_report,
@@ -3893,7 +4165,7 @@ class NeuralRegistry:
                 "eligible_for_demo_trade": False,
                 "trade_block_reason": (
                     previous.get("trade_block_reason") if previous else
-                    (session.time_machine_report.get("reason") if session.time_machine_report else "Aguardando a Máquina do Tempo validar o historico fora da amostra.")
+                    "Aguardando a próxima previsão nova; os relatórios históricos são apenas diagnósticos."
                 ),
                 "math_guard": {
                     "ok": math_ok,
@@ -4286,14 +4558,14 @@ async def health() -> JSONResponse:
                 "leave-one-agent-and-group-out-contribution",
                 "prequential-probability-calibration-and-uncertainty",
                 "newey-west-regime-diagnostics",
-                "conservative-expected-value-gate",
+                "conservative-expected-value-diagnostics",
                 "newey-west-professor-promotion",
                 "economic-and-data-integrity-supervisor",
             ],
             "ev_calibration_minimum_samples": 30,
             "ev_minimum_margin_rate": 0.02,
             "professor_einstein_version": ProfessorEinstein.VERSION,
-            "trade_direction": "minimum-four-of-six-majority-with-council-probability-validation",
+            "trade_direction": "equal-weight-six-core-agents-4-of-6-with-median-probability-confirmation",
             "majority_votes_required": MAJORITY_VOTES_REQUIRED,
             "decision_policy_version": DECISION_POLICY_VERSION,
             "windows": list(WINDOWS),
@@ -4301,7 +4573,6 @@ async def health() -> JSONResponse:
             "feature_count": FEATURE_COUNT,
             "correlation_minimum_samples": MIN_CORRELATION_SAMPLES,
             "minimum_evaluations": MIN_EVALUATIONS,
-            "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
             "trade_mode": "high-frequency-demo-only",
             "trade_policy_version": TRADE_POLICY_VERSION,
             "server_runner_available": bool(NEURAL.db_backend == "postgresql" and os.getenv("RUNNER_ENCRYPTION_KEY") and os.getenv("RUNNER_INTERNAL_SECRET") and os.getenv("RUNNER_WORKER_ENABLED", "").strip().lower() in {"1", "true", "yes"}),
@@ -4509,6 +4780,32 @@ def neural_state(payload: NeuralStateRequest) -> JSONResponse:
     with NEURAL.lock:
         result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/neural/arena")
+def neural_arena(payload: NeuralStateRequest) -> JSONResponse:
+    """Retorna auditoria da Arena em memória e replay independente do arquivo."""
+    with NEURAL.lock:
+        session = NEURAL.get(payload.client_id, payload.symbol)
+        live_report = session.prequential_arena.snapshot()
+        replay_report = NEURAL.prequential_arena_replay(
+            payload.client_id, payload.symbol
+        )
+        return JSONResponse(
+            content={
+                "ok": True,
+                "symbol": payload.symbol,
+                "live": live_report,
+                "replay": replay_report,
+                "decision_effect": "DIAGNOSTIC_ONLY",
+                "influence_enabled": False,
+                "message": (
+                    "A Arena mede os 18 agentes em ordem cronológica. "
+                    "Ela não altera a previsão, o quorum 4/6 ou a execução."
+                ),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 @app.post("/api/neural/settings")

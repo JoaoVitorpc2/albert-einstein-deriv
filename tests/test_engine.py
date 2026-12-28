@@ -15,6 +15,174 @@ class EinsteinEngineTests(unittest.TestCase):
         self.symbol = "R_10"
 
 
+    def test_baseline_agent_weights_stay_equal_despite_recent_skill_streaks(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.8 - index * 0.1,
+                "brier": 0.01 if index == 0 else 0.90,
+                "recent_n": 250,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        weights = session._ensemble_weights(modules)
+        self.assertEqual(len(weights), 6)
+        for weight in weights:
+            self.assertAlmostEqual(weight, 1.0 / 6.0, places=12)
+
+    def test_model_baseline_uses_median_even_when_two_extremes_pull_the_mean_opposite(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        probabilities = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for window, probability in zip(main.WINDOWS, probabilities)
+        ]
+        shadow = {
+            "direction": {"active": 0, "votes_even": 0, "votes_odd": 0, "mean_p_even": 0.5, "agents": []},
+            "counter": {"active": 0, "votes_even": 0, "votes_odd": 0, "mean_p_even": 0.5, "agents": []},
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertAlmostEqual(result["base_mean_probability_even"], sum(probabilities) / 6.0)
+        self.assertAlmostEqual(result["core_median_probability_even"], 0.515)
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.515)
+        self.assertEqual(result["decision"], "EVEN")
+        self.assertLess(result["base_mean_probability_even"], 0.5)
+        self.assertGreater(result["core_median_probability_even"], 0.5)
+
+    def test_challenger_cannot_reverse_probability_side_of_approved_quorum(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        probabilities = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for window, probability in zip(main.WINDOWS, probabilities)
+        ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.10, "vote": "ODD"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.10, "vote": "ODD"}
+            for window in main.WINDOWS
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": direction_agents},
+            "counter": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": counter_agents},
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertEqual(result["quorum"]["decision"], "EVEN")
+        self.assertLess(result["challenger_raw_p_even"], 0.5)
+        self.assertTrue(result["challenger_alignment_guard"])
+        self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.515)
+        self.assertAlmostEqual(result["p_even"], 0.515)
+        self.assertEqual(result["decision"], "EVEN")
+
+    def test_quorum_signal_uses_equal_votes_and_robust_median_not_extreme_probability(self):
+        probabilities = [0.10, 0.20, 0.65, 0.66, 0.72, 0.99]
+        rows = [
+            {
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if index >= 2 else "ODD",
+            }
+            for index, probability in enumerate(probabilities)
+        ]
+        report = main.NeuralSession._quorum_signal(rows)
+
+        self.assertEqual(report["decision"], "EVEN")
+        self.assertEqual(report["votes_even"], 4)
+        self.assertEqual(report["votes_odd"], 2)
+        self.assertEqual(report["votes_required"], 4)
+        self.assertEqual(report["expected_core_agents"], 6)
+        self.assertAlmostEqual(report["median_p_even"], (0.65 + 0.66) / 2.0)
+        self.assertAlmostEqual(report["vote_share_of_six"], 4.0 / 6.0)
+        self.assertGreater(report["median_absolute_deviation"], 0.0)
+        self.assertGreater(report["consensus_index"], 0.0)
+        self.assertLess(report["consensus_index"], 100.0)
+        self.assertFalse(report["index_is_probability"])
+
+        # Uma probabilidade extrema isolada nao toma o lugar da mediana.
+        rows[-1]["p_even"] = 1.0
+        repeated = main.NeuralSession._quorum_signal(rows)
+        self.assertAlmostEqual(repeated["median_p_even"], report["median_p_even"])
+        self.assertEqual(repeated["decision"], "EVEN")
+
+    def test_quorum_requires_four_of_six_and_median_direction_confirmation(self):
+        split = [
+            {"ready": True, "p_even": 0.7 if index < 3 else 0.3,
+             "vote": "EVEN" if index < 3 else "ODD"}
+            for index in range(6)
+        ]
+        no_quorum = main.NeuralSession._quorum_signal(split)
+        self.assertEqual(no_quorum["decision"], "WAIT")
+        self.assertEqual(no_quorum["consensus_level"], "NO_QUORUM")
+
+        inconsistent = [
+            {"ready": True, "p_even": 0.3, "vote": "EVEN"}
+            for _ in range(4)
+        ] + [
+            {"ready": True, "p_even": 0.8, "vote": "ODD"}
+            for _ in range(2)
+        ]
+        confirmation = main.NeuralSession._quorum_signal(inconsistent)
+        self.assertEqual(confirmation["decision"], "WAIT")
+        self.assertEqual(confirmation["votes_even"], 4)
+
+    def test_contextual_bandit_is_diagnostic_and_cannot_veto_approved_quorum(self):
+        from unittest.mock import patch
+
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.contextual_bandit.n = main.ContextualBandit.MIN_SAMPLES + 10
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.68 if index < 4 else 0.32,
+                "vote": "EVEN" if index < 4 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 3, "votes_odd": 3,
+                          "mean_p_even": 0.5, "agents": []},
+            "counter": {"active": 6, "votes_even": 3, "votes_odd": 3,
+                        "mean_p_even": 0.5, "agents": []},
+        }
+        adverse_bandit_values = {"EVEN": -1.0, "ODD": 2.0, "WAIT": 3.0}
+        with patch.object(
+            session.contextual_bandit, "values", return_value=adverse_bandit_values
+        ):
+            result = session._predict_ensemble(modules, shadow)
+
+        self.assertEqual(result["decision"], "EVEN")
+        self.assertEqual(result["quorum"]["decision"], "EVEN")
+        self.assertEqual(result["votes_even"], 4)
+        self.assertEqual(result["votes_odd"], 2)
+        self.assertEqual(result["bandit"]["diagnostic_recommendation"], "WAIT")
+        self.assertFalse(result["bandit"]["can_override_quorum"])
+        self.assertIsNone(result["bandit"]["veto_reason"])
+
     def test_ev_reference_cache_reuses_same_confidence_bucket_and_refreshes_after_five_results(self):
         session = main.NeuralSession(self.client_id, self.symbol)
         session.ev_evidence_loaded = True
@@ -169,7 +337,13 @@ class EinsteinEngineTests(unittest.TestCase):
         result = session.process_tick(1, 0)
         self.assertEqual(len(session.ensemble_rolling), preserved_oos_samples)
         self.assertTrue(result["eligible_for_demo_trade"])
-        self.assertIn("EV Gate", result["trade_block_reason"])
+        self.assertNotIn("EV Gate", result["trade_block_reason"])
+        self.assertIn("diagnósticos, não vetos", result["trade_block_reason"])
+        self.assertFalse(result["statistical_diagnostics_can_veto"])
+        self.assertEqual(
+            result["ev_evidence_ready"],
+            result["intelligence"].get("ev_reference", {}).get("ready") is True,
+        )
         self.assertTrue(main._time_machine_trade_gate(second_seed["time_machine"])[0])
 
     def test_short_history_does_not_relabel_training_rows_as_live_oos(self):
@@ -215,25 +389,121 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertFalse(restored_default.brier_policy_initialized)
         self.assertFalse(restored_default.require_brier_improvement)
 
-    def test_trade_block_reason_enforces_network_warmup_and_vote_consensus(self):
+    def test_process_tick_eligibility_uses_quorum_without_ev_brier_or_50_sample_gate(self):
+        from unittest.mock import patch
+
+        session = main.NeuralSession(
+            self.client_id, self.symbol,
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        session.require_brier_improvement = True
+        session.brier_policy_initialized = True
+
+        agent_predictions = [
+            {
+                "agent_id": f"{group}:{window}",
+                "group": group,
+                "window": window,
+                "p_even": 0.75,
+                "vote": "EVEN",
+            }
+            for group in ("core", "direction", "counter")
+            for window in main.WINDOWS
+        ]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.75,
+                "p_odd": 0.25,
+                "vote": "EVEN",
+                "samples": 0,
+                "ensemble_weight": 1.0 / 6.0,
+                "specialization": "test",
+                "feature_scales": [],
+            }
+            for window in main.WINDOWS
+        ]
+        shadow = {
+            "direction": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                          "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "counter": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                        "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "comparison": {"alignment": "NEUTRAL", "consensus": "WAIT"},
+        }
+        ensemble = {
+            "p_even": 0.75,
+            "p_odd": 0.25,
+            "confidence": 0.75,
+            "decision": "EVEN",
+            "votes_even": 4,
+            "votes_odd": 2,
+            "votes_neutral": 0,
+            "votes_required": 4,
+            "vote_agreement": 4.0 / 6.0,
+            "decision_probability": 0.75,
+            "active_windows": 6,
+            "full_ensemble": True,
+            "weights": {str(window): 1.0 / 6.0 for window in main.WINDOWS},
+            "professor": {
+                "context_key": "test-context",
+                "agent_predictions": agent_predictions,
+                "baseline_p_even": 0.75,
+                "challenger_p_even": 0.76,
+                "agent_weights": {},
+                "active_model": "baseline",
+            },
+            "digit_analyst": {"forecast": {"combined_p_even": 0.75}},
+            "digit_statistician": {},
+        }
+
+        with (
+            patch.object(session, "_module_predictions", return_value=modules),
+            patch.object(session, "_shadow_predictions", return_value=shadow),
+            patch.object(session, "_predict_ensemble", return_value=ensemble),
+            patch.object(session, "_math_guard", return_value=True),
+            patch.object(
+                session, "_live_intelligence_report",
+                return_value={"ev_reference": {"ready": False, "reason": "sem evidência"}},
+            ),
+        ):
+            result = session.process_tick(1, 2)
+
+        self.assertEqual(session.ensemble_n, 0)
+        self.assertTrue(result["math_guard"]["ok"])
+        self.assertEqual(result["ensemble"]["decision"], "EVEN")
+        self.assertTrue(result["eligible_for_demo_trade"])
+        self.assertFalse(result["ev_evidence_ready"])
+        self.assertTrue(result["statistical_diagnostics_can_veto"] is False)
+        self.assertIn("Previsão final disponível: PAR", result["trade_block_reason"])
+        self.assertNotIn("EV Gate", result["trade_block_reason"])
+
+    def test_trade_block_reason_has_no_statistical_warmup_or_brier_or_ev_veto(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,
-            all_models_ready=False, ensemble_n=10,
-            recent_brier=None, decision="EVEN",
+            decision="EVEN",
             votes_even=4, votes_odd=2, votes_required=4,
-            require_brier_improvement=False, time_machine_ok=True,
-            time_machine_reason="Máquina do Tempo ainda não aprovada.",
-            brier_pass=True,
         )
-        warmup_reason = main._trade_block_reason(**base)
-        self.assertIn("50 avaliações reais", warmup_reason)
+        reason = main._trade_block_reason(**base)
+        self.assertIn("Previsão final disponível: PAR", reason)
+        self.assertIn("diagnósticos, não vetos", reason)
+        self.assertIn("Brier, Máquina do Tempo e Arena são diagnósticos, não vetos", reason)
+        self.assertNotIn("EV Gate", reason)
 
-        base["all_models_ready"] = True
-        base["ensemble_n"] = 50
-        base["time_machine_ok"] = True
         base["decision"] = "WAIT"
-        consensus_reason = main._trade_block_reason(**base)
-        self.assertIn("Previsão aguardando consenso", consensus_reason)
+        wait_reason = main._trade_block_reason(**base)
+        self.assertIn("Previsão aguardando consenso", wait_reason)
+
+        base["math_ok"] = False
+        math_reason = main._trade_block_reason(**base)
+        self.assertIn("Validador matemático", math_reason)
+
+        base["math_ok"] = True
+        base["tick_gaps"] = 1
+        gap_reason = main._trade_block_reason(**base)
+        self.assertIn("ticks ausentes", gap_reason)
+
 
     def test_feature_vectors_accept_progressive_long_context(self):
         history = [i % 10 for i in range(main.MIN_HISTORY_CONTEXT)]
@@ -347,16 +617,17 @@ class EinsteinEngineTests(unittest.TestCase):
             shadow["counter"]["votes_even"] + shadow["counter"]["votes_odd"] + shadow["counter"]["votes_neutral"],
             6,
         )
-        # Os seis originais definem o lado candidato pelo quorum 4/6.
-        # Após o aquecimento, o bandido pode apenas vetar esse lado e pedir WAIT.
+        # Os seis originais definem o lado pelo quorum 4/6.
+        # Conselho, sombra e bandido nao podem vetar nem inverter o sinal.
         candidate = (
             "EVEN" if result["ensemble"]["votes_even"] >= 4
             else "ODD" if result["ensemble"]["votes_odd"] >= 4
             else "WAIT"
         )
-        self.assertIn(result["ensemble"]["decision"], (candidate, "WAIT"))
-        if result["ensemble"]["decision"] == "WAIT" and candidate != "WAIT":
-            self.assertTrue(result["ensemble"]["bandit"]["veto_reason"])
+        self.assertEqual(result["ensemble"]["decision"], candidate)
+        self.assertEqual(result["ensemble"]["quorum"]["decision"], candidate)
+        self.assertFalse(result["ensemble"]["bandit"]["can_override_quorum"])
+        self.assertIsNone(result["ensemble"]["bandit"]["veto_reason"])
         self.assertTrue(shadow["comparison"]["diagnostic_only"])
         # Com contexto inicial reduzido, o bandido tambem recebe feedback
         # assim que os 18 agentes originais ficam ativos; isso nao muda o quorum 4/6.
@@ -402,18 +673,159 @@ class EinsteinEngineTests(unittest.TestCase):
              "brier": None, "recent_n": 0}
             for i, w in enumerate(main.WINDOWS)
         ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
         shadow = {
-            "direction": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
-            "counter": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": []},
+            "direction": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": direction_agents},
+            "counter": {"active": 6, "votes_even": 6, "votes_odd": 0, "mean_p_even": 0.90, "agents": counter_agents},
         }
         result = session._predict_ensemble(modules, shadow)
         self.assertAlmostEqual(result["combined_agents_probability_even"], 0.72, places=6)
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=6)
+        self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.72, places=6)
+        self.assertAlmostEqual(result["p_even"], 0.60, places=6)
+        self.assertEqual(result["professor"]["active_model"], "baseline")
         self.assertEqual(result["decision"], "EVEN")
         self.assertEqual(result["shadow_active"], 12)
         self.assertEqual(len(result["rl_context"]), main.ContextualBandit.CONTEXT_SIZE)
         self.assertIn("digit_analyst", result)
         self.assertEqual(result["votes_even"], 4)
         self.assertEqual(result["votes_odd"], 2)
+
+    def test_shadow_agents_and_council_only_influence_oos_challenger(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.council.n = main.MIN_EVALUATIONS
+        session.council.forward = lambda features: 0.99
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.60,
+                "vote": "EVEN" if index < 4 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for index, window in enumerate(main.WINDOWS)
+        ]
+        direction_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
+        counter_agents = [
+            {"window": window, "ready": True, "p_even": 0.90, "vote": "EVEN"}
+            for window in main.WINDOWS
+        ]
+        shadow = {
+            "direction": {
+                "active": 6, "votes_even": 6, "votes_odd": 0,
+                "mean_p_even": 0.90, "agents": direction_agents,
+            },
+            "counter": {
+                "active": 6, "votes_even": 6, "votes_odd": 0,
+                "mean_p_even": 0.90, "agents": counter_agents,
+            },
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.60, places=12)
+        self.assertGreater(result["professor"]["challenger_p_even"], 0.60)
+        self.assertEqual(result["professor"]["active_model"], "baseline")
+        self.assertAlmostEqual(result["p_even"], 0.60, places=12)
+        self.assertAlmostEqual(result["council_weight"], 0.35, places=12)
+        self.assertEqual(result["decision"], "EVEN")
+
+    def test_old_mixed_policy_state_resets_challenger_validation_but_preserves_agents_and_arena(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        session.models[10].n = 17
+        session.last_seq = 90
+        session.ensemble_n = 42
+        session.ensemble_correct = 25
+        session.ensemble_rolling.append({"hit": 1.0, "brier": 0.04})
+        session.ensemble_pending = {"forecast_id": "old-mix-pending", "seq": 90}
+        session.last_response = {"ensemble": {"decision": "ODD"}}
+        session.auditor.active_model = "challenger"
+        session.auditor.total_evaluated = 250
+        session.auditor.paired.append({
+            "baseline_brier": 0.22,
+            "challenger_brier": 0.10,
+        })
+        session.digit_analyst.transition_pairs.extend([(1, 2), (2, 3)])
+        session.digit_analyst.paired.append({
+            "base_brier": 0.25,
+            "analyst_brier": 0.20,
+            "challenger_brier": 0.24,
+            "blended_brier": 0.24,
+            "actual_digit": 2,
+        })
+        session.digit_analyst.total_evaluated = 250
+        session.digit_analyst.blend_active = True
+        session.digit_analyst.pending_forecast = {
+            "base_p_even": 0.60,
+            "analyst_p_even": 0.70,
+            "candidate_p_even": 0.70,
+            "combined_p_even": 0.605,
+            "candidate_blend_weight": 0.05,
+            "blend_weight": 0.05,
+            "condition_digit": 2,
+        }
+        session.time_machine_report = {
+            "passed": True,
+            "validates_active_model": True,
+            "test_forecasts": 300,
+            "method": "walk_forward_prequential",
+        }
+        session.prequential_arena.stage_forecast({
+            "forecast_id": "old-mix-pending",
+            "seq": 90,
+            "context_key": "R_10|old-mix-policy",
+            "agent_predictions": [
+                {
+                    "agent_id": f"{group}:{window}",
+                    "group": group,
+                    "window": window,
+                    "p_even": 0.7,
+                    "vote": "EVEN",
+                }
+                for group in ("core", "direction", "counter")
+                for window in main.WINDOWS
+            ],
+        })
+        state = session.state_dict()
+        state["ensemble_policy_version"] = main.ENSEMBLE_POLICY_VERSION - 1
+
+        restored = main.NeuralSession.from_state_dict(state)
+
+        self.assertTrue(restored.ensemble_policy_migrated)
+        self.assertEqual(restored.ensemble_policy_version, main.ENSEMBLE_POLICY_VERSION)
+        self.assertEqual(restored.policy_interrupted_forecast_id, "old-mix-pending")
+        self.assertEqual(restored.auditor.active_model, "baseline")
+        self.assertEqual(restored.auditor.total_evaluated, 0)
+        self.assertEqual(len(restored.auditor.paired), 0)
+        self.assertEqual(restored.ensemble_n, 0)
+        self.assertEqual(len(restored.ensemble_rolling), 0)
+        self.assertIsNone(restored.ensemble_pending)
+        self.assertIsNone(restored.last_response)
+        self.assertEqual(restored.models[10].n, 17)
+        self.assertEqual(restored.prequential_arena.total_staged, 1)
+        self.assertEqual(restored.prequential_arena.total_unpaired, 1)
+        self.assertIsNone(restored.prequential_arena.pending)
+        self.assertEqual(len(restored.digit_analyst.transition_pairs), 2)
+        self.assertEqual(len(restored.digit_analyst.paired), 0)
+        self.assertEqual(restored.digit_analyst.total_evaluated, 0)
+        self.assertFalse(restored.digit_analyst.blend_active)
+        self.assertIsNone(restored.digit_analyst.pending_forecast)
+        self.assertFalse(restored.time_machine_report["validates_active_model"])
+        self.assertEqual(
+            restored.time_machine_report["validation_scope"],
+            "legacy_ensemble_policy_diagnostic_only",
+        )
 
     def test_shadow_models_survive_state_round_trip(self):
         session = main.NeuralSession(self.client_id, self.symbol)

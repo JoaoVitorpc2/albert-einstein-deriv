@@ -443,6 +443,46 @@ def _ablation_snapshot_issues(row: dict[str, Any]) -> list[str]:
     return sorted(issues)
 
 
+def _core_quorum_direction(groups: dict[str, list[dict[str, Any]]]) -> tuple[str, float]:
+    """Reconstruct the live 4/6 direction and median confirmation."""
+    core = groups.get("core", [])
+    votes_even = 0
+    votes_odd = 0
+    for item in core:
+        vote = str(item.get("vote") or (
+            "EVEN" if item["p_even"] > 0.5
+            else "ODD" if item["p_even"] < 0.5
+            else "NEUTRAL"
+        ))
+        votes_even += int(vote == "EVEN")
+        votes_odd += int(vote == "ODD")
+    median_probability = (
+        float(statistics.median(item["p_even"] for item in core))
+        if core else 0.5
+    )
+    candidate = "EVEN" if votes_even >= 4 else "ODD" if votes_odd >= 4 else "WAIT"
+    if (
+        (candidate == "EVEN" and median_probability <= 0.5)
+        or (candidate == "ODD" and median_probability >= 0.5)
+    ):
+        candidate = "WAIT"
+    return candidate, median_probability
+
+
+def _apply_analyst_delta_with_quorum_guard(
+    row: dict[str, Any], professor_probability: float, digit_delta: float
+) -> float:
+    """Reapply the live analyst blend and preserve the original 4/6 side."""
+    combined = _clamp(professor_probability + digit_delta, 0.0, 1.0)
+    candidate, _ = _core_quorum_direction(_agent_groups(row))
+    if (
+        (candidate == "EVEN" and combined < 0.5)
+        or (candidate == "ODD" and combined > 0.5)
+    ):
+        return _clamp(professor_probability, 0.0, 1.0)
+    return combined
+
+
 def _ensemble_probability_from_snapshot(
     row: dict[str, Any],
     *,
@@ -450,10 +490,22 @@ def _ensemble_probability_from_snapshot(
     omit_agent: str | None = None,
     omit_group: str | None = None,
 ) -> float | None:
-    """Rebuild baseline or challenger from this forecast's immutable agent snapshot."""
+    """Rebuild the median baseline or the gated 18-agent challenger."""
     if active_model not in ("baseline", "challenger"):
         return None
     groups = _agent_groups(row)
+    if active_model == "baseline":
+        if omit_group == "core":
+            # Sem os seis agentes-base, o comparador neutro é 0.5.
+            return 0.5
+        core_members = [
+            item for item in groups["core"]
+            if item["agent_id"] != omit_agent
+        ]
+        if not core_members:
+            return 0.5
+        return float(statistics.median(item["p_even"] for item in core_members))
+
     teacher_weights = row.get("agent_weights", {})
     if not isinstance(teacher_weights, dict):
         return None
@@ -465,38 +517,27 @@ def _ensemble_probability_from_snapshot(
         members = [item for item in groups[group] if item["agent_id"] != omit_agent]
         if not members:
             continue
-
         member_weights: list[tuple[float, float]] = []
-        if active_model == "challenger":
-            for item in members:
-                value = teacher_weights.get(item["agent_id"])
-                if not _finite(value) or float(value) <= 0.0:
-                    return None
-                member_weights.append((item["p_even"], float(value)))
-        elif group == "core":
-            for item in members:
-                value = item.get("ensemble_weight")
-                if not _finite(value) or float(value) <= 0.0:
-                    return None
-                member_weights.append((item["p_even"], float(value)))
-
-        if member_weights:
-            member_total = math.fsum(weight for _, weight in member_weights)
-            if not math.isfinite(member_total) or member_total <= EPSILON:
+        for item in members:
+            value = teacher_weights.get(item["agent_id"])
+            if not _finite(value) or float(value) <= 0.0:
                 return None
-            probability = math.fsum(
-                value * weight for value, weight in member_weights
-            ) / member_total
-        else:
-            probability = statistics.fmean(item["p_even"] for item in members)
+            member_weights.append((item["p_even"], float(value)))
+        member_total = math.fsum(weight for _, weight in member_weights)
+        if not math.isfinite(member_total) or member_total <= EPSILON:
+            return None
+        probability = math.fsum(
+            value * weight for value, weight in member_weights
+        ) / member_total
         components.append((probability, group_weight))
 
     if not components:
-        return None
-    component_total = math.fsum(weight for _, weight in components)
-    combined_agents = math.fsum(
-        probability * weight for probability, weight in components
-    ) / component_total
+        combined_agents = 0.5
+    else:
+        component_total = math.fsum(weight for _, weight in components)
+        combined_agents = math.fsum(
+            probability * weight for probability, weight in components
+        ) / component_total
     council_p = row.get("council_p_even")
     council_weight = row.get("council_weight")
     if not _finite(council_p) or not _finite(council_weight):
@@ -505,6 +546,14 @@ def _ensemble_probability_from_snapshot(
         (1.0 - float(council_weight)) * combined_agents
         + float(council_weight) * float(council_p)
     )
+
+    # Recreate the live direction guard against the full, unablated 4/6 core quorum.
+    candidate, core_median = _core_quorum_direction(groups)
+    if (
+        (candidate == "EVEN" and combined < 0.5)
+        or (candidate == "ODD" and combined > 0.5)
+    ):
+        combined = core_median
     return _clamp(combined, 0.0, 1.0)
 
 
@@ -524,8 +573,11 @@ def _ablated_probability(
     digit_delta = row.get("digit_analyst_delta")
     if professor_probability is None or not _finite(digit_delta):
         return None
-    # Keep the analyst's exact residual fixed while removing one agent/group.
-    return _clamp(professor_probability + float(digit_delta), 0.0, 1.0)
+    # Keep the analyst's exact residual fixed while removing one agent/group,
+    # and apply the same final-direction guard as the live prediction path.
+    return _apply_analyst_delta_with_quorum_guard(
+        row, professor_probability, float(digit_delta)
+    )
 
 
 def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30) -> dict[str, Any]:
@@ -571,7 +623,9 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
         )
         digit_delta = float(row["digit_analyst_delta"])
         active_probability = (
-            _clamp(active_professor_probability + digit_delta, 0.0, 1.0)
+            _apply_analyst_delta_with_quorum_guard(
+                row, active_professor_probability, digit_delta
+            )
             if active_professor_probability is not None else None
         )
         if baseline_probability is None or challenger_probability is None or active_probability is None:

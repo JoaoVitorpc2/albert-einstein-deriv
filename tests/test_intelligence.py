@@ -1,4 +1,5 @@
 import math
+import statistics
 import unittest
 
 from einstein_intelligence import (
@@ -43,29 +44,45 @@ def _refresh_ablation_snapshot(row):
         for group in ("core", "direction", "counter")
     }
     teacher_weights = row["agent_weights"]
-    core = sum(item["p_even"] * item["ensemble_weight"] for item in groups["core"])
-    direction = sum(item["p_even"] for item in groups["direction"]) / len(groups["direction"])
-    counter = sum(item["p_even"] for item in groups["counter"]) / len(groups["counter"])
-    baseline_agents = 0.60 * core + 0.20 * direction + 0.20 * counter
+    core = groups["core"]
+    baseline_agents = statistics.median(item["p_even"] for item in core)
     challenger_group_values = {
         group: sum(item["p_even"] * teacher_weights[item["agent_id"]] for item in items)
+        / sum(teacher_weights[item["agent_id"]] for item in items)
         for group, items in groups.items()
     }
+    challenger_components = [
+        (challenger_group_values[group], weight)
+        for group, weight in (("core", 0.60), ("direction", 0.20), ("counter", 0.20))
+        if groups[group]
+    ]
+    component_total = sum(weight for _, weight in challenger_components)
     challenger_agents = (
-        0.60 * challenger_group_values["core"]
-        + 0.20 * challenger_group_values["direction"]
-        + 0.20 * challenger_group_values["counter"]
+        sum(value * weight for value, weight in challenger_components) / component_total
+        if component_total else 0.5
     )
     council = row["council_p_even"]
     council_weight = row["council_weight"]
-    row["baseline_p_even"] = (
-        (1.0 - council_weight) * baseline_agents + council_weight * council
-    )
-    row["challenger_p_even"] = (
-        (1.0 - council_weight) * challenger_agents + council_weight * council
-    )
-    active = row["baseline_p_even"] if row["active_model"] == "baseline" else row["challenger_p_even"]
-    row["p_even"] = max(0.0, min(1.0, active + row["digit_analyst_delta"]))
+    challenger_raw = (1.0 - council_weight) * challenger_agents + council_weight * council
+
+    votes_even = sum(item.get("vote") == "EVEN" for item in core)
+    votes_odd = sum(item.get("vote") == "ODD" for item in core)
+    median = statistics.median(item["p_even"] for item in core)
+    candidate = "EVEN" if votes_even >= 4 else "ODD" if votes_odd >= 4 else "WAIT"
+    if (candidate == "EVEN" and median <= 0.5) or (candidate == "ODD" and median >= 0.5):
+        candidate = "WAIT"
+    if (candidate == "EVEN" and challenger_raw < 0.5) or (candidate == "ODD" and challenger_raw > 0.5):
+        challenger = baseline_agents
+    else:
+        challenger = challenger_raw
+
+    row["baseline_p_even"] = baseline_agents
+    row["challenger_p_even"] = challenger
+    active = baseline_agents if row["active_model"] == "baseline" else challenger
+    active_with_analyst = max(0.0, min(1.0, active + row["digit_analyst_delta"]))
+    if (candidate == "EVEN" and active_with_analyst < 0.5) or (candidate == "ODD" and active_with_analyst > 0.5):
+        active_with_analyst = active
+    row["p_even"] = active_with_analyst
     return row
 
 
@@ -85,6 +102,7 @@ def _make_ablation_row(index, active_model=None):
             item = {
                 "agent_id": agent_id, "group": group, "window": window,
                 "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD" if probability < 0.5 else "NEUTRAL",
             }
             if group == "core":
                 item["ensemble_weight"] = core_weights[agent_index]
@@ -262,7 +280,7 @@ class EinsteinIntelligenceTests(unittest.TestCase):
             "actual_parity": "EVEN",
             "agent_predictions": agents,
             "agent_weights": weights,
-            "active_model": "baseline",
+            "active_model": "challenger",
             "council_p_even": 0.95,
             "council_weight": 0.20,
             "digit_analyst_delta": 0.0,
