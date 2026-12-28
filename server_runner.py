@@ -27,6 +27,8 @@ MIN_STAKE = 0.35
 MAX_STAKE = 100000.0
 CONTROL_POLL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
+MAX_PENDING_TRADE_TASKS = 3
+MAX_ACTIVE_CONTRACTS = 5
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
 logging.basicConfig(
@@ -56,6 +58,8 @@ class DerivConnection:
         self.inbox: asyncio.Queue[dict[str, Any] | BaseException] = asyncio.Queue()
         self.deferred: deque[dict[str, Any]] = deque()
         self.request_id = 100
+        self.pending_requests: dict[str, asyncio.Future] = {}
+        self.send_lock = asyncio.Lock()
         self.reader_task = asyncio.create_task(self._reader())
 
     async def _reader(self) -> None:
@@ -66,6 +70,11 @@ class DerivConnection:
                 except (TypeError, ValueError):
                     continue
                 if isinstance(message, dict):
+                    request_id = str(message.get("req_id", ""))
+                    waiter = self.pending_requests.get(request_id)
+                    if waiter is not None and not waiter.done():
+                        waiter.set_result(message)
+                        continue
                     if message.get("msg_type") == "tick" and isinstance(message.get("tick"), dict):
                         received_at = time.time()
                         received_monotonic = time.perf_counter()
@@ -92,21 +101,23 @@ class DerivConnection:
         request_id = self.request_id
         request = dict(payload)
         request["req_id"] = request_id
-        await self.websocket.send(json.dumps(request, separators=(",", ":")))
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("A Deriv não confirmou a solicitação dentro do prazo.")
-            item = await asyncio.wait_for(self.inbox.get(), timeout=remaining)
-            if isinstance(item, BaseException):
-                raise RunnerError("A conexão WebSocket com a Deriv foi interrompida.") from item
-            if str(item.get("req_id", "")) == str(request_id):
-                if item.get("error"):
-                    error = item["error"]
-                    raise DerivRequestError(error.get("code"), error.get("message"))
-                return item
-            self.deferred.append(item)
+        waiter = asyncio.get_running_loop().create_future()
+        self.pending_requests[str(request_id)] = waiter
+        try:
+            async with self.send_lock:
+                await self.websocket.send(json.dumps(request, separators=(",", ":")))
+            try:
+                item = await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("A Deriv não confirmou a solicitação dentro do prazo.") from exc
+            if item.get("error"):
+                error = item["error"]
+                raise DerivRequestError(error.get("code"), error.get("message"))
+            return item
+        finally:
+            self.pending_requests.pop(str(request_id), None)
+            if not waiter.done():
+                waiter.cancel()
 
     async def next_message(self, timeout: float = 5.0) -> dict[str, Any]:
         if self.deferred:
@@ -117,6 +128,10 @@ class DerivConnection:
         return item
 
     async def close(self) -> None:
+        for waiter in list(self.pending_requests.values()):
+            if not waiter.done():
+                waiter.set_exception(RunnerError("A conexão WebSocket com a Deriv foi encerrada."))
+        self.pending_requests.clear()
         if self.reader_task:
             self.reader_task.cancel()
             try:
@@ -219,8 +234,9 @@ class DemoRunner:
         self.balance: float | None = None
         self.currency: str | None = None
         self.active_contract: str | None = None
+        self.active_contracts: dict[str, dict[str, Any]] = {}
         self.pending_meta: dict[str, Any] | None = None
-        self.trade_task: asyncio.Task | None = None
+        self.trade_tasks: dict[int, asyncio.Task] = {}
         self.shutdown_requested = False
 
     async def api_post(self, path: str, payload: dict[str, Any], *, internal: bool = False) -> dict[str, Any]:
@@ -269,6 +285,7 @@ class DemoRunner:
             "events": pending_events,
             "tickTelemetryHistory": pending_telemetry,
         }
+        self._sync_active_contract_state()
         payload: dict[str, Any] = {
             "runner_id": self.session["runner_id"],
             "worker_id": WORKER_ID,
@@ -354,7 +371,28 @@ class DemoRunner:
         state.setdefault("settledIds", [])
         state.setdefault("activeContract", None)
         state.setdefault("activeContractMeta", None)
+        active_contracts = state.get("activeContracts")
+        if not isinstance(active_contracts, dict):
+            active_contracts = {}
+        if not active_contracts and state.get("activeContract"):
+            legacy_id = str(state.get("activeContract"))
+            active_contracts[legacy_id] = (
+                state.get("activeContractMeta")
+                if isinstance(state.get("activeContractMeta"), dict) else {}
+            )
+        state["activeContracts"] = {
+            str(contract_id): meta
+            for contract_id, meta in active_contracts.items()
+            if str(contract_id) and isinstance(meta, dict)
+        }
+        pending_buy_requests = state.get("pendingBuyRequests")
+        if not isinstance(pending_buy_requests, dict):
+            pending_buy_requests = {}
+        state["pendingBuyRequests"] = pending_buy_requests
         state.setdefault("buyUncertain", False)
+        if pending_buy_requests:
+            # Uma reinicialização durante o ACK de buy é ambígua; nunca repetir.
+            state["buyUncertain"] = True
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
         state.setdefault("persistedTelemetrySeq", 0)
@@ -380,14 +418,40 @@ class DemoRunner:
             )
         return state
 
+    def _sync_active_contract_state(self) -> None:
+        if not self.session:
+            return
+        state = self.session.setdefault("state", {})
+        state["activeContracts"] = {
+            str(contract_id): dict(meta)
+            for contract_id, meta in self.active_contracts.items()
+        }
+        if self.active_contracts:
+            contract_id = next(reversed(self.active_contracts))
+            self.active_contract = str(contract_id)
+            self.pending_meta = self.active_contracts[contract_id]
+            state["activeContract"] = self.active_contract
+            state["activeContractMeta"] = dict(self.pending_meta)
+        else:
+            self.active_contract = None
+            self.pending_meta = None
+            state["activeContract"] = None
+            state["activeContractMeta"] = None
+
+    def has_open_contracts(self) -> bool:
+        return bool(self.active_contracts)
+
     def record_event(self, event_type: str, message: str, **details: Any) -> dict[str, Any]:
-        """Journal sequenciado dentro do mesmo estado persistido do worker."""
+        """Journal sequenciado; eventos de operação usam o epoch da própria Deriv."""
         state = self.session.setdefault("state", self.state_defaults())
+        event_at = finite_number(details.pop("event_at", None))
+        if event_at is None or event_at <= 0:
+            event_at = time.time()
         event_id = int(state.get("eventSeq", 0) or 0) + 1
         event = {
             "id": event_id,
             "event_id": f"{self.session.get('runner_id', 'runner')}:{event_id}",
-            "at": time.time(),
+            "at": float(event_at),
             "type": str(event_type)[:40],
             "message": str(message)[:240],
             "details": {
@@ -421,9 +485,11 @@ class DemoRunner:
             self.config = self.session.get("settings", {})
             self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
             self.session["state"] = self.state_defaults()
+            self.active_contracts = dict(self.session["state"].get("activeContracts", {}))
+            self._sync_active_contract_state()
             if self.desired_state == "STOPPED":
                 return
-            if self.desired_state == "DISCONNECT" and not self.active_contract:
+            if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
                 await self.update("STOPPED", desired_state="STOPPED")
                 return
             if self.session["state"].get("buyUncertain"):
@@ -467,7 +533,7 @@ class DemoRunner:
                 if self.connection:
                     await self.connection.close()
                     self.connection = None
-            if self.desired_state == "DISCONNECT" and not self.active_contract:
+            if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
                 await self.update("STOPPED", desired_state="STOPPED")
                 return
 
@@ -608,7 +674,7 @@ class DemoRunner:
                     self.session.update(lease)
                     self.config = self.session.get("settings", {})
                     self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
-                    if self.desired_state == "DISCONNECT" and not self.active_contract:
+                    if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
                         await self.update("STOPPED", desired_state="STOPPED")
                         return
                     if self.session.get("status") == "MANUAL_REVIEW":
