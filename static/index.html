@@ -3513,6 +3513,12 @@
       addLog('Proposta descartada: o tick de origem mudou ou ultrapassou 2.000 ms antes da confirmação. Nenhuma compra será feita com previsão atrasada.','warn');
       return;
     }
+    const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
+    if(proposalSpotEpoch===null||proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)){
+      releaseDerivTradeReservation();
+      addLog('Proposta cancelada: spot_time da cotação Deriv ('+(proposalSpotEpoch===null?'ausente':proposalSpotEpoch)+') não corresponde ao epoch da previsão ('+String(pending.derivEpoch)+'). Nenhuma compra será enviada.','warn');
+      return;
+    }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
     if(state.martingalePersistenceBlocked){
