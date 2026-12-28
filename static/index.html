@@ -1124,7 +1124,9 @@
       const tickAuditParts=[];
       const tickToPurchaseRaw=tickAudit.tick_to_purchase_ms;
       const entryToSettlementRaw=tickAudit.entry_to_settlement_ms;
+      const purchaseToSettlementRaw=tickAudit.purchase_to_settlement_ms;
       if(tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickToPurchaseRaw))+' ms');
+      if(purchaseToSettlementRaw!==null&&purchaseToSettlementRaw!==undefined&&Number.isFinite(Number(purchaseToSettlementRaw)))tickAuditParts.push('compra→liquidação '+Math.round(Number(purchaseToSettlementRaw))+' ms');
       if(entryToSettlementRaw!==null&&entryToSettlementRaw!==undefined&&Number.isFinite(Number(entryToSettlementRaw)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(entryToSettlementRaw))+' ms');
       const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
