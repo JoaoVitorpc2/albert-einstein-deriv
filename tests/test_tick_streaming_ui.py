@@ -28,17 +28,26 @@ class TickStreamingUiTests(unittest.TestCase):
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
         self.assertIn("state.neuralSeq=Math.max(", self.html)
-        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", self.html)
+        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id,payload.event_seq)", self.html)
         self.assertIn("state.lastRunnerEventSeq=0;", self.html)
         self.assertIn("state.log=[];", self.html)
         self.assertNotIn("albertEinsteinRunnerEventSeq:", self.html)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", self.html)
-        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", self.html)
+        self.assertIn("setInterval(()=>pollServerRunner(false),5000)", self.html)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
+
+    def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
+        self.assertIn("function telemetryValue(value)", self.html)
+        self.assertIn("function telemetrySummary(timing)", self.html)
+        self.assertIn("worker→servidor", self.html)
+        self.assertIn("function applyRunnerTelemetryHistory(rows)", self.html)
+        self.assertIn("session.tick_telemetry_history", self.html)
+        self.assertIn('class="forecast-telemetry"', self.html)
+        self.assertIn('class="log-telemetry"', self.html)
 
 
 if __name__ == "__main__":

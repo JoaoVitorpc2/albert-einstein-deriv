@@ -3629,6 +3629,20 @@ class NeuralRegistry:
             "CREATE INDEX IF NOT EXISTS idx_runner_events_created "
             "ON runner_events(runner_id, created_at DESC)"
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS runner_tick_telemetry (
+                runner_id TEXT NOT NULL,
+                forecast_id TEXT NOT NULL,
+                seq BIGINT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL,
+                timing_json TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (runner_id, forecast_id)
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runner_tick_telemetry_seq "
+            "ON runner_tick_telemetry(runner_id, seq DESC)"
+        )
         connection.commit()
 
     def _persist_runner_event_rows(self, runner_id: str, events: Any) -> int:
@@ -3664,6 +3678,42 @@ class NeuralRegistry:
             except (TypeError, ValueError, OverflowError):
                 continue
         return inserted
+
+    def _persist_runner_tick_telemetry(self, runner_id: str, entries: Any) -> int:
+        """Grava medições por forecast_id sem criar uma chamada HTTP por tick."""
+        if self.db is None or not isinstance(entries, list):
+            return 0
+        persisted = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            forecast_id = str(entry.get("forecast_id") or "").strip()[:128]
+            try:
+                seq = int(entry.get("seq", 0))
+                created_at = float(entry.get("created_at", 0.0))
+                timing = entry.get("timing")
+                if (
+                    not forecast_id or seq < 1 or not math.isfinite(created_at)
+                    or created_at <= 0 or not isinstance(timing, dict)
+                ):
+                    continue
+                timing_json = json.dumps(
+                    timing, separators=(",", ":"), allow_nan=False
+                )
+                self.db.execute(
+                    """INSERT INTO runner_tick_telemetry
+                       (runner_id,forecast_id,seq,created_at,timing_json)
+                       VALUES (?,?,?,?,?)
+                       ON CONFLICT(runner_id,forecast_id) DO UPDATE SET
+                         seq=excluded.seq,
+                         created_at=excluded.created_at,
+                         timing_json=excluded.timing_json""",
+                    (runner_id, forecast_id, seq, created_at, timing_json),
+                )
+                persisted = max(persisted, seq)
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return persisted
 
     def _open_prediction_db(self) -> _DatabaseAdapter | None:
         if self.database_url:
@@ -5058,6 +5108,26 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
             (payload.runner_id,),
         ).fetchone()
         event_seq = int(max_event_row[0] or 0)
+        telemetry_rows = db.execute(
+            """SELECT forecast_id,seq,created_at,timing_json
+               FROM runner_tick_telemetry
+               WHERE runner_id=?
+               ORDER BY seq DESC LIMIT 100""",
+            (payload.runner_id,),
+        ).fetchall()[::-1]
+        tick_telemetry_history = []
+        for telemetry_row in telemetry_rows:
+            try:
+                telemetry_timing = json.loads(telemetry_row[3]) if telemetry_row[3] else {}
+            except (TypeError, ValueError):
+                telemetry_timing = {}
+            if isinstance(telemetry_timing, dict):
+                tick_telemetry_history.append({
+                    "forecast_id": str(telemetry_row[0]),
+                    "seq": int(telemetry_row[1]),
+                    "created_at": float(telemetry_row[2]),
+                    "timing": telemetry_timing,
+                })
         if int(payload.since_event_seq) <= 0:
             event_rows = db.execute(
                 f"""SELECT event_seq,event_id,created_at,event_type,message,details_json
@@ -5088,6 +5158,14 @@ def runner_status(payload: RunnerStatusRequest) -> JSONResponse:
             })
         session_state = dict(item["state"]) if isinstance(item["state"], dict) else {}
         session_state["events"] = synced_events
+        session_state["tick_telemetry_history"] = tick_telemetry_history
+        if tick_telemetry_history:
+            latest_telemetry = tick_telemetry_history[-1]
+            session_state["lastTickTelemetry"] = {
+                **latest_telemetry["timing"],
+                "forecast_id": latest_telemetry["forecast_id"],
+                "seq": latest_telemetry["seq"],
+            }
         session_state["eventSeq"] = max(
             int(session_state.get("eventSeq", 0) or 0), event_seq
         )
@@ -5321,10 +5399,21 @@ def runner_internal_update(
             if isinstance(event, dict)
             and str(event.get("type", "")) in RUNNER_PURCHASE_EVENT_TYPES | RUNNER_RESULT_EVENT_TYPES
         ]
+        persisted_telemetry_seq = 0
         if payload.state is not None:
             NEURAL._persist_runner_event_rows(
                 payload.runner_id, payload.state.get("events")
             )
+            persisted_telemetry_seq = NEURAL._persist_runner_tick_telemetry(
+                payload.runner_id, payload.state.get("tickTelemetryHistory")
+            )
+        persisted_telemetry_row = db.execute(
+            "SELECT COALESCE(MAX(seq),0) FROM runner_tick_telemetry WHERE runner_id=?",
+            (payload.runner_id,),
+        ).fetchone()
+        persisted_telemetry_seq = max(
+            persisted_telemetry_seq, int(persisted_telemetry_row[0] or 0)
+        )
         persisted_event_row = db.execute(
             "SELECT COALESCE(MAX(event_seq),0) FROM runner_events WHERE runner_id=?",
             (payload.runner_id,),
@@ -5341,6 +5430,7 @@ def runner_internal_update(
             "ok": True,
             "updated_at": now,
             "persisted_event_seq": persisted_event_seq,
+            "persisted_telemetry_seq": persisted_telemetry_seq,
         },
         headers={"Cache-Control": "no-store"},
     )

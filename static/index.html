@@ -171,6 +171,7 @@
     .notice{font-size:10px;line-height:1.5;color:#c6ced3;background:#20272b;border:1px solid #414b51;border-radius:6px;padding:10px;margin-top:11px}.warning{color:#e6cb87;background:#29251b;border-color:#635438}
     .log{max-height:320px;gap:0}.logitem{grid-template-columns:56px minmax(0,1fr) auto;padding:8px 2px;border-bottom:1px solid #30373d;font-size:10px}
     .forecast-list{max-height:360px;gap:0}.forecast-row{padding:10px 6px;border-bottom:1px solid #30373d;font-size:10px}.forecast-row small{font-size:9px}.forecast-row .forecast-result{font-size:10px}
+    .forecast-telemetry,.log-telemetry{grid-column:1/-1;display:block;color:#829198;font-size:8px;line-height:1.45;margin-top:4px;font-variant-numeric:tabular-nums}
     .corr-scroll{background:#14191c;border-color:#394148;border-radius:6px}.corr-table{font-size:9px}.corr-table th,.corr-table td{padding:6px;border-color:#30383e}.corr-table th,.corr-table td:first-child{background:#20262a;color:#d4dbde}
     .corr-module-grid{gap:7px}.corr-module{background:#15191c;border-color:#343b41;border-radius:6px;padding:8px}
     details summary{font-size:11px;color:#dce2e5}.detailsbody{margin-top:12px}.footer{color:#7e888e;font-size:9px}
@@ -1024,10 +1025,14 @@
     const list=$('eventLog');
     if(!list)return;
     list.innerHTML=state.log.length
-      ?state.log.map(x=>`<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}</span><b class="${x.type==='warn'?'':'muted'}">${x.type==='warn'?'!':'COMPRA'}</b></div>`).join('')
+      ?state.log.map(x=>{
+        const timing=x.timing&&typeof x.timing==='object'
+          ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(x.timing))}</small>`:'';
+        return `<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}${timing}</span><b class="${x.type==='warn'?'':'muted'}">${x.type==='warn'?'!':'COMPRA'}</b></div>`;
+      }).join('')
       :'<div class="muted">Nenhuma compra confirmada nesta sessão.</div>';
   }
-  function addPurchaseLog(message,type='info',eventId=null,at=null){
+  function addPurchaseLog(message,type='info',eventId=null,at=null,timing=null){
     const key=eventId?String(eventId):null;
     if(key&&state.seenRunnerEventIds.has(key))return;
     if(key)state.seenRunnerEventIds.add(key);
@@ -1035,7 +1040,7 @@
     const time=Number.isFinite(epoch)&&epoch>0
       ?new Date(epoch*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
       :new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    state.log.unshift({time,message:formatUiMessage(message),type});
+    state.log.unshift({time,message:formatUiMessage(message),type,timing:timing&&typeof timing==='object'?timing:null});
     state.log=state.log.slice(0,45);
     renderPurchaseLog();
   }
@@ -1089,10 +1094,12 @@
         :Number.isFinite(profit)?(profit>0?'VITÓRIA':profit<0?'DERROTA':'EMPATE'):'RESULTADO';
       const klass=result==='VITÓRIA'?'win':result==='DERROTA'?'loss':'muted';
       const profitText=Number.isFinite(profit)?(profit>0?'+':'')+profit.toFixed(2):'—';
+      const timingHtml=details.timing&&typeof details.timing==='object'
+        ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
       const at=Number(item.at||item.created_at||0);
       const when=at>0?new Date(at*1000).toLocaleString('pt-BR'):'—';
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2011,7 +2018,8 @@
         actual_parity:item.actual_parity,
         hit:item.hit,
         brier:item.brier,
-        resolved_at:item.resolved_at
+        resolved_at:item.resolved_at,
+        timing:item.timing||null
       }));
       const payload={saved_at:Date.now(),total:state.forecastTotal,items};
       localStorage.setItem(localForecastBackupKey(),JSON.stringify(payload));
@@ -2044,7 +2052,15 @@
     for(const item of [...(Array.isArray(serverItems)?serverItems:[]),...local.items]){
       if(!item||!item.forecast_id)continue;
       const existing=merged.get(item.forecast_id);
-      if(!existing||item.status==='EVALUATED'||item.status==='INTERRUPTED')merged.set(item.forecast_id,{...(existing||{}),...item});
+      if(!existing){
+        merged.set(item.forecast_id,{...item});
+      }else{
+        const preferred=item.status==='EVALUATED'||item.status==='INTERRUPTED'
+          ?{...existing,...item}
+          :{...item,...existing};
+        preferred.timing=item.timing||existing.timing||null;
+        merged.set(item.forecast_id,preferred);
+      }
     }
     const items=Array.from(merged.values()).sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0)).slice(0,500);
     return {items,total:Math.max(Number(serverTotal)||0,local.total,items.length)};
@@ -2073,7 +2089,9 @@
         }
         const actual=item.actual_parity?`Resultado: ${item.actual_parity}`:'Aguardando próximo tick';
         const brier=item.brier!==null&&item.brier!==undefined&&Number.isFinite(Number(item.brier))?`Brier ${Number(item.brier).toFixed(5).replace('.',',')}`:'Sem Brier ainda';
-        return `<div class="forecast-row"><div><b>${side}</b><small>${when} · tick ${Number(item.seq)||'—'}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div></div>`;
+        const telemetry=item.timing&&typeof item.timing==='object'
+          ?`<small class="forecast-telemetry">${escapeHtml(telemetrySummary(item.timing))}</small>`:'';
+        return `<div class="forecast-row"><div><b>${side}</b><small>${when} · tick ${Number(item.seq)||'—'}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
       }).join('');
     }
     const status=$('forecastStorageStatus');
@@ -2811,7 +2829,8 @@
       String(event.message||'Notificação de compra'),
       logType,
       event.event_id||null,
-      Number(event.at)||null
+      Number(event.at)||null,
+      details.timing||null
     );
   }
   function applyRunnerEventJournal(events,runnerId,eventSeq=0){
@@ -2852,25 +2871,51 @@
     }
     appendRunnerPurchaseEvent(event);
   }
+  function telemetryValue(value){
+    if(value===null||value===undefined||value==='')return null;
+    const parsed=Number(value);
+    return Number.isFinite(parsed)?parsed:null;
+  }
+  function telemetrySummary(timing){
+    const data=timing&&typeof timing==='object'?timing:{};
+    const format=value=>{
+      const parsed=telemetryValue(value);
+      return parsed===null?'—':parsed.toFixed(1)+' ms';
+    };
+    return 'Deriv '+format(data.deriv_tick_interval_ms)+
+      ' · chegada '+format(data.worker_arrival_interval_ms)+
+      ' · fila '+format(data.queue_wait_ms)+
+      ' · worker→servidor '+format(data.worker_to_server_ms)+
+      ' · lock '+format(data.lock_wait_ms)+
+      ' · neural '+format(data.model_ms)+
+      ' · cálculo servidor '+format(data.server_compute_ms)+
+      ' · banco '+format(data.persistence_ms)+
+      ' · servidor '+format(data.server_total_ms)+
+      ' · API '+format(data.api_round_trip_ms)+
+      ' · worker '+format(data.worker_processing_ms);
+  }
   function renderTickTelemetry(timing,seq){
     const data=timing&&typeof timing==='object'?timing:{};
-    const interval=Number(data.deriv_tick_interval_ms);
-    const arrival=Number(data.worker_arrival_interval_ms);
-    const queue=Number(data.queue_wait_ms??data.worker_queue_wait_ms);
-    const model=Number(data.model_ms??data.model_processing_ms);
-    const persist=Number(data.persistence_ms);
-    const compute=Number(data.server_compute_ms);
-    const server=Number(data.server_total_ms??data.server_processing_ms);
-    const api=Number(data.api_round_trip_ms);
-    const worker=Number(data.worker_processing_ms);
-    const format=value=>Number.isFinite(value)?value.toFixed(1)+' ms':'—';
+    const interval=telemetryValue(data.deriv_tick_interval_ms);
+    const arrival=telemetryValue(data.worker_arrival_interval_ms);
+    const queue=telemetryValue(data.queue_wait_ms??data.worker_queue_wait_ms);
+    const lock=telemetryValue(data.lock_wait_ms);
+    const model=telemetryValue(data.model_ms??data.model_processing_ms);
+    const persist=telemetryValue(data.persistence_ms);
+    const compute=telemetryValue(data.server_compute_ms);
+    const server=telemetryValue(data.server_total_ms??data.server_processing_ms);
+    const api=telemetryValue(data.api_round_trip_ms);
+    const worker=telemetryValue(data.worker_processing_ms);
+    const format=value=>value===null?'—':value.toFixed(1)+' ms';
     $('neuralLatency').textContent=
       'Tick Deriv #'+String(seq||data.seq||'—')+
-      ' · epoch Deriv: '+(Number.isFinite(interval)?format(interval):'não enviado')+
-      ' · chegada ao worker: '+format(arrival)+
+      ' · intervalo Deriv: '+format(interval)+
+      ' · chegada: '+format(arrival)+
       ' · fila: '+format(queue)+
-      ' · cálculo: '+format(model)+
-      ' · previsão no servidor: '+format(compute)+
+      ' · worker→servidor: '+format(telemetryValue(data.worker_to_server_ms))+
+      ' · lock: '+format(lock)+
+      ' · neural: '+format(model)+
+      ' · cálculo servidor: '+format(compute)+
       ' · banco: '+format(persist)+
       ' · servidor total: '+format(server)+
       ' · ida/volta API: '+format(api)+
@@ -2940,10 +2985,27 @@
     socket.onerror=()=>{};
   }
 
+  function applyRunnerTelemetryHistory(rows){
+    if(!Array.isArray(rows)||!rows.length||!Array.isArray(state.savedForecasts))return;
+    const byForecast=new Map();
+    for(const item of rows){
+      if(!item||!item.forecast_id||!item.timing||typeof item.timing!=='object')continue;
+      byForecast.set(String(item.forecast_id),item.timing);
+    }
+    let changed=false;
+    state.savedForecasts=state.savedForecasts.map(item=>{
+      const timing=byForecast.get(String(item.forecast_id||''));
+      if(!timing||JSON.stringify(item.timing||null)===JSON.stringify(timing))return item;
+      changed=true;
+      return {...item,timing};
+    });
+    if(changed)renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
+  }
   function applyServerRunnerStatus(payload){
     if(!payload||!payload.ok)return;
     const session=payload.session||{};
     applyRunnerEventJournal(session.events,payload.runner_id,payload.event_seq);
+    applyRunnerTelemetryHistory(session.tick_telemetry_history);
     renderTradeResults(session.trade_results||[]);
     if(session.lastTickTelemetry&&Number(session.lastTickTelemetry.seq||0)>=state.runnerLiveSeq){
       renderTickTelemetry(session.lastTickTelemetry,session.lastTickTelemetry.seq);

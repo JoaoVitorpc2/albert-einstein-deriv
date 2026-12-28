@@ -255,11 +255,20 @@ class DemoRunner:
         worker_state = self.session.get("state", {})
         worker_state = worker_state if isinstance(worker_state, dict) else {}
         persisted_event_seq = int(worker_state.get("persistedEventSeq", 0) or 0)
+        persisted_telemetry_seq = int(worker_state.get("persistedTelemetrySeq", 0) or 0)
         pending_events = [
             item for item in worker_state.get("events", [])
             if isinstance(item, dict) and int(item.get("id", 0) or 0) > persisted_event_seq
         ] if isinstance(worker_state.get("events"), list) else []
-        state_payload = {**worker_state, "events": pending_events}
+        pending_telemetry = [
+            item for item in worker_state.get("tickTelemetryHistory", [])
+            if isinstance(item, dict) and int(item.get("seq", 0) or 0) > persisted_telemetry_seq
+        ] if isinstance(worker_state.get("tickTelemetryHistory"), list) else []
+        state_payload = {
+            **worker_state,
+            "events": pending_events,
+            "tickTelemetryHistory": pending_telemetry,
+        }
         payload: dict[str, Any] = {
             "runner_id": self.session["runner_id"],
             "worker_id": WORKER_ID,
@@ -285,6 +294,11 @@ class DemoRunner:
             )
             worker_state["eventSeq"] = max(
                 int(worker_state.get("eventSeq", 0) or 0), acknowledged_seq
+            )
+        acknowledged_telemetry_seq = finite_number(response.get("persisted_telemetry_seq"))
+        if acknowledged_telemetry_seq is not None:
+            worker_state["persistedTelemetrySeq"] = max(
+                persisted_telemetry_seq, int(acknowledged_telemetry_seq)
             )
 
     async def create_otp_url(self) -> str:
@@ -343,6 +357,15 @@ class DemoRunner:
         state.setdefault("buyUncertain", False)
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
+        state.setdefault("persistedTelemetrySeq", 0)
+        state.setdefault("tickTelemetryHistory", [])
+        if not isinstance(state.get("tickTelemetryHistory"), list):
+            state["tickTelemetryHistory"] = []
+        else:
+            state["tickTelemetryHistory"] = [
+                item for item in state["tickTelemetryHistory"]
+                if isinstance(item, dict) and item.get("forecast_id")
+            ][-500:]
         state.setdefault("eventSeq", 0)
         state.setdefault("persistedEventSeq", 0)
         if not isinstance(state.get("events"), list):
@@ -370,6 +393,14 @@ class DemoRunner:
             "details": {
                 key: value for key, value in details.items()
                 if value is None or isinstance(value, (str, int, float, bool))
+                or (
+                    key == "timing"
+                    and isinstance(value, dict)
+                    and all(
+                        item is None or isinstance(item, (str, int, float, bool))
+                        for item in value.values()
+                    )
+                )
             },
         }
         state["eventSeq"] = event_id
@@ -693,7 +724,12 @@ class DemoRunner:
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
         server_timing = result.get("tick_timing") if isinstance(result.get("tick_timing"), dict) else {}
+        forecast_record = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
+        forecast_id_value = forecast_record.get("forecast_id")
+        forecast_id = str(forecast_id_value) if forecast_id_value else None
+        worker_processing_ms = round((time.perf_counter() - received_monotonic) * 1000.0, 2)
         telemetry = {
+            "forecast_id": forecast_id,
             "seq": self.seq,
             "deriv_epoch": deriv_epoch,
             "deriv_tick_id": tick_id,
@@ -706,13 +742,33 @@ class DemoRunner:
             "worker_to_server_ms": server_timing.get("worker_to_server_ms"),
             "lock_wait_ms": result.get("lock_wait_ms"),
             "model_ms": result.get("model_processing_ms"),
+            "server_compute_ms": server_timing.get("server_compute_ms"),
             "persistence_ms": result.get("persistence_ms"),
             "server_total_ms": result.get("server_processing_ms"),
             "received_at": received_at,
             "prediction_ready_at": prediction_ready_at,
-            "worker_processing_ms": round((time.perf_counter() - received_monotonic) * 1000.0, 2),
+            "worker_processing_ms": worker_processing_ms,
         }
-        self.session["state"]["lastTickTelemetry"] = telemetry
+        worker_state = self.session.setdefault("state", self.state_defaults())
+        worker_state["lastTickTelemetry"] = telemetry
+        if forecast_id:
+            history = worker_state.get("tickTelemetryHistory")
+            if not isinstance(history, list):
+                history = []
+            history = [
+                item for item in history
+                if not isinstance(item, dict) or str(item.get("forecast_id") or "") != forecast_id
+            ]
+            history.append({
+                "forecast_id": forecast_id,
+                "seq": self.seq,
+                "created_at": prediction_ready_at,
+                "timing": {
+                    key: value for key, value in telemetry.items()
+                    if key not in {"forecast_id", "seq"}
+                },
+            })
+            worker_state["tickTelemetryHistory"] = history[-500:]
         ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
         decision = str(ensemble.get("decision", "WAIT"))
         prediction = {
@@ -729,6 +785,7 @@ class DemoRunner:
             "pDecision": finite_number(ensemble.get("decision_probability")),
             "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
             "receiveCounter": received_counter,
+            "timing": telemetry,
         }
         state = self.session["state"]
         state["lastPrediction"] = prediction
@@ -858,6 +915,7 @@ class DemoRunner:
                 "A Deriv não retornou uma cotação válida para a previsão.",
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -874,6 +932,7 @@ class DemoRunner:
                 forecast_id=prediction.get("forecastId"),
                 ask_price=ask,
                 available_balance=self.balance,
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -885,6 +944,7 @@ class DemoRunner:
             proposal_id=str(proposal_id),
             ask_price=ask,
             payout=payout,
+            timing=prediction.get("timing"),
         )
         # Se outro tick chegou enquanto a Deriv calculava a proposta, esta
         # cotação pertence a um sinal vencido: nunca comprar com previsão antiga.
@@ -899,6 +959,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 current_seq=prediction_seq,
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -922,6 +983,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 current_seq=prediction_seq,
+                timing=prediction.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -938,6 +1000,7 @@ class DemoRunner:
             "payout": payout,
             "votesFor": votes_for,
             "predictionSeq": prediction_seq,
+            "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
         }
         state["buyUncertain"] = True
         state["pendingBuyMeta"] = meta
@@ -950,6 +1013,7 @@ class DemoRunner:
             ask_price=ask,
             payout=payout,
             votes_for=votes_for,
+            timing=meta.get("timing"),
         )
         await self.update("BUYING")
         try:
@@ -966,6 +1030,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 error_code=exc.code,
+                timing=meta.get("timing"),
             )
             await self.update("RUNNING")
             raise
@@ -978,6 +1043,7 @@ class DemoRunner:
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 contract_id=self.active_contract,
+                timing=meta.get("timing"),
             )
             await self.update(
                 "MANUAL_REVIEW",
@@ -995,6 +1061,7 @@ class DemoRunner:
                 "A Deriv não confirmou um identificador de contrato para a compra.",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                timing=meta.get("timing"),
             )
             await self.update("RUNNING")
             return
@@ -1016,6 +1083,7 @@ class DemoRunner:
             stake=ask,
             payout=payout,
             votes_for=votes_for,
+            timing=meta.get("timing"),
         )
         await self.update("CONTRACT_OPEN")
         await self.connection.request({
@@ -1087,6 +1155,7 @@ class DemoRunner:
             f"Contrato {contract_id} liquidado: {'VITÓRIA' if profit > 0.0000001 else 'DERROTA' if profit < -0.0000001 else 'EMPATE'} · P/L {profit:.2f}.",
             contract_id=contract_id,
             forecast_id=meta.get("forecastId"),
+            timing=meta.get("timing"),
             direction=direction,
             stake=payload["stake"],
             symbol=self.session["symbol"],

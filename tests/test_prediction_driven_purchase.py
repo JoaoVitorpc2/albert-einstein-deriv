@@ -241,7 +241,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("function addPurchaseLog(", UI)
         self.assertIn("function renderTradeResults(incoming)", UI)
         self.assertIn("loadTradeResults();renderTradeResults(state.tradeResults)", UI)
-        add_log = source_block(UI, "function addLog(message,type='info'){", "function escapeHtml")
+        add_log = source_block(UI, "function addLog(message,type='info'){", "function renderPurchaseLog(){")
         self.assertIn("state.systemLog.unshift", add_log)
         self.assertNotIn("$('eventLog')", add_log)
 

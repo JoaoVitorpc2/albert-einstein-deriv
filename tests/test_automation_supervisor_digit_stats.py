@@ -197,7 +197,10 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
 
     def test_cloud_runner_restores_server_owned_session_without_local_martingale_load(self):
         self.assertIn("async function restoreServerRunner()", self.html)
-        self.assertIn("apiPost('/api/runner/status',runnerCredentials())", self.html)
+        self.assertIn("const syncCredentials=runnerCredentials();", self.html)
+        self.assertIn("syncCredentials.include_neural=Boolean(forceNeural);", self.html)
+        self.assertIn("syncCredentials.since_event_seq=runnerEventCursor;", self.html)
+        self.assertIn("apiPost('/api/runner/status',syncCredentials)", self.html)
         self.assertIn("apiPost('/api/runner/start'", self.html)
         self.assertIn("state.cloudRunner={runnerId:data.runner_id,controlToken:data.control_token}", self.html)
         self.assertIn("restoreServerRunner();", self.html)
