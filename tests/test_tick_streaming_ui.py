@@ -30,6 +30,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("deriv_tick_interval_ms:derivTickIntervalMs", self.queue_processor)
         self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
         self.assertIn("renderNeuralModules(null)", self.queue_processor)
+        self.assertIn("state.neuralResult=null", self.queue_processor)
         self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs})", self.html)
         self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
