@@ -1175,6 +1175,12 @@ class EinsteinEngineTests(unittest.TestCase):
         session.auditor.trade_agent_stats["core:10"]["correct"] = 61
         session.auditor.trade_agent_stats["core:25"]["brier_sum"] = 48.0
         session.auditor.trade_agent_stats["core:25"]["correct"] = 8
+        # Isola o canal operacional: o multiplicador de regime/tick fica neutro.
+        session.regime_intelligence.adaptive_agent_weight_map = lambda rows=None: {
+            f"{group}:{window}": 1.0
+            for group in ("core", "direction", "counter")
+            for window in main.WINDOWS
+        }
 
         result = None
         for seq in range(1, 31):
