@@ -516,7 +516,7 @@
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
-    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualHiddenKeys:new Set(),
+    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualHiddenKeys:new Set(), lastTradeBlockReason:'', lastTradeBlockLogAt:0, lastCadenceNoticeAt:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
     tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
@@ -2472,6 +2472,14 @@
         if(result.cadence_valid!==true){
           // O tick real continua resolvendo a previsão anterior, mas a previsão
           // deste tick foi descartada no backend e não pode chegar ao painel nem à compra.
+          const rejectedInterval=Number(result.cadence_interval_ms);
+          const intervalLabel=Number.isFinite(rejectedInterval)?rejectedInterval.toFixed(0)+' ms':'sem epoch/intervalo válido';
+          $('neuralLatency').textContent='Tick #'+seq+' descartado · intervalo Deriv '+intervalLabel+' · exigido exatamente 2.000 ms.';
+          const cadenceNow=Date.now();
+          if(cadenceNow-state.lastCadenceNoticeAt>=10000){
+            state.lastCadenceNoticeAt=cadenceNow;
+            addLog('Previsão descartada no tick #'+seq+': intervalo Deriv '+intervalLabel+'; a regra exige exatamente 2.000 ms. Nenhuma compra é enviada para esse tick.','warn');
+          }
           state.neuralResult=null;
           state.lastPrediction=null;
           renderNeuralStats(result);
@@ -3231,14 +3239,33 @@
     startServerRunnerPolling();
   }
 
+  function reportTradeBlock(reason,key){
+    const normalizedKey=String(key||reason);
+    const now=Date.now();
+    if(state.lastTradeBlockReason!==normalizedKey||now-state.lastTradeBlockLogAt>=15000){
+      state.lastTradeBlockReason=normalizedKey;
+      state.lastTradeBlockLogAt=now;
+      addLog('Entrada DEMO não enviada: '+reason+'.','warn');
+    }
+  }
+
   function maybeRequestTrade(pred){
-    if(state.neuralBlocked||state.martingalePersistenceBlocked||!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'||state.tradeOutbox.length||state.pendingSettlement||state.pendingProposal||state.activeContract||state.mode!=='demo'||!state.currency)return;
-    if(!pred||!['EVEN','ODD'].includes(pred.decision))return;
+    if(state.neuralBlocked)return reportTradeBlock('motor neural ainda não está sincronizado','neural');
+    if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
+    if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
+    if(state.tradeOutboxStorage==='unavailable')return reportTradeBlock('armazenamento da fila financeira indisponível','outbox-unavailable');
+    if(state.tradeOutbox.length)return reportTradeBlock(state.tradeOutbox.length+' resultado(s) financeiro(s) aguardam confirmação antes de novas entradas','outbox-pending');
+    if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
+    if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
+    if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
+    if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
+    if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
+    if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
     // A proposta acompanha a previsão do tick atual; sem cooldown temporal.
     // A sequência, a proposta pendente e os controles de segurança evitam duplicidade.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
-    if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return;
-    if(Date.now()<state.rateLimitUntil)return;
+    if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return reportTradeBlock('previsão repetida ou fora da sequência atual','stale-forecast');
+    if(Date.now()<state.rateLimitUntil)return reportTradeBlock('limite temporário de chamadas da Deriv ainda está ativo','deriv-rate-limit');
     const maxLoss=Math.abs(Number($('maxLoss').value));
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){pauseBot('Limite de perda da sessão atingido.');return;}
     const step=Number(state.session.martingaleStep)||0;
@@ -3248,7 +3275,7 @@
     const baseStake=getBaseStake();
     const amount=getNextStake();
     if(!Number.isFinite(baseStake)||baseStake<.35||!Number.isFinite(amount)||amount<.35){pauseBot('Stake inválida. Use uma stake base de pelo menos 0,35.');return;}
-    if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
+    if(!Number.isFinite(state.balance))return reportTradeBlock('aguardando saldo confirmado pela Deriv','balance-pending');
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
     if(!reserveDerivTradeCalls(3)){
       if(Date.now()-state.lastRateLimitNoticeAt>15000){
@@ -3262,7 +3289,7 @@
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
-      state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();return;
+      state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
     state.lastTradeTick=predictionSeq;
   }
