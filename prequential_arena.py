@@ -73,15 +73,19 @@ def _newey_west_mean_interval(
         bartlett_weight = 1.0 - lag / float(lag_limit + 1)
         long_run_variance += 2.0 * bartlett_weight * covariance
     long_run_variance = max(0.0, long_run_variance)
-    standard_error = math.sqrt(long_run_variance / n)
-    margin = 1.96 * standard_error
+    degenerate_variance = long_run_variance <= _EPSILON
+    standard_error = (
+        None if degenerate_variance else math.sqrt(long_run_variance / n)
+    )
+    margin = 1.96 * standard_error if standard_error is not None else None
     return {
         "samples": n,
         "mean": mean,
         "standard_error": standard_error,
-        "lower_95": mean - margin,
-        "upper_95": mean + margin,
+        "lower_95": mean - margin if margin is not None else None,
+        "upper_95": mean + margin if margin is not None else None,
         "max_lag": lag_limit,
+        "degenerate_variance": degenerate_variance,
         "method": "Newey-West HAC (Bartlett)",
     }
 
