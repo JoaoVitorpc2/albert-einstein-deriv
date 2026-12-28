@@ -85,7 +85,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
         self.assertNotIn("last_trade_request_at", RUNNER)
         self.assertIn('if self.active_contract or state.get("buyUncertain")', RUNNER)
-        self.assertIn('self.seq <= int(state.get("lastTradeSeq"', RUNNER)
+        self.assertIn('prediction_seq <= int(state.get("lastTradeSeq"', RUNNER)
 
     def test_worker_synchronizes_prediction_trade_state_and_event_history_every_two_seconds(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
