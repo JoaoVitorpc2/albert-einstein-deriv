@@ -672,7 +672,7 @@ class RegimeIntelligence:
         ensemble_p = _clamp(ensemble_p)
         policy_snapshot = (
             dict(applied_policy)
-            if isinstance(applied_policy, dict) and applied_policy.get("enabled") is True
+            if isinstance(applied_policy, dict)
             else self.adaptive_policy(digits, agents, ensemble_p, decision)
         )
         if self.pending is not None:
@@ -736,7 +736,8 @@ class RegimeIntelligence:
         self.last_seq = int(seq)
         self.total_staged += 1
         status = (
-            "SHIFT_ALERT" if diagnostics["change_score"] >= 0.60
+            "RIA_ERROR" if policy_snapshot.get("enabled") is False
+            else "SHIFT_ALERT" if diagnostics["change_score"] >= 0.60
             else "SHIFT_WATCH" if diagnostics["change_score"] >= 0.30
             else "EARLY_MONITORING" if len(digits) < 25
             else "MONITORING"
@@ -776,8 +777,11 @@ class RegimeIntelligence:
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
             "adaptive_policy": policy_snapshot,
-            "decision_effect": "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY",
-            "influence_enabled": True,
+            "decision_effect": (
+                "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY"
+                if policy_snapshot.get("enabled") is True else "DIAGNOSTIC_ONLY"
+            ),
+            "influence_enabled": policy_snapshot.get("enabled") is True,
             "sample_gate_enabled": False,
             "warning": (
                 "O RIA adapta pesos e probabilidade desde o primeiro tick. Cada atualização "
