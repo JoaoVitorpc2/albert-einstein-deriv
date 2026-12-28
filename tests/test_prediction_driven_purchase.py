@@ -91,12 +91,16 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("CONTROL_POLL_SECONDS = 2.0", RUNNER)
         self.assertIn("setInterval(()=>pollServerRunner(false),2000)", UI)
         self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", UI)
+        self.assertIn("syncCredentials.since_event_seq=Number(state.lastRunnerEventSeq||0)", UI)
         self.assertIn("payload.neural_sync", UI)
         self.assertIn("def runner_sync_snapshot(", backend)
         self.assertIn('"forecast_history": forecasts', backend)
         self.assertIn('"last_prediction": previous', backend)
         self.assertIn('"operation_prequential":', backend)
-        self.assertIn('"event_seq": int(item["state"].get("eventSeq", 0) or 0)', backend)
+        self.assertIn("CREATE TABLE IF NOT EXISTS runner_events", backend)
+        self.assertIn("since_event_seq: int = Field(default=0, ge=0)", backend)
+        self.assertIn('"event_seq": event_seq', backend)
+        self.assertIn('"events": synced_events', backend)
 
     def test_professor_exposes_operation_level_prequential_learning(self):
         self.assertIn("operationPrequential=trades.operation_prequential||{}", UI)
