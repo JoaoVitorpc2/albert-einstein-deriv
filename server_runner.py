@@ -25,7 +25,7 @@ DEFAULT_API_URL = "https://albert-einstein-deriv.onrender.com"
 SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 MIN_STAKE = 0.35
 MAX_STAKE = 100000.0
-CONTROL_POLL_SECONDS = 5.0
+CONTROL_POLL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
@@ -305,7 +305,41 @@ class DemoRunner:
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
         state.setdefault("lastTradeAt", 0.0)
+        state.setdefault("eventSeq", 0)
+        if not isinstance(state.get("events"), list):
+            state["events"] = []
+        if state["events"]:
+            state["eventSeq"] = max(
+                int(state.get("eventSeq", 0) or 0),
+                max(
+                    int(item.get("id", 0) or 0)
+                    for item in state["events"] if isinstance(item, dict)
+                ),
+            )
         return state
+
+    def record_event(self, event_type: str, message: str, **details: Any) -> dict[str, Any]:
+        """Journal sequenciado dentro do mesmo estado persistido do worker."""
+        state = self.session.setdefault("state", self.state_defaults())
+        event_id = int(state.get("eventSeq", 0) or 0) + 1
+        event = {
+            "id": event_id,
+            "event_id": f"{self.session.get('runner_id', 'runner')}:{event_id}",
+            "at": time.time(),
+            "type": str(event_type)[:40],
+            "message": str(message)[:240],
+            "details": {
+                key: value for key, value in details.items()
+                if value is None or isinstance(value, (str, int, float, bool))
+            },
+        }
+        state["eventSeq"] = event_id
+        events = state.get("events")
+        if not isinstance(events, list):
+            events = []
+        events.append(event)
+        state["events"] = events[-200:]
+        return event
 
     async def connect_and_run(self) -> None:
         reconnect_delay = 2.0
@@ -508,6 +542,17 @@ class DemoRunner:
         }
         state = self.session["state"]
         state["lastPrediction"] = prediction
+        self.record_event(
+            "PREDICTION",
+            f"Previsão {decision} no tick {self.seq}.",
+            seq=self.seq,
+            forecast_id=prediction.get("forecastId"),
+            decision=decision,
+            p_even=prediction.get("pEven"),
+            p_odd=prediction.get("pOdd"),
+            votes_even=prediction.get("votesEven"),
+            votes_odd=prediction.get("votesOdd"),
+        )
         await self.update(
             "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
         )
@@ -601,6 +646,13 @@ class DemoRunner:
             return
         quote = proposal.get("proposal")
         if not isinstance(quote, dict):
+            self.record_event(
+                "PROPOSAL_REJECTED",
+                "A Deriv não retornou uma cotação válida para a previsão.",
+                seq=self.seq,
+                forecast_id=prediction.get("forecastId"),
+            )
+            await self.update("RUNNING")
             return
         ask = finite_number(quote.get("ask_price"))
         payout = finite_number(quote.get("payout"))
@@ -608,7 +660,25 @@ class DemoRunner:
         if ask is None or payout is None or ask <= 0 or payout <= 0 or not proposal_id:
             return
         if ask > amount + 0.01 or self.balance is None or ask > self.balance:
+            self.record_event(
+                "PROPOSAL_REJECTED",
+                "Cotação descartada por valor ou saldo incompatível.",
+                seq=self.seq,
+                forecast_id=prediction.get("forecastId"),
+                ask_price=ask,
+                available_balance=self.balance,
+            )
+            await self.update("RUNNING")
             return
+        self.record_event(
+            "PROPOSAL_RECEIVED",
+            f"Cotação recebida: {contract_type} · stake {ask:.2f}.",
+            seq=self.seq,
+            forecast_id=prediction.get("forecastId"),
+            proposal_id=str(proposal_id),
+            ask_price=ask,
+            payout=payout,
+        )
         # Uma pausa pode ter chegado enquanto a Deriv calculava a proposta.
         lease = await self.get_lease()
         if lease is None:
@@ -668,6 +738,17 @@ class DemoRunner:
         state["buyUncertain"] = False
         state["trades"] = int(state.get("trades", 0)) + 1
         state["lastStake"] = ask
+        self.record_event(
+            "TRADE_OPENED",
+            f"Entrada confirmada na Deriv: {contract_type} · contrato {self.active_contract}.",
+            seq=self.seq,
+            forecast_id=meta.get("forecastId"),
+            contract_id=self.active_contract,
+            direction=meta.get("direction"),
+            stake=ask,
+            payout=payout,
+            votes_for=votes_for,
+        )
         await self.update("CONTRACT_OPEN")
         await self.connection.request({
             "proposal_open_contract": 1,
@@ -731,7 +812,19 @@ class DemoRunner:
             "payout": meta.get("payout"),
             "votes_for": meta.get("votesFor"),
         }
-        await self.api_post("/api/neural/trade_result", payload)
+        trade_result = await self.api_post("/api/neural/trade_result", payload)
+        operation_feedback = trade_result.get("operation_prequential", {})
+        self.record_event(
+            "TRADE_SETTLED",
+            f"Contrato {contract_id} liquidado: {'VITÓRIA' if profit > 0.0000001 else 'DERROTA' if profit < -0.0000001 else 'EMPATE'} · P/L {profit:.2f}.",
+            contract_id=contract_id,
+            forecast_id=meta.get("forecastId"),
+            direction=direction,
+            profit=profit,
+            outcome="WIN" if profit > 0.0000001 else "LOSS" if profit < -0.0000001 else "BREAKEVEN",
+            operation_prequential_status=operation_feedback.get("status") if isinstance(operation_feedback, dict) else None,
+            operation_prequential_samples=operation_feedback.get("samples") if isinstance(operation_feedback, dict) else 0,
+        )
         state["settledIds"] = (list(state.get("settledIds", [])) + [contract_id])[-100:]
         state["pl"] = float(state.get("pl", 0.0)) + profit
         if profit > 0.0000001:
