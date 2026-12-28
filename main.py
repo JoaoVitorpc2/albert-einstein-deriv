@@ -3554,6 +3554,40 @@ class NeuralRegistry:
         )
         connection.commit()
 
+    def _persist_runner_event_rows(self, runner_id: str, events: Any) -> int:
+        """Persiste eventos do worker em log append-only; conflito de sequência é idempotente."""
+        if self.db is None or not isinstance(events, list):
+            return 0
+        inserted = 0
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            try:
+                event_seq = int(event.get("id", 0))
+                created_at = float(event.get("at", 0.0))
+                event_id = str(event.get("event_id") or f"{runner_id}:{event_seq}")[:180]
+                event_type = str(event.get("type") or "EVENT")[:40]
+                message = str(event.get("message") or event_type)[:240]
+                details = event.get("details") if isinstance(event.get("details"), dict) else {}
+                if event_seq < 1 or not math.isfinite(created_at) or created_at <= 0:
+                    continue
+                details_json = json.dumps(details, separators=(",", ":"), allow_nan=False)
+                cursor = self.db.execute(
+                    """INSERT INTO runner_events
+                       (runner_id,event_seq,event_id,created_at,event_type,message,details_json)
+                       VALUES (?,?,?,?,?,?,?)
+                       ON CONFLICT(runner_id,event_seq) DO NOTHING""",
+                    (
+                        runner_id, event_seq, event_id, created_at,
+                        event_type, message, details_json,
+                    ),
+                )
+                if getattr(cursor, "rowcount", 0) == 1:
+                    inserted += 1
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return inserted
+
     def _open_prediction_db(self) -> _DatabaseAdapter | None:
         if self.database_url:
             connection = None
