@@ -654,7 +654,22 @@ class EinsteinEngineTests(unittest.TestCase):
             "baseline_brier": 0.22,
             "challenger_brier": 0.10,
         })
-        session.prequential_arena.stage_forecast(_forecast("old-mix-pending", 90))
+        session.prequential_arena.stage_forecast({
+            "forecast_id": "old-mix-pending",
+            "seq": 90,
+            "context_key": "R_10|old-mix-policy",
+            "agent_predictions": [
+                {
+                    "agent_id": f"{group}:{window}",
+                    "group": group,
+                    "window": window,
+                    "p_even": 0.7,
+                    "vote": "EVEN",
+                }
+                for group in ("core", "direction", "counter")
+                for window in main.WINDOWS
+            ],
+        })
         state = session.state_dict()
         state["ensemble_policy_version"] = main.ENSEMBLE_POLICY_VERSION - 1
 
