@@ -103,6 +103,7 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         runner.session["state"] = runner.state_defaults()
         runner.tick_queue = asyncio.Queue()
         runner.desired_state = "PAUSED"
+        runner.last_deriv_epoch = 1699999998
         captured = {}
 
         async def fake_api_post(path, payload, *, internal=False):
@@ -151,6 +152,79 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timing["persistence_ms"], 4.0)
         self.assertGreaterEqual(timing["api_round_trip_ms"], 0.0)
         self.assertEqual(runner.session["state"]["lastTickTelemetry"]["forecast_id"], "forecast-telemetry-1")
+
+
+    async def test_worker_discards_ticks_unless_deriv_epoch_interval_is_exactly_two_seconds(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-cadence-test",
+            "client_id": "cadence-client",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.tick_queue = asyncio.Queue()
+        runner.desired_state = "RUNNING"
+        api_calls = []
+        trade_calls = []
+
+        async def fake_api_post(path, payload, *, internal=False):
+            api_calls.append(dict(payload))
+            seq = int(payload["seq"])
+            return {
+                "ok": True,
+                "seq": seq,
+                "ensemble": {
+                    "decision": "EVEN", "p_even": 0.55, "p_odd": 0.45,
+                    "votes_even": 4, "votes_odd": 2, "votes_neutral": 0,
+                    "decision_probability": 0.55,
+                    "professor": {"context_key": "test"},
+                },
+                "new_forecast": {"forecast_id": f"forecast-{seq}"},
+                "forecast_count": seq,
+                "eligible_for_demo_trade": True,
+                "server_processing_ms": 10.0,
+                "model_processing_ms": 6.0,
+                "persistence_ms": 1.0,
+                "lock_wait_ms": 0.5,
+                "tick_timing": {
+                    "worker_to_server_ms": 1.0,
+                    "lock_wait_ms": 0.5,
+                    "model_ms": 6.0,
+                    "server_compute_ms": 6.5,
+                    "persistence_ms": 1.0,
+                    "server_total_ms": 10.0,
+                },
+            }
+
+        async def fake_maybe_trade(result, prediction):
+            trade_calls.append(prediction["seq"])
+
+        runner.api_post = fake_api_post
+        runner.maybe_trade = fake_maybe_trade
+        epochs = [1700000000, 1700000001, 1700000003, 1700000006, 1700000008]
+        for index, epoch in enumerate(epochs, start=1):
+            await runner.handle_tick(
+                {
+                    "symbol": "R_10",
+                    "pip_size": 2,
+                    "quote": "1234.56",
+                    "epoch": epoch,
+                    "id": f"tick-{index}",
+                },
+                received_at=time.time(),
+                received_monotonic=time.perf_counter(),
+                received_counter=index,
+                arrival_interval_ms=2000.0,
+            )
+            await asyncio.sleep(0)
+
+        self.assertEqual([call["deriv_epoch"] for call in api_calls], [1700000003, 1700000008])
+        self.assertEqual([call["seq"] for call in api_calls], [1, 2])
+        self.assertEqual([call["worker_tick_interval_ms"] for call in api_calls], [2000.0, 2000.0])
+        self.assertEqual(trade_calls, [1, 2])
+        self.assertEqual(runner.seq, 2)
+        self.assertEqual(runner.last_deriv_epoch, 1700000008)
 
 
 class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
