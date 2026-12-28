@@ -161,6 +161,13 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("$('connectMarket').addEventListener")
         ]
         self.assertIn("matchesBuyError", on_message)
+        handle_buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        self.assertIn("String(responseReqId)!==String(pendingBuy.buyReqId)", handle_buy)
+        self.assertIn("pendingBuy.uncertain=true", handle_buy)
+        self.assertIn("setTimeout(()=>reconcilePendingBuyStatement(),500)", handle_buy)
         self.assertIn("String(errorReqId)===String(state.pendingBuyMeta.buyReqId)", on_message)
         self.assertIn("matchesStatementError", on_message)
         self.assertIn("state.pendingBuyMeta.uncertain=true", on_close)
