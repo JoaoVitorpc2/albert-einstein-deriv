@@ -3046,29 +3046,23 @@ def _trade_block_reason(
     require_brier_improvement: bool,
     time_machine_ok: bool, time_machine_reason: str, brier_pass: bool,
 ) -> str:
+    """Mostra apenas integridade, contexto e a decisão final do quórum."""
     if not math_ok:
         return "Validador matemático bloqueou o sinal."
     if tick_gaps:
         return "Existem ticks ausentes; sincronize novamente o histórico."
     if not full_ensemble:
-        return "As seis janelas ainda não estão prontas; carregue pelo menos 25 ticks de contexto inicial."
-    if not all_models_ready or ensemble_n < MIN_TRADE_EVALUATIONS:
-        return (
-            f"Aquecimento neural: cada uma das seis redes precisa de pelo menos "
-            f"{MIN_TRADE_EVALUATIONS} avaliações reais; acumule mais resultados."
-        )
-    if not time_machine_ok:
-        return time_machine_reason
-    if require_brier_improvement and not brier_pass:
-        value = "indisponível" if recent_brier is None else f"{recent_brier:.5f}"
-        return f"Filtro Brier adicional ativado: valor recente {value}; é necessário ficar abaixo de 0,25000."
+        return "Contexto inicial incompleto: são necessários 25 ticks para calcular as seis janelas."
     if decision not in ("EVEN", "ODD"):
         return (
             f"Previsão aguardando consenso: PAR {votes_even}/6 · ÍMPAR {votes_odd}/6. "
-            f"São necessários pelo menos {votes_required}/6 votos para publicar uma direção."
+            f"São necessários pelo menos {votes_required}/6 votos e confirmação pela mediana."
         )
     side = "PAR" if decision == "EVEN" else "ÍMPAR"
-    return f"Previsão combinada disponível: {side}; os critérios técnicos e o quorum foram atendidos para DEMO."
+    return (
+        f"Previsão final disponível: {side} pelo quórum 4/6. "
+        "EV, Brier, Máquina do Tempo e Arena são diagnósticos, não vetos."
+    )
 
 
 # =============================================================================
