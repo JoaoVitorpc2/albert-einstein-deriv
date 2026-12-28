@@ -477,7 +477,9 @@
   const DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS=30000;
   const DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000;
   const state = {
-    ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null, mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
+    ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null,
+    lastRunnerEventSeq:0, lastRunnerEventRunnerId:null,
+    mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
@@ -1987,7 +1989,14 @@
 
   function applyNeuralSnapshot(snapshot){
     if(!snapshot||typeof snapshot!=='object')return;
-    state.neuralSeq=0; // O próximo seed do fluxo inicia a sequência WebSocket novamente.
+    if(state.cloudRunner){
+      state.neuralSeq=Math.max(
+        state.neuralSeq,
+        Number(snapshot.last_seq||snapshot.last_prediction?.seq||0)
+      );
+    }else{
+      state.neuralSeq=0; // O próximo seed do fluxo inicia a sequência WebSocket novamente.
+    }
     const serverPolicyInitialized=snapshot.brier_policy_initialized===true;
     if(serverPolicyInitialized){
       state.requireBrierImprovement=snapshot.require_brier_improvement!==false;
@@ -2675,9 +2684,50 @@
     if(!credentials)throw new Error('Nenhuma sessão de worker está associada a este painel.');
     return await apiPost('/api/runner/control',{...credentials,action});
   }
+  function applyRunnerEventJournal(events,runnerId){
+    if(!Array.isArray(events))return;
+    const id=String(runnerId||'');
+    if(state.lastRunnerEventRunnerId!==id){
+      state.lastRunnerEventRunnerId=id;
+      state.lastRunnerEventSeq=0;
+      try{
+        state.lastRunnerEventSeq=Number(localStorage.getItem('albertEinsteinRunnerEventSeq:'+id)||0)||0;
+      }catch(_){}
+    }
+    const ordered=events
+      .filter(item=>item&&Number.isFinite(Number(item.id)))
+      .sort((a,b)=>Number(a.id)-Number(b.id));
+    for(const event of ordered){
+      const eventSeq=Number(event.id);
+      if(eventSeq<=state.lastRunnerEventSeq)continue;
+      const type=String(event.type||'EVENT');
+      const details=event.details||{};
+      const message=String(event.message||type);
+      const outcome=String(details.outcome||'');
+      const logType=type==='TRADE_SETTLED'
+        ?(outcome==='WIN'?'win':outcome==='LOSS'?'loss':'info')
+        :type==='PROPOSAL_REJECTED'?'warn':'info';
+      const at=Number(event.at);
+      const eventTime=Number.isFinite(at)
+        ?new Date(at*1000).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})
+        :new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+      const enriched=type==='TRADE_SETTLED'&&details.operation_prequential_status
+        ?message+' · prequential: '+String(details.operation_prequential_status)+' ('+String(details.operation_prequential_samples||0)+' agentes)'
+        :message;
+      state.log.unshift({time:eventTime,message:formatUiMessage(enriched),type:logType});
+      state.lastRunnerEventSeq=eventSeq;
+    }
+    state.log=state.log.slice(0,45);
+    $('eventLog').innerHTML=state.log.map(x=>'<div class="logitem"><span class="muted">'+escapeHtml(x.time)+'</span><span>'+escapeHtml(x.message)+'</span><b class="'+(x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted')+'">'+(x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':'')+'</b></div>').join('');
+    if(id){
+      try{localStorage.setItem('albertEinsteinRunnerEventSeq:'+id,String(state.lastRunnerEventSeq));}catch(_){}
+    }
+  }
+
   function applyServerRunnerStatus(payload){
     if(!payload||!payload.ok)return;
     const session=payload.session||{};
+    applyRunnerEventJournal(session.events,payload.runner_id);
     if(payload.symbol&&payload.symbol!==state.symbol){
       state.symbol=payload.symbol;
       $('symbol').value=payload.symbol;
@@ -2751,11 +2801,13 @@
     try{
       const payload=await apiPost('/api/runner/status',runnerCredentials());
       applyServerRunnerStatus(payload);
-      const now=Date.now();
-      if(state.cloudRunner&&(forceNeural||now-serverRunnerLastNeuralRefresh>15000)){
+      if(state.cloudRunner&&payload.neural_sync){
+        applyNeuralSnapshot(payload.neural_sync);
+        serverRunnerLastNeuralRefresh=Date.now();
+      }else if(state.cloudRunner&&forceNeural){
         const snapshot=await apiPost('/api/neural/state',{client_id:state.neuralClientId,symbol:state.symbol});
         applyNeuralSnapshot(snapshot);
-        serverRunnerLastNeuralRefresh=now;
+        serverRunnerLastNeuralRefresh=Date.now();
       }
     }catch(e){
       if(state.cloudRunner){
@@ -2770,7 +2822,7 @@
   function startServerRunnerPolling(){
     if(serverRunnerPollTimer)clearInterval(serverRunnerPollTimer);
     pollServerRunner(true);
-    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),5000);
+    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),2000);
   }
   async function restoreServerRunner(){
     let saved=null;
