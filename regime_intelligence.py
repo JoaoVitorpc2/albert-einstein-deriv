@@ -988,8 +988,20 @@ class RegimeIntelligence:
             report["adaptive_policy"] = self.adaptive_policy(
                 list(self.history_tail), [], 0.5, "WAIT"
             )
-        report["decision_effect"] = "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY"
-        report["influence_enabled"] = True
+        if report.get("status") == "RIA_ERROR":
+            failed_policy = dict(report.get("adaptive_policy", {}))
+            failed_policy.update({
+                "enabled": False,
+                "status": "RIA_ERROR",
+                "decision_effect": "DIAGNOSTIC_ONLY",
+                "prequential_only": True,
+            })
+            report["adaptive_policy"] = failed_policy
+            report["decision_effect"] = "DIAGNOSTIC_ONLY"
+            report["influence_enabled"] = False
+        else:
+            report["decision_effect"] = "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY"
+            report["influence_enabled"] = True
         report["regime_id"] = self.regime_id
         report["regime_number"] = self.regime_number
         report["total_resolved"] = self.total_resolved
