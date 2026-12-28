@@ -32,6 +32,61 @@ class EinsteinEngineTests(unittest.TestCase):
         for weight in weights:
             self.assertAlmostEqual(weight, 1.0 / 6.0, places=12)
 
+    def test_model_baseline_uses_median_even_when_two_extremes_pull_the_mean_opposite(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        probabilities = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for window, probability in zip(main.WINDOWS, probabilities)
+        ]
+        shadow = {
+            "direction": {"active": 0, "votes_even": 0, "votes_odd": 0, "mean_p_even": 0.5, "agents": []},
+            "counter": {"active": 0, "votes_even": 0, "votes_odd": 0, "mean_p_even": 0.5, "agents": []},
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertAlmostEqual(result["base_mean_probability_even"], sum(probabilities) / 6.0)
+        self.assertAlmostEqual(result["core_median_probability_even"], 0.515)
+        self.assertAlmostEqual(result["professor"]["baseline_p_even"], 0.515)
+        self.assertEqual(result["decision"], "EVEN")
+        self.assertGreater(result["base_mean_probability_even"], 0.5 - 0.15)
+
+    def test_challenger_cannot_reverse_probability_side_of_approved_quorum(self):
+        session = main.NeuralSession(self.client_id, self.symbol)
+        probabilities = [0.51, 0.52, 0.53, 0.54, 0.05, 0.06]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": probability,
+                "vote": "EVEN" if probability > 0.5 else "ODD",
+                "brier": None,
+                "recent_n": 0,
+            }
+            for window, probability in zip(main.WINDOWS, probabilities)
+        ]
+        shadow = {
+            "direction": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": []},
+            "counter": {"active": 6, "votes_even": 0, "votes_odd": 6, "mean_p_even": 0.10, "agents": []},
+        }
+
+        result = session._predict_ensemble(modules, shadow)
+
+        self.assertEqual(result["quorum"]["decision"], "EVEN")
+        self.assertLess(result["challenger_raw_p_even"], 0.5)
+        self.assertTrue(result["challenger_alignment_guard"])
+        self.assertAlmostEqual(result["professor"]["challenger_p_even"], 0.515)
+        self.assertAlmostEqual(result["p_even"], 0.515)
+        self.assertEqual(result["decision"], "EVEN")
+
     def test_quorum_signal_uses_equal_votes_and_robust_median_not_extreme_probability(self):
         probabilities = [0.10, 0.20, 0.65, 0.66, 0.72, 0.99]
         rows = [
