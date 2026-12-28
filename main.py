@@ -2070,10 +2070,15 @@ class NeuralSession:
     def _record_previous_outcome(self, digit: int, *, current_seq: int | None = None) -> dict[str, Any] | None:
         # O rótulo só é revelado após a previsão; a Arena exige o tick sucessor exato.
         self.digit_analyst.resolve(int(digit))
-        arena_resolution = (
-            self.prequential_arena.resolve(int(current_seq), int(digit))
-            if current_seq is not None else None
-        )
+        try:
+            arena_resolution = (
+                self.prequential_arena.resolve(int(current_seq), int(digit))
+                if current_seq is not None else None
+            )
+        except Exception:
+            # Uma falha na auditoria jamais interrompe o cálculo da previsão principal.
+            self.prequential_arena.discard_pending("RESOLUTION_ERROR")
+            arena_resolution = {"status": "ERROR", "reason": "ARENA_RESOLUTION_ERROR"}
         target = 1 if digit % 2 == 0 else 0
         resolved_forecast: dict[str, Any] | None = None
         for model in self.models.values():
@@ -2447,13 +2452,17 @@ class NeuralSession:
             # Congela as 18 previsões após o cálculo do sinal. A Arena não participa
             # da composição da previsão nem da política de execução.
             if new_forecast is not None:
-                arena_stage = self.prequential_arena.stage_forecast({
-                    "forecast_id": new_forecast["forecast_id"],
-                    "seq": new_forecast["seq"],
-                    "created_at": new_forecast["created_at"],
-                    "context_key": audit_snapshot["context_key"],
-                    "agent_predictions": audit_snapshot["agent_predictions"],
-                })
+                try:
+                    arena_stage = self.prequential_arena.stage_forecast({
+                        "forecast_id": new_forecast["forecast_id"],
+                        "seq": new_forecast["seq"],
+                        "created_at": new_forecast["created_at"],
+                        "context_key": audit_snapshot["context_key"],
+                        "agent_predictions": audit_snapshot["agent_predictions"],
+                    })
+                except Exception:
+                    # A Arena é observadora: uma falha sua não pode bloquear o sinal.
+                    arena_stage = {"status": "ERROR", "reason": "ARENA_STAGE_ERROR"}
                 new_forecast["prequential_arena_stage"] = arena_stage
                 if isinstance(new_forecast.get("audit"), dict):
                     new_forecast["audit"]["prequential_arena_stage"] = arena_stage
