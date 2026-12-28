@@ -94,6 +94,10 @@ class DerivConnection:
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
+            failure = RunnerError("A conexão WebSocket com a Deriv foi interrompida.")
+            for waiter in list(self.pending_requests.values()):
+                if not waiter.done():
+                    waiter.set_exception(failure)
             await self.inbox.put(exc)
 
     async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
@@ -235,6 +239,7 @@ class DemoRunner:
         self.currency: str | None = None
         self.active_contract: str | None = None
         self.active_contracts: dict[str, dict[str, Any]] = {}
+        self.settling_contracts: set[str] = set()
         self.pending_meta: dict[str, Any] | None = None
         self.trade_tasks: dict[int, asyncio.Task] = {}
         self.shutdown_requested = False
@@ -1026,7 +1031,6 @@ class DemoRunner:
         # meio do ACK, a reinicialização exige revisão e nunca repete um buy incerto.
         state["lastTradeSeq"] = prediction_seq
         pending_requests[str(prediction_seq)] = dict(meta)
-        await self.update("BUYING")
         self.record_event(
             "ENTRY_SUBMITTED",
             f"Compra enviada à Deriv: {contract_type} · stake máxima {amount:.2f}.",
@@ -1216,7 +1220,10 @@ class DemoRunner:
         if not settled:
             return
         state = self.session["state"]
-        if contract_id in {str(item) for item in state.get("settledIds", [])}:
+        if (
+            contract_id in {str(item) for item in state.get("settledIds", [])}
+            or contract_id in self.settling_contracts
+        ):
             return
         profit = finite_number(contract.get("profit"))
         if profit is None:
@@ -1256,7 +1263,12 @@ class DemoRunner:
             "entry_epoch": entry_epoch,
             "settled_epoch": settled_epoch,
         }
-        trade_result = await self.api_post("/api/neural/trade_result", payload)
+        self.settling_contracts.add(contract_id)
+        try:
+            trade_result = await self.api_post("/api/neural/trade_result", payload)
+        except Exception:
+            self.settling_contracts.discard(contract_id)
+            raise
         operation_feedback = trade_result.get("operation_prequential", {})
         self.record_event(
             "TRADE_SETTLED",
@@ -1276,6 +1288,7 @@ class DemoRunner:
             event_at=settled_epoch,
         )
         state["settledIds"] = (list(state.get("settledIds", [])) + [contract_id])[-100:]
+        self.settling_contracts.discard(contract_id)
         state["pl"] = float(state.get("pl", 0.0)) + profit
         if profit > 0.0000001:
             state["wins"] = int(state.get("wins", 0)) + 1
