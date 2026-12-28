@@ -2847,6 +2847,26 @@
     }
     appendRunnerPurchaseEvent(event);
   }
+  function renderTickTelemetry(timing,seq){
+    const data=timing&&typeof timing==='object'?timing:{};
+    const interval=Number(data.deriv_tick_interval_ms);
+    const queue=Number(data.queue_wait_ms??data.worker_queue_wait_ms);
+    const model=Number(data.model_ms??data.model_processing_ms);
+    const persist=Number(data.persistence_ms);
+    const server=Number(data.server_total_ms??data.server_processing_ms);
+    const api=Number(data.api_round_trip_ms);
+    const worker=Number(data.worker_processing_ms);
+    const format=value=>Number.isFinite(value)?value.toFixed(1)+' ms':'—';
+    $('neuralLatency').textContent=
+      'Tick Deriv #'+String(seq||data.seq||'—')+
+      ' · intervalo epoch: '+(Number.isFinite(interval)?format(interval):'indisponível na mensagem Deriv')+
+      ' · fila: '+format(queue)+
+      ' · cálculo: '+format(model)+
+      ' · banco: '+format(persist)+
+      ' · servidor total: '+format(server)+
+      ' · ida/volta API: '+format(api)+
+      ' · worker total: '+format(worker);
+  }
   function applyLiveRunnerPrediction(message){
     if(!message||!state.cloudRunner||String(message.runner_id||'')!==String(state.cloudRunner.runnerId))return;
     const seq=Number(message.seq);
@@ -2868,18 +2888,7 @@
       eligible:false
     };
     updatePredictionUI(state.lastPrediction);
-    const timing=message.timing&&typeof message.timing==='object'?message.timing:{};
-    const interval=Number(timing.deriv_tick_interval_ms);
-    const model=Number(timing.model_ms),persist=Number(timing.persistence_ms);
-    const roundTrip=Number(timing.worker_to_server_ms),server=Number(timing.server_total_ms);
-    const format=value=>Number.isFinite(value)?value.toFixed(1)+' ms':'—';
-    $('neuralLatency').textContent=
-      'Tick Deriv #'+seq+
-      ' · intervalo da fonte: '+(Number.isFinite(interval)?format(interval):'epoch não informado')+
-      ' · motor: '+format(model)+
-      ' · banco: '+format(persist)+
-      ' · servidor total: '+format(server)+
-      ' · worker→servidor: '+format(roundTrip);
+    renderTickTelemetry(message.timing,seq);
   }
   function closeRunnerLiveStream(){
     if(state.runnerLiveReconnectTimer){clearTimeout(state.runnerLiveReconnectTimer);state.runnerLiveReconnectTimer=null;}
@@ -2927,6 +2936,9 @@
     const session=payload.session||{};
     applyRunnerEventJournal(session.events,payload.runner_id,payload.event_seq);
     renderTradeResults(session.trade_results||[]);
+    if(session.lastTickTelemetry&&Number(session.lastTickTelemetry.seq||0)>=state.runnerLiveSeq){
+      renderTickTelemetry(session.lastTickTelemetry,session.lastTickTelemetry.seq);
+    }
     if(payload.symbol&&payload.symbol!==state.symbol){
       state.symbol=payload.symbol;
       $('symbol').value=payload.symbol;
