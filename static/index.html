@@ -2450,8 +2450,8 @@
         if(data.subscription?.id){
           state.contractSubscriptionId=data.subscription.id;
           state.contractSubscribedForId=contractId;
+          resetDerivRateLimitBackoff();
         }
-        resetDerivRateLimitBackoff();
         handleContract(data.proposal_open_contract).catch(error=>{
           pauseBot('Falha inesperada ao proteger a liquidação financeira.');
           addLog('Erro ao processar a liquidação do contrato: '+String(error&&error.message||error),'warn');
