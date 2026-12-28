@@ -140,6 +140,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("include_neural: bool = Field(default=False)", backend)
         self.assertIn("syncCredentials.include_neural=Boolean(forceNeural)", UI)
         self.assertIn("if payload.include_neural else None", backend)
+        self.assertIn('"cadence_valid": cadence_valid', tick_route)
+        self.assertIn('"cadence_interval_ms": (', tick_route)
 
     def test_live_prediction_is_pushed_before_database_persistence(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
