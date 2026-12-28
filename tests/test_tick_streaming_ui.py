@@ -52,8 +52,8 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function handleProposal(data){"):
             self.html.index("function handleBuy(data){")
         ]
-        self.assertIn("if(tickId&&tickId===state.lastDerivTickId)return", on_tick)
         self.assertIn("if(intervalMs<=0)return", on_tick)
+        self.assertIn("state.lastDerivEpoch=tickEpoch", on_tick)
         self.assertIn("receivedMonotonic", on_tick)
         self.assertIn("sourceEpoch===state.lastDerivEpoch", freshness)
         self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
@@ -88,7 +88,6 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("entry_epoch:positiveDerivEpoch(meta.entryEpoch)", outcome)
         self.assertIn("settled_epoch:positiveDerivEpoch(meta.settledEpoch)", outcome)
         self.assertIn("finalizeDemoContractSettlement(contractId,profit,c)", handle_contract)
-        self.assertIn("state.lastDerivTickId=null", self.html)
 
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
