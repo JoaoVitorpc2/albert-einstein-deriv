@@ -1888,13 +1888,24 @@ class NeuralSession:
                 "digit_analyst": self.digit_analyst.analyze(list(self.history), tick_gaps=self.tick_gaps),
             }
 
-        report = self.correlation_report()
+        quorum = self._quorum_signal(active)
         weights = self._ensemble_weights(active)
         for item, weight in zip(active, weights):
             item["ensemble_weight"] = weight
-        base_probability = math.fsum(item["p_even"] * weight for item, weight in zip(active, weights))
+        base_mean_probability = math.fsum(
+            item["p_even"] * weight for item, weight in zip(active, weights)
+        )
+        # Modelo-base robusto: mediana dos seis agentes, não média sensível
+        # a duas probabilidades extremas. A média é mantida como diagnóstico.
+        median_probability = quorum.get("median_p_even")
+        base_probability = (
+            float(median_probability)
+            if _is_finite_number(median_probability)
+            else base_mean_probability
+        )
         if not math.isfinite(base_probability) or not 0.0 <= base_probability <= 1.0:
-            raise ArithmeticError("Saida ponderada do ensemble invalida.")
+            raise ArithmeticError("Saida mediana do modelo-base invalida.")
+        candidate = str(quorum["decision"])
 
         council_probability = 0.5
         council_weight = 0.0
@@ -2000,28 +2011,49 @@ class NeuralSession:
         # Os doze agentes sombra e o Conselho formam o Challenger e só ganham
         # influência depois de promoção OOS pareada contra esse baseline.
         baseline_p_even = base_probability
-        challenger_p_even = (
+        challenger_raw_p_even = (
             (1.0 - council_weight) * challenger_agents_probability
             + council_weight * council_probability
         )
         if any(
             not math.isfinite(value) or not 0.0 <= value <= 1.0
-            for value in (baseline_p_even, challenger_p_even)
+            for value in (baseline_p_even, challenger_raw_p_even)
         ):
             raise ArithmeticError("Probabilidade do Professor Einstein invalida.")
+        challenger_alignment_guard = bool(
+            (candidate == "EVEN" and challenger_raw_p_even < 0.5)
+            or (candidate == "ODD" and challenger_raw_p_even > 0.5)
+        )
+        # O Challenger não pode contradizer a direção 4/6. Quando diverge,
+        # usa-se a mediana dos seis principais e registra-se o fallback.
+        challenger_p_even = (
+            baseline_p_even if challenger_alignment_guard else challenger_raw_p_even
+        )
         active_model = self.auditor.active_model
-        p_even = challenger_p_even if active_model == "challenger" else baseline_p_even
+        selected_model_probability = (
+            challenger_p_even if active_model == "challenger" else baseline_p_even
+        )
+        p_even = selected_model_probability
         # O analista estatístico só ajusta a probabilidade após validação
         # prequential independente; o quorum direcional 4/6 permanece intacto.
         digit_analysis = self.digit_analyst.stage_forecast(
             p_even, list(self.history), tick_gaps=self.tick_gaps
         )
         p_even = float(digit_analysis["forecast"]["combined_p_even"])
+        digit_analyst_direction_guard = bool(
+            (candidate == "EVEN" and p_even < 0.5)
+            or (candidate == "ODD" and p_even > 0.5)
+        )
+        if digit_analyst_direction_guard:
+            # O especialista pode ajustar a confiança, nunca contrariar o lado 4/6.
+            p_even = selected_model_probability
+            digit_analysis["forecast"]["combined_p_even"] = p_even
+            if isinstance(self.digit_analyst.pending_forecast, dict):
+                self.digit_analyst.pending_forecast["combined_p_even"] = p_even
         p_odd = 1.0 - p_even
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
 
-        quorum = self._quorum_signal(active)
         votes_even = int(quorum["votes_even"])
         votes_odd = int(quorum["votes_odd"])
         votes_neutral = int(quorum["votes_neutral"])
@@ -2060,6 +2092,11 @@ class NeuralSession:
             "quorum_consensus_level": quorum["consensus_level"],
             "decision_probability": decision_probability,
             "base_probability_even": base_probability,
+            "base_mean_probability_even": base_mean_probability,
+            "core_median_probability_even": base_probability,
+            "challenger_raw_p_even": challenger_raw_p_even,
+            "challenger_alignment_guard": challenger_alignment_guard,
+            "digit_analyst_direction_guard": digit_analyst_direction_guard,
             "council_p_even": council_probability,
             "council_weight": council_weight,
             "council_samples": self.council.n,
