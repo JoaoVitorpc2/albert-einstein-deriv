@@ -98,6 +98,17 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"operation_prequential":', backend)
         self.assertIn('"event_seq": int(item["state"].get("eventSeq", 0) or 0)', backend)
 
+    def test_professor_exposes_operation_level_prequential_learning(self):
+        self.assertIn("operationPrequential=trades.operation_prequential||{}", UI)
+        self.assertIn("Resultados de operações avaliados prequentialmente", UI)
+        self.assertIn("Feedback de agentes por liquidação", UI)
+        self.assertIn("operation_prequential_status", UI)
+        auditor = (ROOT / "einstein_auditor.py").read_text(encoding="utf-8")
+        self.assertIn("def _score_operation_agents", auditor)
+        self.assertIn("def operation_weight_multipliers", auditor)
+        self.assertIn("frozen_agent_p_win_vs_settled_contract_outcome", auditor)
+        self.assertIn("operation_weight_multipliers", (ROOT / "main.py").read_text(encoding="utf-8"))
+
     def test_two_second_poll_never_dispatches_a_purchase_by_itself(self):
         polling = source_block(
             UI,
