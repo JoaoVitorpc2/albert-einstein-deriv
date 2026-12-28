@@ -199,6 +199,7 @@ class DemoRunner:
         self.currency: str | None = None
         self.active_contract: str | None = None
         self.pending_meta: dict[str, Any] | None = None
+        self.trade_task: asyncio.Task | None = None
         self.shutdown_requested = False
 
     async def api_post(self, path: str, payload: dict[str, Any], *, internal: bool = False) -> dict[str, Any]:
@@ -571,17 +572,32 @@ class DemoRunner:
             votes_even=prediction.get("votesEven"),
             votes_odd=prediction.get("votesOdd"),
         )
+        # A análise de cada tick permanece em ordem, mas a cotação/compra roda
+        # em tarefa separada para não bloquear a leitura dos próximos ticks.
+        if (
+            self.desired_state == "RUNNING"
+            and decision in ("EVEN", "ODD")
+            and not self.active_contract
+            and not state.get("buyUncertain")
+            and (self.trade_task is None or self.trade_task.done())
+        ):
+            self.trade_task = asyncio.create_task(
+                self.maybe_trade(result, prediction)
+            )
         await self.update(
             "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
         )
-        if self.desired_state == "RUNNING":
-            await self.maybe_trade(result, prediction)
 
     def settings(self) -> dict[str, Any]:
         settings = self.config if isinstance(self.config, dict) else {}
         return settings
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
+        # A proposta e a compra não podem bloquear a ingestão dos ticks.
+        # Cada ordem fica vinculada ao tick exato que originou a previsão.
+        prediction_seq = int(prediction.get("seq", 0) or 0)
+        if prediction_seq <= 0 or self.seq != prediction_seq:
+            return
         # Reconfirma o comando mais recente antes de solicitar proposta/compra.
         lease = await self.get_lease()
         if lease is None:
@@ -599,7 +615,7 @@ class DemoRunner:
             return
         # Sem cooldown temporal: solicita proposta na primeira previsão nova
         # após a liquidação do contrato anterior. A sequência evita duplicidade.
-        if self.seq <= int(state.get("lastTradeSeq", -100000)):
+        if prediction_seq <= int(state.get("lastTradeSeq", -100000)):
             return
         stake_base = finite_number(self.settings().get("stake"))
         multiplier = finite_number(self.settings().get("martingale_multiplier"))
@@ -647,7 +663,7 @@ class DemoRunner:
         currency = self.currency or ""
         contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"
         votes_for = prediction["votesEven"] if contract_type == "DIGITEVEN" else prediction["votesOdd"]
-        state["lastTradeSeq"] = self.seq
+        state["lastTradeSeq"] = prediction_seq
         try:
             proposal = await self.connection.request({
                 "proposal": 1,
@@ -667,7 +683,7 @@ class DemoRunner:
             self.record_event(
                 "PROPOSAL_REJECTED",
                 "A Deriv não retornou uma cotação válida para a previsão.",
-                seq=self.seq,
+                seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
             )
             await self.update("RUNNING")
@@ -681,7 +697,7 @@ class DemoRunner:
             self.record_event(
                 "PROPOSAL_REJECTED",
                 "Cotação descartada por valor ou saldo incompatível.",
-                seq=self.seq,
+                seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 ask_price=ask,
                 available_balance=self.balance,
@@ -691,12 +707,24 @@ class DemoRunner:
         self.record_event(
             "PROPOSAL_RECEIVED",
             f"Cotação recebida: {contract_type} · stake {ask:.2f}.",
-            seq=self.seq,
+            seq=prediction_seq,
             forecast_id=prediction.get("forecastId"),
             proposal_id=str(proposal_id),
             ask_price=ask,
             payout=payout,
         )
+        # Se outro tick chegou enquanto a Deriv calculava a proposta, esta
+        # cotação pertence a um sinal vencido: nunca comprar com previsão antiga.
+        if self.seq != prediction_seq:
+            self.record_event(
+                "PROPOSAL_REJECTED",
+                "Cotação descartada: chegou um novo tick antes da compra; aguardando previsão atual.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                current_seq=prediction_seq,
+            )
+            await self.update("RUNNING")
+            return
         # Uma pausa pode ter chegado enquanto a Deriv calculava a proposta.
         lease = await self.get_lease()
         if lease is None:
@@ -705,6 +733,16 @@ class DemoRunner:
         self.config = lease.get("settings", self.config)
         if self.desired_state != "RUNNING":
             await self.update("PAUSED")
+            return
+        if self.seq != prediction_seq:
+            self.record_event(
+                "PROPOSAL_REJECTED",
+                "Cotação descartada: a previsão perdeu atualidade durante a sincronização do controle.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                current_seq=prediction_seq,
+            )
+            await self.update("RUNNING")
             return
         meta = {
             "type": contract_type,
@@ -718,13 +756,14 @@ class DemoRunner:
             "askPrice": ask,
             "payout": payout,
             "votesFor": votes_for,
+            "predictionSeq": prediction_seq,
         }
         state["buyUncertain"] = True
         state["pendingBuyMeta"] = meta
         self.record_event(
             "ENTRY_SUBMITTED",
             f"Compra enviada à Deriv: {contract_type} · stake {ask:.2f}.",
-            seq=self.seq,
+            seq=prediction_seq,
             forecast_id=meta.get("forecastId"),
             direction=meta.get("direction"),
             ask_price=ask,
@@ -743,7 +782,7 @@ class DemoRunner:
             self.record_event(
                 "ENTRY_REJECTED",
                 "A Deriv recusou a compra: " + exc.message,
-                seq=self.seq,
+                seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 error_code=exc.code,
             )
@@ -755,7 +794,7 @@ class DemoRunner:
             self.record_event(
                 "ENTRY_UNCONFIRMED",
                 "A conexão caiu durante a confirmação da entrada; aguardando revisão manual.",
-                seq=self.seq,
+                seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 contract_id=self.active_contract,
             )
@@ -773,7 +812,7 @@ class DemoRunner:
             self.record_event(
                 "ENTRY_REJECTED",
                 "A Deriv não confirmou um identificador de contrato para a compra.",
-                seq=self.seq,
+                seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
             )
             await self.update("RUNNING")
@@ -789,7 +828,7 @@ class DemoRunner:
         self.record_event(
             "TRADE_OPENED",
             f"Entrada confirmada na Deriv: {contract_type} · contrato {self.active_contract}.",
-            seq=self.seq,
+            seq=prediction_seq,
             forecast_id=meta.get("forecastId"),
             contract_id=self.active_contract,
             direction=meta.get("direction"),
