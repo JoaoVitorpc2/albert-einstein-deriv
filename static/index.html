@@ -2854,6 +2854,7 @@
     const queue=Number(data.queue_wait_ms??data.worker_queue_wait_ms);
     const model=Number(data.model_ms??data.model_processing_ms);
     const persist=Number(data.persistence_ms);
+    const compute=Number(data.server_compute_ms);
     const server=Number(data.server_total_ms??data.server_processing_ms);
     const api=Number(data.api_round_trip_ms);
     const worker=Number(data.worker_processing_ms);
@@ -2864,6 +2865,7 @@
       ' · chegada ao worker: '+format(arrival)+
       ' · fila: '+format(queue)+
       ' · cálculo: '+format(model)+
+      ' · previsão no servidor: '+format(compute)+
       ' · banco: '+format(persist)+
       ' · servidor total: '+format(server)+
       ' · ida/volta API: '+format(api)+
