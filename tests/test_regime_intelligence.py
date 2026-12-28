@@ -336,5 +336,108 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertIn("regime_intelligence", restored.auditor.snapshot())
 
 
+    def test_ria_adaptive_agent_weights_start_neutral_and_update_after_successor(self):
+        ria = RegimeIntelligence("R_10")
+        agents = agent_rows(0.10)
+        agents[0]["p_even"] = 0.95
+
+        initial = ria.adaptive_agent_weight_map(agents)
+        self.assertTrue(all(abs(value - 1.0) < 1e-12 for value in initial.values()))
+
+        staged = ria.stage_forecast(1, [1, 3, 5, 7, 9], agents, 0.80, "EVEN")
+        self.assertTrue(staged["influence_enabled"])
+        self.assertEqual(staged["adaptive_policy"]["resolved_samples"], 0)
+        self.assertAlmostEqual(
+            ria.adaptive_agent_weight_map(agents)["core:10"], 1.0
+        )
+
+        resolution = ria.resolve_pending(2, 8)
+        self.assertIsNotNone(resolution)
+        learned = ria.adaptive_agent_weight_map(agents)
+
+        self.assertGreater(learned["core:10"], learned["core:25"])
+        self.assertTrue(all(math.isfinite(value) for value in learned.values()))
+        self.assertTrue(all(0.65 <= value <= 1.35 for value in learned.values()))
+        core_mean = sum(learned[f"core:{window}"] for window in (10, 25, 50, 75, 100, 1000)) / 6
+        self.assertGreater(core_mean, 0.95)
+        self.assertLess(core_mean, 1.05)
+        self.assertIn("adaptive_policy_used", resolution)
+        self.assertEqual(resolution["agents"]["core:10"]["ria_weight_multiplier"], 1.0)
+
+    def test_ria_adaptive_layer_weights_are_prequential_and_normalized(self):
+        ria = RegimeIntelligence("R_10")
+        agents = agent_rows(0.70)
+        ria.stage_forecast(1, [0] * 20, agents, 0.10, "ODD")
+
+        before = ria.adaptive_layer_weights()
+        self.assertAlmostEqual(sum(before.values()), 1.0)
+        self.assertTrue(all(abs(value - 0.2) < 1e-12 for value in before.values()))
+
+        ria.resolve_pending(2, 1)
+        after = ria.adaptive_layer_weights()
+
+        self.assertAlmostEqual(sum(after.values()), 1.0)
+        self.assertGreater(after["ensemble"], after["parity"])
+        self.assertGreater(after["ensemble"], after["digit_distribution"])
+        self.assertTrue(all(math.isfinite(value) and value > 0 for value in after.values()))
+
+    def test_ria_probability_overlay_uses_first_resolved_feedback_and_keeps_quorum_side(self):
+        ria = RegimeIntelligence("R_10")
+        agents = agent_rows(0.80)
+        history = [2, 4, 6, 8, 0, 2, 4]
+        first = ria.adaptive_policy(history, agents, 0.80, "EVEN")
+        self.assertEqual(first["status"], "LIVE_PRIOR_NO_FEEDBACK_YET")
+        self.assertTrue(first["prequential_only"])
+        self.assertFalse(first["direction_locked_to_quorum"])
+
+        ria.stage_forecast(1, history, agents, 0.80, "EVEN")
+        ria.resolve_pending(2, 8)
+        adapted = ria.adaptive_policy(history + [8], agents, 0.80, "EVEN")
+
+        self.assertEqual(adapted["status"], "ADAPTIVE_FROM_FIRST_FEEDBACK")
+        self.assertEqual(adapted["resolved_samples"], 1)
+        self.assertGreater(adapted["adjusted_probability"], 0.80)
+        self.assertGreater(adapted["adjusted_probability"], 0.5)
+        self.assertAlmostEqual(sum(adapted["layer_weights"].values()), 1.0)
+        self.assertEqual(adapted["quorum_direction"], "EVEN")
+
+    def test_neural_session_applies_ria_weights_and_probability_in_live_ensemble(self):
+        session = main.NeuralSession(
+            "ria-live-adaptation", "R_10",
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        result = None
+        for seq in range(1, 31):
+            result = session.process_tick(seq, seq % 10)
+
+        self.assertIsNotNone(result)
+        adaptation = result["ensemble"]["regime_adaptation"]
+        self.assertTrue(adaptation["enabled"])
+        self.assertTrue(adaptation["prequential_only"])
+        self.assertEqual(adaptation["resolved_samples"], 29)
+        self.assertTrue(result["regime_intelligence"]["influence_enabled"])
+        self.assertEqual(
+            result["regime_intelligence"]["decision_effect"],
+            "PREQUENTIAL_ADAPTIVE_WEIGHTS_AND_PROBABILITY",
+        )
+        agents = result["ensemble"]["professor"]["agent_predictions"]
+        voters = [
+            row for row in agents
+            if row.get("group") in ("core", "direction", "counter")
+        ]
+        self.assertEqual(len(voters), 18)
+        self.assertTrue(all("ria_weight_multiplier" in row for row in voters))
+        self.assertTrue(all(
+            0.65 <= row["ria_weight_multiplier"] <= 1.35
+            for row in voters
+        ))
+        self.assertEqual(
+            result["ensemble"]["decision"],
+            result["ensemble"]["quorum"]["decision"],
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
