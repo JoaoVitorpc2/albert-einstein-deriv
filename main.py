@@ -73,8 +73,9 @@ HIDDEN_UNITS = 8
 MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
-DECISION_POLICY_VERSION = 5
+DECISION_POLICY_VERSION = 6
 TRADE_POLICY_VERSION = 8
+ENSEMBLE_POLICY_VERSION = 2
 ROLLING_SIZE = 250
 # Evidência prequential recuperada do arquivo de previsões do mesmo cliente/ativo.
 EV_EVIDENCE_LIMIT = 10_000
@@ -1248,6 +1249,9 @@ class NeuralSession:
         self.legacy_model_metrics: dict[str, Any] = {}
         self.legacy_ensemble_metrics: dict[str, Any] = {}
         self.architecture_migrated = False
+        self.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
+        self.ensemble_policy_migrated = False
+        self.policy_interrupted_forecast_id: str | None = None
         self.updated_at = time.time()
 
     @staticmethod
@@ -1992,10 +1996,10 @@ class NeuralSession:
         challenger_agents_probability = math.fsum(
             value * weight for value, weight in challenger_components
         ) / challenger_component_total
-        baseline_p_even = (
-            (1.0 - council_weight) * combined_agents_probability
-            + council_weight * council_probability
-        )
+        # O modelo-base permanece nos seis agentes originais com pesos iguais.
+        # Os doze agentes sombra e o Conselho formam o Challenger e só ganham
+        # influência depois de promoção OOS pareada contra esse baseline.
+        baseline_p_even = base_probability
         challenger_p_even = (
             (1.0 - council_weight) * challenger_agents_probability
             + council_weight * council_probability
@@ -2615,6 +2619,8 @@ class NeuralSession:
                 "correlation": self.correlation_report(),
                 "intelligence": intelligence,
                 "architecture_version": ARCHITECTURE_VERSION,
+                "ensemble_policy_version": self.ensemble_policy_version,
+                "ensemble_policy_migrated": self.ensemble_policy_migrated,
                 "architecture_migrated": self.architecture_migrated,
                 "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
                 "math_guard": {
@@ -2720,6 +2726,7 @@ class NeuralSession:
             "trade_policy_version": TRADE_POLICY_VERSION,
             "resync_count": self.resync_count,
             "architecture_version": ARCHITECTURE_VERSION,
+            "ensemble_policy_version": self.ensemble_policy_version,
             "legacy_model_metrics": self.legacy_model_metrics,
             "legacy_ensemble_metrics": self.legacy_ensemble_metrics,
             "architecture_migrated": self.architecture_migrated,
@@ -2936,11 +2943,41 @@ class NeuralSession:
         saved_arena = data.get("prequential_arena")
         if compatible and isinstance(saved_arena, dict):
             try:
-                session.prequential_arena.load_dict(saved_arena)
+                        session.prequential_arena.load_dict(saved_arena)
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.prequential_arena = PrequentialArena(expected_agent_count=18)
         elif not compatible:
             session.prequential_arena.discard_pending("ARCHITECTURE_MIGRATION")
+
+        stored_ensemble_policy = max(1, int(data.get("ensemble_policy_version", 1) or 1))
+        if compatible and stored_ensemble_policy != ENSEMBLE_POLICY_VERSION:
+            # O modelo-base mudou de uma mistura 60/20/20 para seis agentes
+            # principais de pesos iguais. Evidência pareada da política antiga
+            # não pode promover o Challenger na política nova.
+            pending = session.ensemble_pending
+            session.policy_interrupted_forecast_id = (
+                str(pending.get("forecast_id")) if isinstance(pending, dict)
+                and pending.get("forecast_id") else None
+            )
+            session.ensemble_pending = None
+            session.last_seq = 0
+            session.last_response = None
+            session.ensemble_n = 0
+            session.ensemble_correct = 0
+            session.ensemble_rolling.clear()
+            session.auditor.active_model = "baseline"
+            session.auditor.paired.clear()
+            session.auditor.pending = None
+            session.auditor.total_evaluated = 0
+            session.auditor.regime_status = "WARMUP"
+            session.auditor.regime_delta = None
+            session.auditor.last_diagnosis = (
+                "Nova política de mistura: modelo-base nos seis agentes principais; "
+                "aguardando 250 comparações OOS pareadas para avaliar o Challenger integrado."
+            )
+            session.prequential_arena.begin_sequence_epoch("ENSEMBLE_POLICY_MIGRATION")
+            session.ensemble_policy_migrated = True
+        session.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
         session.updated_at = float(data.get("updated_at", time.time()))
         return session
 
@@ -3317,16 +3354,18 @@ class NeuralRegistry:
                 continue
             try:
                 session = NeuralSession.from_state_dict(item)
-                if session.architecture_migrated:
+                if session.architecture_migrated or session.ensemble_policy_migrated:
                     pending = item.get("ensemble_pending")
-                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    pending_id = (
+                        session.policy_interrupted_forecast_id
+                        or (pending.get("forecast_id") if isinstance(pending, dict) else None)
+                    )
                     session.last_seq = 0
                     session.ensemble_pending = None
-                    if pending_id:
-                        self._write_prediction_events(
-                            session.client_id, session.symbol, None, None,
-                            str(pending_id), session=session,
-                        )
+                    self._write_prediction_events(
+                        session.client_id, session.symbol, None, None,
+                        str(pending_id) if pending_id else None, session=session,
+                    )
                 self.sessions[(session.client_id, session.symbol)] = session
                 loaded_any = True
             except Exception:
@@ -3353,9 +3392,12 @@ class NeuralRegistry:
                     raise ValueError("Estado neural não é um objeto JSON.")
                 session = NeuralSession.from_state_dict(item)
                 self.sessions[(session.client_id, session.symbol)] = session
-                if session.architecture_migrated:
+                if session.architecture_migrated or session.ensemble_policy_migrated:
                     pending = session.ensemble_pending
-                    pending_id = pending.get("forecast_id") if isinstance(pending, dict) else None
+                    pending_id = (
+                        session.policy_interrupted_forecast_id
+                        or (pending.get("forecast_id") if isinstance(pending, dict) else None)
+                    )
                     session.last_seq = 0
                     session.ensemble_pending = None
                     self._write_prediction_events(
