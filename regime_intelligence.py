@@ -484,17 +484,32 @@ class RegimeIntelligence:
         raw_mean = math.fsum(raw.values()) / len(raw)
         if not math.isfinite(raw_mean) or raw_mean <= 0.0:
             return {identifier: 1.0 for identifier in unique_ids}
-        clipped = {
-            identifier: _clamp(value / raw_mean, 0.65, 1.35)
+        normalized = {
+            identifier: value / raw_mean
             for identifier, value in raw.items()
         }
-        clipped_mean = math.fsum(clipped.values()) / len(clipped)
-        if not math.isfinite(clipped_mean) or clipped_mean <= 0.0:
-            return {identifier: 1.0 for identifier in unique_ids}
-        return {
-            identifier: _clamp(value / clipped_mean, 0.65, 1.35)
-            for identifier, value in clipped.items()
+        # Encontra por bisseção o fator comum cuja média, depois do clipping,
+        # é exatamente 1. Evita que os limites alterem o peso total do grupo.
+        low_scale, high_scale = 0.0, 4.0
+        for _ in range(80):
+            scale = (low_scale + high_scale) / 2.0
+            mean_after_clip = math.fsum(
+                _clamp(value * scale, 0.65, 1.35)
+                for value in normalized.values()
+            ) / len(normalized)
+            if mean_after_clip < 1.0:
+                low_scale = scale
+            else:
+                high_scale = scale
+        scale = (low_scale + high_scale) / 2.0
+        result = {
+            identifier: _clamp(value * scale, 0.65, 1.35)
+            for identifier, value in normalized.items()
         }
+        result_mean = math.fsum(result.values()) / len(result)
+        if not math.isfinite(result_mean) or abs(result_mean - 1.0) > 1e-10:
+            return {identifier: 1.0 for identifier in unique_ids}
+        return result
 
     def adaptive_agent_weight_map(self, agent_predictions: Any = None) -> dict[str, float]:
         """Multiplicadores para os mesmos 18 agentes; o especialista não ganha voto."""
