@@ -293,7 +293,14 @@
           <div class="metric"><b id="evenSamples">0</b><small>Par observados</small></div>
           <div class="metric"><b id="oddSamples">0</b><small>Ímpar observados</small></div>
         </div>
-        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. Os grupos novos contribuem para a probabilidade combinada. Um bandido contextual aprende com recompensas observadas após cada tick, sem explorar entradas aleatórias. A regra de suporte permanece: pelo menos 4 dos 6 agentes originais devem aprovar o mesmo lado; o modelo contextual pode recomendar AGUARDAR, mas nunca inverter sozinho a direção. A camada de entradas não reavalia os votos: apenas executa o lado já definido pela previsão. Cada previsão é pontuada somente quando chega o tick seguinte. Nenhum padrão histórico garante vantagem em uma sequência aleatória.</div>
+        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. Os grupos novos contribuem para a probabilidade combinada. O sinal direcional usa somente os seis agentes originais, com pesos iguais e quorum de pelo menos 4/6. A mediana das probabilidades dos seis confirma a direção e mede o consenso sem deixar um valor extremo dominar; dispersão e força do consenso são exibidas separadamente. O bandido contextual aprende com recompensas e oferece uma recomendação diagnóstica, mas não pode vetar nem alterar a previsão. Cada previsão é avaliada somente quando chega o tick seguinte. A Arena melhora a auditabilidade do modelo; ainda não é evidência de aumento da acurácia.</div>
+        <div class="metrics" id="quorumSignalMetrics">
+          <div class="metric"><b>—</b><small>Quórum principal</small></div>
+          <div class="metric"><b>—</b><small>Índice de consenso · não é probabilidade</small></div>
+          <div class="metric"><b>—</b><small>Mediana das probabilidades</small></div>
+          <div class="metric"><b>—</b><small>Dispersão robusta (MAD)</small></div>
+        </div>
+        <p class="hint" id="quorumSignalNote">Aguardando previsões dos seis agentes principais.</p>
         <div class="switchrow"><input type="checkbox" id="brierRequirement"><div><strong>Alerta de diagnóstico Brier</strong><span>Mostra quando o erro recente é maior que a referência 0,25000; não bloqueia uma entrada aprovada pelos agentes.</span></div></div>
       </section>
 
@@ -1316,6 +1323,7 @@
 
   function renderNeuralModules(result){
     renderDigitAnalyst(result?.digit_analyst||state.neuralResult?.digit_analyst);
+    renderQuorumSignal(result?.ensemble||state.neuralResult?.ensemble);
     const container=$('neuralWindows');
     renderTimeMachine(result?.time_machine);
     renderEinsteinCouncil(result?.council,result?.ensemble);
@@ -1363,6 +1371,30 @@
       renderCorrelationDiagnostics(result.correlation, result.architecture_migrated===true);
       state.lastCorrelationRenderSeq=correlationSeq;
     }
+  }
+
+  function renderQuorumSignal(ensemble){
+    const panel=$('quorumSignalMetrics'),note=$('quorumSignalNote');
+    if(!panel||!note)return;
+    const quorum=ensemble?.quorum;
+    if(!quorum||typeof quorum!=='object'){
+      panel.innerHTML='<div class="metric"><b>—</b><small>Quórum principal</small></div><div class="metric"><b>—</b><small>Índice de consenso · não é probabilidade</small></div><div class="metric"><b>—</b><small>Mediana das probabilidades</small></div><div class="metric"><b>—</b><small>Dispersão robusta (MAD)</small></div>';
+      note.textContent='Aguardando previsões dos seis agentes principais.';
+      return;
+    }
+    const fmt=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const num=(value,digits=4)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const side=quorum.decision==='EVEN'?'PAR':quorum.decision==='ODD'?'ÍMPAR':'AGUARDAR';
+    const votes=quorum.decision==='EVEN'?Number(quorum.votes_even||0):quorum.decision==='ODD'?Number(quorum.votes_odd||0):Math.max(Number(quorum.votes_even||0),Number(quorum.votes_odd||0));
+    const medianSide=quorum.median_p_even===null||quorum.median_p_even===undefined?'—':(Number(quorum.median_p_even)*100).toFixed(1).replace('.',',')+'% PAR';
+    const bandit=ensemble?.bandit||{};
+    const recommendation=bandit.diagnostic_recommendation==='EVEN'?'PAR':bandit.diagnostic_recommendation==='ODD'?'ÍMPAR':bandit.diagnostic_recommendation==='WAIT'?'AGUARDAR':'AQUECIMENTO';
+    panel.innerHTML=
+      '<div class="metric"><b>'+side+' · '+votes+'/6</b><small>Votos PAR '+Number(quorum.votes_even||0)+' · ÍMPAR '+Number(quorum.votes_odd||0)+' · exigidos '+Number(quorum.votes_required||4)+'</small><small>'+escapeHtml(String(quorum.consensus_level||'NO_QUORUM'))+'</small></div>'+
+      '<div class="metric"><b>'+(quorum.consensus_index===null||quorum.consensus_index===undefined?'—':num(quorum.consensus_index,1)+'/100')+'</b><small>Índice de consenso; não estima chance de ganhar nem de acerto</small><small>Base: 70% fração de votos + 30% suporte da mediana</small></div>'+
+      '<div class="metric"><b>'+medianSide+'</b><small>Média: '+fmt(quorum.mean_p_even)+'</small><small>Agentes ativos: '+Number(quorum.active_core_agents||0)+'/6</small></div>'+
+      '<div class="metric"><b>'+num(quorum.median_absolute_deviation,4)+'</b><small>Desvio absoluto mediano (MAD)</small><small>Menor indica probabilidades mais concentradas</small></div>';
+    note.textContent='Recomendação diagnóstica do bandido contextual: '+recommendation+'. Ela não pode alterar o sinal. A decisão continua sendo '+side+' pela regra 4/6, com confirmação pela mediana.';
   }
 
   function renderTimeMachine(report){
@@ -1510,10 +1542,11 @@
     const agreementLabel=comparedVotes?`${agreementVotes}/${comparedVotes} votos na mesma direção`:'Aguardando agentes ativos';
     const agentLine=group=>(Array.isArray(group?.agents)?group.agents:[]).map(a=>`${a.window}t: ${a.vote==='EVEN'?'PAR':a.vote==='ODD'?'ÍMPAR':'NEUTRO'} · acerto ${pct(a.accuracy)} · n=${Number(a.recent_n||0)}${Number(a.recent_n||0)<50?' (amostra curta)':''}`).join(' | ');
     const bandit=ensemble?.bandit||{};
-    const rlStatus=Number(bandit.samples||0)>=Number(bandit.minimum_samples||250)?'Aprendizado ativo':'Aquecimento · sem influência decisória';
+    const rlStatus=Number(bandit.samples||0)>=Number(bandit.minimum_samples||250)?'Aprendizado diagnóstico':'Aquecimento · diagnóstico';
     const qLine=`Q PAR ${Number(bandit.q_even||0).toFixed(3)} · Q ÍMPAR ${Number(bandit.q_odd||0).toFixed(3)} · Q AGUARDAR ${Number(bandit.q_wait||0).toFixed(3)}`;
+    const recommendation=bandit.diagnostic_recommendation==='EVEN'?'PAR':bandit.diagnostic_recommendation==='ODD'?'ÍMPAR':bandit.diagnostic_recommendation==='WAIT'?'AGUARDAR':'AQUECIMENTO';
     const shadowHtml=`<div class="metric"><b>${Number(dir.votes_even||0)} PAR · ${Number(dir.votes_odd||0)} ÍMPAR</b><small>6 agentes direcionais integrados</small><small>${agentLine(dir)}</small></div><div class="metric"><b>${Number(counter.votes_even||0)} PAR · ${Number(counter.votes_odd||0)} ÍMPAR</b><small>6 agentes de contestação integrados</small><small>${agentLine(counter)}</small></div><div class="metric"><b>${alignmentLabel}</b><small>${agreementLabel}</small><small>Comparação entre os dois grupos adicionais.</small></div>`;
-    const rlHtml=`<div class="metric"><b>Aprendizado contextual · ${Number(bandit.samples||0)} feedbacks</b><small>${rlStatus}</small><small>${qLine}</small><small>Política anterior: recompensa recente ${bandit.recent_reward===null||bandit.recent_reward===undefined?'—':Number(bandit.recent_reward).toFixed(3)}</small><small>${bandit.veto_reason?escapeHtml(bandit.veto_reason):'O modelo pode confirmar ou recomendar aguardar; nunca inverte sozinho o quorum original 4/6.'}</small></div>`;
+    const rlHtml=`<div class="metric"><b>Aprendizado contextual · ${Number(bandit.samples||0)} feedbacks</b><small>${rlStatus}</small><small>${qLine}</small><small>Recomendação diagnóstica: ${recommendation} · recompensa recente ${bandit.recent_reward===null||bandit.recent_reward===undefined?'—':Number(bandit.recent_reward).toFixed(3)}</small><small>Sem autoridade de decisão: não veta, não altera o quorum e não muda PAR/ÍMPAR.</small></div>`;
     panel.innerHTML=`<div class="metric"><b>${Number(c.samples||0)}</b><small>Feedbacks do conselho</small></div><div class="metric"><b>${pct(c.accuracy)}</b><small>Acerto recente (${Number(c.recent_n||0)})</small></div><div class="metric"><b>${brier}</b><small>Brier recente</small></div><div class="metric"><b>${(influence*100).toFixed(1).replace('.',',')}%</b><small>Influência do Conselho</small></div><div class="metric"><b>12 agentes integrados</b><small>Direção + contestação contribuem com 40% da probabilidade combinada quando os dois grupos estão ativos.</small><small>Amostras curtas não comprovam vantagem preditiva.</small></div>${shadowHtml}${rlHtml}`;
 
   }
