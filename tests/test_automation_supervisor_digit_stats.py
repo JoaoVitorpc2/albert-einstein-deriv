@@ -155,11 +155,15 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
 
     def test_failed_local_storage_does_not_mark_a_settlement_as_saved(self):
         settlement = self.block("async function handleContract(c){", "function pauseBot(reason){")
-        self.assertIn("state.pendingSettlement={contractId,meta:settledMeta,profit};", settlement)
+        self.assertIn("state.pendingSettlement={", settlement)
+        self.assertIn("contractId,meta:settledMeta,profit,", settlement)
+        self.assertIn("contractTiming:{", settlement)
+        self.assertIn("entry_spot_time:positiveDerivEpoch(c.entry_spot_time)", settlement)
+        self.assertIn("exit_spot_time:positiveDerivEpoch(c.exit_spot_time)", settlement)
         self.assertIn("const protectedLocally=await recordDemoTradeOutcome", settlement)
         failure = settlement.index("if(!protectedLocally){")
         early_return = settlement.index("return;", failure)
-        finalization = settlement.index("await finalizeDemoContractSettlement(contractId,profit)")
+        finalization = settlement.index("await finalizeDemoContractSettlement(contractId,profit,c)")
         self.assertLess(failure, early_return)
         self.assertLess(early_return, finalization)
         self.assertIn("P/L e martingale não foram alterados", settlement)
