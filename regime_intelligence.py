@@ -1,9 +1,10 @@
 """Prequential regime intelligence for the Albert Einstein AI.
 
-The RIA starts analysing on the first observed tick. Every probability it emits
-is frozen before the next tick and is scored only against that exact successor.
-It is diagnostic/supervisory only: it never votes, changes the 4/6 quorum or
-authorizes/vetoes a trade.
+The RIA starts analysing on the first observed tick. Agent multipliers and
+probability overlays are frozen before the next tick, then updated only after
+the exact successor is observed. It adjusts predictive weights/confidence but
+does not add a voter or replace the 4/6 directional quorum. It never authorizes
+or vetoes a trade.
 """
 from __future__ import annotations
 
