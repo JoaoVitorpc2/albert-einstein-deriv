@@ -89,7 +89,7 @@ class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
         runner.session = {
             "runner_id": "runner-event-cursor-test",
             "state": {
-                "eventSeq": 3,
+                "eventSeq": 1,
                 "persistedEventSeq": 1,
                 "events": [
                     {"id": 1, "type": "PREDICTION"},
@@ -116,6 +116,7 @@ class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
             [2, 3],
         )
         self.assertEqual(runner.session["state"]["persistedEventSeq"], 3)
+        self.assertEqual(runner.session["state"]["eventSeq"], 3)
 
 
 if __name__ == "__main__":
