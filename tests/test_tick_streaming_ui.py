@@ -98,6 +98,68 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta}", handle_contract)
         self.assertIn("contractTiming:{", handle_contract)
 
+    def test_uncertain_buy_is_persisted_and_blocks_duplicate_entries_until_statement_reconciliation(self):
+        persistence = self.html[
+            self.html.index("async function persistMartingaleState(){"):
+            self.html.index("async function loadMartingaleState(")
+        ]
+        restore = self.html[
+            self.html.index("async function loadMartingaleState("):
+            self.html.index("function isApiTrue(")
+        ]
+        gate = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("function handleProposal(data){")
+        ]
+        proposal = self.html[
+            self.html.index("function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        statement = self.html[
+            self.html.index("function reconcilePendingBuyStatement("):
+            self.html.index("function maybeResumeAutoAfterNeuralSync(")
+        ]
+        self.assertIn("pendingBuyMeta:state.pendingBuyMeta", persistence)
+        self.assertIn("saved.pendingBuyMeta", restore)
+        self.assertIn("uncertain:true", restore)
+        self.assertIn("state.pendingBuyMeta)return reportTradeBlock", gate)
+        self.assertIn("buyReqId", proposal)
+        self.assertIn("buySentAtEpoch", proposal)
+        self.assertIn("action_type:\"buy\"", statement)
+        self.assertIn("statement:1", statement)
+        self.assertIn("sameApp(tx)", statement)
+        self.assertIn("sameAmount(tx)", statement)
+        self.assertIn("strictMatches.length===1", statement)
+        self.assertIn("handleBuy({", statement)
+        self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
+
+    def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
+        on_message = self.html[
+            self.html.index("ws.onmessage=(event)=>{"):
+            self.html.index("ws.onerror=()=>{")
+        ]
+        on_close = self.html[
+            self.html.index("ws.onclose=()=>{"):
+            self.html.index("async function connectPublic(")
+        ]
+        on_open = self.html[
+            self.html.index("ws.onopen=()=>{"):
+            self.html.index("ws.onmessage=(event)=>{")
+        ]
+        switch = self.html[
+            self.html.index("async function switchSymbol(){"):
+            self.html.index("$('connectMarket').addEventListener")
+        ]
+        self.assertIn("matchesBuyError", on_message)
+        self.assertIn("String(errorReqId)===String(state.pendingBuyMeta.buyReqId)", on_message)
+        self.assertIn("matchesStatementError", on_message)
+        self.assertIn("state.pendingBuyMeta.uncertain=true", on_close)
+        self.assertIn("reconcilePendingBuyStatement(ws)", on_open)
+        self.assertIn("data.msg_type==='statement'", on_message)
+        self.assertIn("data.msg_type==='proposal'", on_message)
+        self.assertIn("state.pendingBuyMeta", switch)
+        self.assertIn("state.pendingBuyMeta||state.activeContract", on_message)
+
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
         self.assertIn("state.neuralSeq=Math.max(", self.html)
