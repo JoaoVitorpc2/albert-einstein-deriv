@@ -3536,6 +3536,22 @@ class NeuralRegistry:
             "CREATE INDEX IF NOT EXISTS idx_runner_sessions_state "
             "ON runner_sessions(desired_state, created_at DESC)"
         )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS runner_events (
+                runner_id TEXT NOT NULL,
+                event_seq BIGINT NOT NULL,
+                event_id TEXT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL,
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (runner_id, event_seq)
+            )
+        """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runner_events_created "
+            "ON runner_events(runner_id, created_at DESC)"
+        )
         connection.commit()
 
     def _open_prediction_db(self) -> _DatabaseAdapter | None:
