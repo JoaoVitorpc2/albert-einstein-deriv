@@ -5740,6 +5740,11 @@ def neural_tick(
                     "professor": {"context_key": professor.get("context_key")},
                 },
                 "new_forecast": {"forecast_id": forecast.get("forecast_id")} if forecast.get("forecast_id") else None,
+                "cadence_valid": cadence_valid,
+                "cadence_interval_ms": (
+                    float(cadence_interval_ms)
+                    if _is_finite_number(cadence_interval_ms) else None
+                ),
                 "eligible_for_demo_trade": bool(result.get("eligible_for_demo_trade")),
                 "trade_block_reason": str(result.get("trade_block_reason", ""))[:180],
                 "server_processing_ms": round(total_ms, 2),
