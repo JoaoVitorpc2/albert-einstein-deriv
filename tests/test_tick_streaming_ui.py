@@ -30,6 +30,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.neuralSeq=Math.max(", self.html)
         self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", self.html)
         self.assertIn("state.lastRunnerEventSeq=0;", self.html)
+        self.assertIn("state.log=[];", self.html)
         self.assertNotIn("albertEinsteinRunnerEventSeq:", self.html)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", self.html)
         self.assertIn("setInterval(()=>pollServerRunner(false),2000)", self.html)
