@@ -494,6 +494,11 @@ class DemoRunner:
             return
         while not self.shutdown_requested:
             if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
+                # Persiste previsão/eventos em lote no ciclo de 2 s, sem inserir
+                # uma chamada HTTP extra no caminho crítico de cada tick.
+                await self.update(
+                    "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+                )
                 lease = await self.get_lease()
                 if lease is None:
                     return
@@ -585,9 +590,8 @@ class DemoRunner:
                 self.maybe_trade(result, prediction)
             )
             self.trade_task.add_done_callback(self._observe_trade_task)
-        await self.update(
-            "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
-        )
+        # A sincronização do snapshot/eventos ocorre no ciclo de controle de
+        # 2 s; a entrada crítica já persiste BUYING antes de enviar a ordem.
 
     def _observe_trade_task(self, task: asyncio.Task) -> None:
         if task.cancelled():
