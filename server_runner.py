@@ -584,9 +584,21 @@ class DemoRunner:
             self.trade_task = asyncio.create_task(
                 self.maybe_trade(result, prediction)
             )
+            self.trade_task.add_done_callback(self._observe_trade_task)
         await self.update(
             "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
         )
+
+    def _observe_trade_task(self, task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            log.warning(
+                "Falha no fluxo de entrada do tick %s: %s",
+                self.session.get("state", {}).get("lastTradeSeq"),
+                str(error)[:220],
+            )
 
     def settings(self) -> dict[str, Any]:
         settings = self.config if isinstance(self.config, dict) else {}
