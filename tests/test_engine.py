@@ -1131,6 +1131,9 @@ class EinsteinEngineTests(unittest.TestCase):
             saved_feedback = json.loads(saved[0])
             self.assertEqual(saved_feedback["status"], "SCORED")
             self.assertEqual(saved_feedback["forecast_id"], forecast_id)
+            trade_summary = registry.get(self.client_id, self.symbol).auditor.snapshot()["trades"]["operation_prequential"]
+            self.assertEqual(trade_summary["processed_contracts"], 1)
+            self.assertEqual(trade_summary["scored_contracts"], 1)
 
             duplicate = registry.record_trade_outcome(
                 self.client_id, self.symbol, "contract-operation-prequential-1",
