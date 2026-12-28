@@ -2005,11 +2005,45 @@ class NeuralSession:
             ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
                 agent_predictions
             )
+            operation_agent_weight_multipliers = self.auditor.operation_weight_multipliers()
+            # Combina feedback de regime/tick com resultados liquidados de operações,
+            # mas normaliza cada grupo para média 1 e mantém limites conservadores.
+            combined_raw = {}
+            for group_name in ("core", "direction", "counter"):
+                identifiers = [f"{group_name}:{window}" for window in WINDOWS]
+                for agent_id in identifiers:
+                    combined_raw[agent_id] = (
+                        float(ria_agent_weight_multipliers.get(agent_id, 1.0))
+                        * float(operation_agent_weight_multipliers.get(agent_id, 1.0))
+                    )
+                group_mean = math.fsum(combined_raw[item] for item in identifiers) / len(identifiers)
+                if not math.isfinite(group_mean) or group_mean <= 0.0:
+                    raise ArithmeticError("Média de pesos combinados inválida.")
+                normalized = {item: combined_raw[item] / group_mean for item in identifiers}
+                low_scale, high_scale = 0.0, 4.0
+                for _ in range(70):
+                    scale = (low_scale + high_scale) / 2.0
+                    mean_after_clip = math.fsum(
+                        max(0.65, min(1.35, normalized[item] * scale))
+                        for item in identifiers
+                    ) / len(identifiers)
+                    if mean_after_clip < 1.0:
+                        low_scale = scale
+                    else:
+                        high_scale = scale
+                scale = (low_scale + high_scale) / 2.0
+                group_weights = {
+                    item: max(0.65, min(1.35, normalized[item] * scale))
+                    for item in identifiers
+                }
+                if abs(math.fsum(group_weights.values()) / len(group_weights) - 1.0) > 1e-10:
+                    group_weights = {item: 1.0 for item in identifiers}
+                ria_agent_weight_multipliers.update(group_weights)
             if any(
                 not _is_finite_number(value) or not 0.65 <= float(value) <= 1.35
                 for value in ria_agent_weight_multipliers.values()
             ):
-                raise ArithmeticError("Multiplicador RIA fora do intervalo.")
+                raise ArithmeticError("Multiplicador adaptativo combinado fora do intervalo.")
         except Exception as ria_error:
             ria_adaptation_error = f"{type(ria_error).__name__}: {ria_error}"[:160]
             ria_agent_weight_multipliers = {
@@ -2095,6 +2129,14 @@ class NeuralSession:
                 ria_probability = float(ria_adaptation["adjusted_probability"])
                 if not _is_finite_number(ria_probability) or not 0.0 <= ria_probability <= 1.0:
                     raise ArithmeticError("Probabilidade adaptativa RIA inválida.")
+                ria_adaptation["operation_weight_multipliers"] = operation_agent_weight_multipliers
+                ria_adaptation["settled_operation_feedback_contracts"] = len(
+                    self.auditor.operation_feedback_ids
+                )
+                ria_adaptation["operation_feedback_samples"] = sum(
+                    int(stats.get("n", 0) or 0)
+                    for stats in self.auditor.trade_agent_stats.values()
+                )
             except Exception as ria_error:
                 ria_adaptation_error = f"{type(ria_error).__name__}: {ria_error}"[:160]
         if ria_adaptation_error is not None:
