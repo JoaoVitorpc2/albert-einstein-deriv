@@ -19,6 +19,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 DATA_DIR = Path.home() / ".local" / "share" / "albert-einstein-ai"
 TABLES = (
     ("neural_states", "updated_at", ("client_id", "symbol")),
