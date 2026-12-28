@@ -66,6 +66,14 @@ class ProfessorEinstein:
         }
         self.trade_context_stats: dict[str, dict[str, Any]] = {}
         self.trade_confidence_stats: dict[str, dict[str, Any]] = {}
+        self.trade_agent_stats: dict[str, dict[str, Any]] = {
+            f"{group}:{window}": {
+                "n": 0, "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0,
+                "recent": [],
+            }
+            for group in GROUPS for window in WINDOWS
+        }
+        self.operation_feedback_ids: deque[str] = deque(maxlen=MAX_TRADES)
         self.active_model = "baseline"
         self.regime_status = "WARMUP"
         self.regime_delta: float | None = None
@@ -127,25 +135,76 @@ class ProfessorEinstein:
             f"|digitstat:{regime}:{entropy_bucket}:{parity_bucket}:{shift_bucket}:{dependence_bucket}"
         )
 
+    @staticmethod
+    def _new_trade_agent_stats() -> dict[str, Any]:
+        return {"n": 0, "correct": 0, "brier_sum": 0.0, "log_loss_sum": 0.0, "recent": []}
+
+    def operation_weight_multipliers(self) -> dict[str, float]:
+        """Pesos de operação aprendidos apenas após liquidações reais de previsões congeladas."""
+        output: dict[str, float] = {}
+        low_bound, high_bound = 0.85, 1.15
+        for group in GROUPS:
+            identifiers = [f"{group}:{window}" for window in WINDOWS]
+            estimates: dict[str, float] = {}
+            counts: dict[str, int] = {}
+            for identifier in identifiers:
+                stats = self.trade_agent_stats.get(identifier, self._new_trade_agent_stats())
+                n = max(0, int(stats.get("n", 0) or 0))
+                brier_sum = float(stats.get("brier_sum", 0.0) or 0.0)
+                if not math.isfinite(brier_sum) or brier_sum < 0.0 or brier_sum > n + 1e-9:
+                    n, brier_sum = 0, 0.0
+                estimates[identifier] = (2.0 + brier_sum) / (8.0 + n)
+                counts[identifier] = n
+            reference = math.fsum(estimates.values()) / len(identifiers)
+            raw = {}
+            for identifier in identifiers:
+                n = counts[identifier]
+                maturity = float(n) / (float(n) + 8.0) if n else 0.0
+                skill = _clamp((reference - estimates[identifier]) * 2.0, -0.25, 0.25)
+                raw[identifier] = math.exp(skill * maturity)
+            raw_mean = math.fsum(raw.values()) / len(raw)
+            normalized = {key: value / raw_mean for key, value in raw.items()}
+            lo, hi = 0.0, 3.0
+            for _ in range(70):
+                scale = (lo + hi) / 2.0
+                mean_value = math.fsum(
+                    _clamp(value * scale, low_bound, high_bound)
+                    for value in normalized.values()
+                ) / len(identifiers)
+                if mean_value < 1.0:
+                    lo = scale
+                else:
+                    hi = scale
+            scale = (lo + hi) / 2.0
+            weights = {
+                key: _clamp(value * scale, low_bound, high_bound)
+                for key, value in normalized.items()
+            }
+            if abs(math.fsum(weights.values()) / len(weights) - 1.0) > 1e-10:
+                weights = {key: 1.0 for key in identifiers}
+            output.update(weights)
+        return output
+
     def reliability_weight(self, agent_id: str, context_key: str | None = None) -> float:
-        """Fator moderado e suavizado; amostras curtas permanecem perto de 1."""
+        """Combina confiabilidade de tick e feedback operacional, ambos prequential."""
+        base_weight = 1.0
         stats = self.agent_stats.get(agent_id)
-        if not stats:
-            return 1.0
-        recent = stats.get("recent", [])
-        recent_briers = [float(x["brier"]) for x in recent if _finite(x.get("brier"))]
-        global_brier = _average(recent_briers)
-        sample_n = len(recent_briers)
-        context = self.context_stats.get(f"{context_key}|{agent_id}") if context_key else None
-        if context and int(context.get("n", 0)) >= MIN_AGENT_SAMPLES:
-            context_brier = float(context["brier_sum"]) / max(1, int(context["n"]))
-            global_brier = (0.65 * (global_brier if global_brier is not None else context_brier)) + (0.35 * context_brier)
-            sample_n = max(sample_n, MIN_AGENT_SAMPLES)
-        if global_brier is None or sample_n < 5:
-            return 1.0
-        raw = math.exp(_clamp((0.25 - global_brier) * 6.0, -0.8, 0.8))
-        maturity = min(1.0, sample_n / 75.0)
-        return _clamp(1.0 + (raw - 1.0) * maturity, 0.60, 1.50)
+        if stats:
+            recent = stats.get("recent", [])
+            recent_briers = [float(x["brier"]) for x in recent if _finite(x.get("brier"))]
+            global_brier = _average(recent_briers)
+            sample_n = len(recent_briers)
+            context = self.context_stats.get(f"{context_key}|{agent_id}") if context_key else None
+            if context and int(context.get("n", 0)) >= MIN_AGENT_SAMPLES:
+                context_brier = float(context["brier_sum"]) / max(1, int(context["n"]))
+                global_brier = (0.65 * (global_brier if global_brier is not None else context_brier)) + (0.35 * context_brier)
+                sample_n = max(sample_n, MIN_AGENT_SAMPLES)
+            if global_brier is not None and sample_n >= 5:
+                raw = math.exp(_clamp((0.25 - global_brier) * 6.0, -0.8, 0.8))
+                maturity = min(1.0, sample_n / 75.0)
+                base_weight = _clamp(1.0 + (raw - 1.0) * maturity, 0.60, 1.50)
+        operation_weight = self.operation_weight_multipliers().get(agent_id, 1.0)
+        return _clamp(base_weight * operation_weight, 0.50, 1.75)
 
     def weighted_probability(
         self,
@@ -422,6 +481,71 @@ class ProfessorEinstein:
             group["brier_sum"] = float(group.get("brier_sum", 0.0)) + float(item["trade_brier"])
             group["brier_n"] = int(group.get("brier_n", 0)) + 1
 
+    def _score_operation_agents(
+        self,
+        trade_id: str,
+        direction: str,
+        outcome: str,
+        agent_predictions: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """Pontua snapshots congelados somente após WIN/LOSS confirmados pela liquidação."""
+        if trade_id in self.operation_feedback_ids:
+            return {"status": "DUPLICATE_FEEDBACK", "samples": 0, "brier": None}
+        if outcome == "BREAKEVEN":
+            self.operation_feedback_ids.append(trade_id)
+            return {"status": "BREAKEVEN_NOT_SCORED", "samples": 0, "brier": None}
+        if outcome not in ("WIN", "LOSS"):
+            return {"status": "INVALID_OUTCOME", "samples": 0, "brier": None}
+        if not isinstance(agent_predictions, list):
+            self.operation_feedback_ids.append(trade_id)
+            return {"status": "FORECAST_SNAPSHOT_UNAVAILABLE", "samples": 0, "brier": None}
+        target = 1.0 if outcome == "WIN" else 0.0
+        seen: set[str] = set()
+        scores: list[float] = []
+        scored = 0
+        for row in agent_predictions:
+            if not isinstance(row, dict):
+                continue
+            agent_id = str(row.get("agent_id", "")).strip()
+            group = str(row.get("group", ""))
+            p_even = row.get("p_even")
+            if (
+                not agent_id or agent_id in seen or group not in GROUPS
+                or agent_id not in self.trade_agent_stats
+                or not _finite(p_even) or not 0.0 <= float(p_even) <= 1.0
+            ):
+                continue
+            seen.add(agent_id)
+            p_win = float(p_even) if direction == "EVEN" else 1.0 - float(p_even)
+            brier = (p_win - target) ** 2
+            safe = min(1.0 - 1e-9, max(1e-9, p_win))
+            log_loss = -math.log(safe if target else 1.0 - safe)
+            stats = self.trade_agent_stats[agent_id]
+            stats["n"] = int(stats.get("n", 0)) + 1
+            stats["correct"] = int(stats.get("correct", 0)) + int((p_win >= 0.5) == (target == 1.0))
+            stats["brier_sum"] = float(stats.get("brier_sum", 0.0)) + brier
+            stats["log_loss_sum"] = float(stats.get("log_loss_sum", 0.0)) + log_loss
+            recent = list(stats.get("recent", []))
+            recent.append({
+                "trade_id": trade_id[:80],
+                "p_win": p_win,
+                "target": int(target),
+                "brier": brier,
+                "log_loss": log_loss,
+            })
+            stats["recent"] = recent[-MAX_AGENT_RECENT:]
+            scores.append(brier)
+            scored += 1
+        self.operation_feedback_ids.append(trade_id)
+        return {
+            "status": "SCORED" if scored else "NO_VALID_AGENT_SNAPSHOT",
+            "samples": scored,
+            "brier": statistics.fmean(scores) if scores else None,
+            "outcome_target": int(target),
+            "scoring": "frozen_agent_p_win_vs_settled_contract_outcome",
+            "updated_weights": self.operation_weight_multipliers() if scored else {},
+        }
+
     def record_trade(
         self, *, trade_id: str, forecast_id: str | None, direction: str,
         stake: float, profit: float, symbol: str,
@@ -430,6 +554,7 @@ class ProfessorEinstein:
         ask_price: float | None = None,
         payout: float | None = None,
         votes_for: int | None = None,
+        agent_predictions: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Registra o P/L reportado pelo evento de liquidação recebido no painel."""
         identifier = str(trade_id).strip()
@@ -476,6 +601,9 @@ class ProfessorEinstein:
                 "60–69%" if probability < 0.70 else
                 "70–79%" if probability < 0.80 else "80%+"
             )
+        operation_prequential = self._score_operation_agents(
+            identifier, direction, outcome, agent_predictions
+        )
         item = {
             "trade_id": identifier[:80],
             "forecast_id": str(forecast_id or "")[:80] or None,
@@ -491,6 +619,7 @@ class ProfessorEinstein:
             "expected_value": expected_value,
             "profit": profit_value,
             "trade_brier": trade_brier,
+            "operation_prequential": operation_prequential,
             "return_on_stake": profit_value / stake_value,
             "outcome": outcome,
             "settled_at": time.time(),
@@ -609,6 +738,20 @@ class ProfessorEinstein:
                     if int(trade["brier_n"]) else None
                 ),
                 "confidence_buckets": self.trade_confidence_stats,
+                "operation_prequential": {
+                    "agent_samples": sum(int(stats.get("n", 0) or 0) for stats in self.trade_agent_stats.values()),
+                    "agent_count": len(self.trade_agent_stats),
+                    "scored_contracts": len(self.operation_feedback_ids),
+                    "agent_brier": {
+                        agent_id: (
+                            float(stats.get("brier_sum", 0.0)) / int(stats["n"])
+                            if int(stats.get("n", 0) or 0) else None
+                        )
+                        for agent_id, stats in self.trade_agent_stats.items()
+                    },
+                    "weights": self.operation_weight_multipliers(),
+                    "method": "frozen_forecast_scored_only_after_settlement",
+                },
                 "context_performance": sorted(
                     [
                         {
@@ -639,6 +782,8 @@ class ProfessorEinstein:
             "paired": list(self.paired),
             "memory": list(self.memory),
             "trade_history": list(self.trade_history),
+            "trade_agent_stats": self.trade_agent_stats,
+            "operation_feedback_ids": list(self.operation_feedback_ids),
             "seen_trade_ids": list(self.seen_trade_ids),
             "trade_totals": self.trade_totals,
             "trade_context_stats": self.trade_context_stats,
@@ -714,6 +859,35 @@ class ProfessorEinstein:
         for row in data.get("trade_history", [])[-MAX_TRADES:] if isinstance(data.get("trade_history", []), list) else []:
             if isinstance(row, dict):
                 self.trade_history.append(dict(row))
+        saved_trade_agent_stats = data.get("trade_agent_stats", {})
+        if isinstance(saved_trade_agent_stats, dict):
+            for agent_id in self.trade_agent_stats:
+                saved = saved_trade_agent_stats.get(agent_id)
+                if not isinstance(saved, dict):
+                    continue
+                n = max(0, int(saved.get("n", 0) or 0))
+                correct = max(0, int(saved.get("correct", 0) or 0))
+                brier_sum = float(saved.get("brier_sum", 0.0) or 0.0)
+                log_loss_sum = float(saved.get("log_loss_sum", 0.0) or 0.0)
+                if (
+                    correct > n or not math.isfinite(brier_sum) or not 0 <= brier_sum <= n + 1e-9
+                    or not math.isfinite(log_loss_sum) or log_loss_sum < 0
+                ):
+                    continue
+                recent = [
+                    dict(item) for item in saved.get("recent", [])[-MAX_AGENT_RECENT:]
+                    if isinstance(item, dict)
+                    and _finite(item.get("p_win")) and 0 <= float(item["p_win"]) <= 1
+                    and item.get("target") in (0, 1)
+                    and _finite(item.get("brier")) and 0 <= float(item["brier"]) <= 1
+                    and _finite(item.get("log_loss")) and float(item["log_loss"]) >= 0
+                ] if isinstance(saved.get("recent"), list) else []
+                self.trade_agent_stats[agent_id] = {
+                    "n": n, "correct": correct, "brier_sum": brier_sum,
+                    "log_loss_sum": log_loss_sum, "recent": recent,
+                }
+        for item in data.get("operation_feedback_ids", [])[-MAX_TRADES:] if isinstance(data.get("operation_feedback_ids", []), list) else []:
+            self.operation_feedback_ids.append(str(item)[:80])
         for item in data.get("seen_trade_ids", [])[-1000:] if isinstance(data.get("seen_trade_ids", []), list) else []:
             self.seen_trade_ids.append(str(item)[:80])
         totals = data.get("trade_totals", {})
