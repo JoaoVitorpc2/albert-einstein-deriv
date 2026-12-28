@@ -150,7 +150,16 @@ def backup_local_database(connection: sqlite3.Connection, database_path: Path) -
     return backup_path
 
 
+def configure_termux_paths() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if not os.getenv("NEURAL_STATE_PATH"):
+        os.environ["NEURAL_STATE_PATH"] = str(DATA_DIR / "neural_state.json")
+    if not os.getenv("NEURAL_DB_PATH"):
+        os.environ["NEURAL_DB_PATH"] = str(DATA_DIR / "predictions.sqlite3")
+
+
 def run_import(source_url: str) -> dict[str, object]:
+    configure_termux_paths()
     try:
         import main
     except Exception as exc:
