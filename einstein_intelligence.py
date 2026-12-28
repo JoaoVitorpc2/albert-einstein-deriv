@@ -450,10 +450,22 @@ def _ensemble_probability_from_snapshot(
     omit_agent: str | None = None,
     omit_group: str | None = None,
 ) -> float | None:
-    """Rebuild baseline or challenger from this forecast's immutable agent snapshot."""
+    """Rebuild the median baseline or the gated 18-agent challenger."""
     if active_model not in ("baseline", "challenger"):
         return None
     groups = _agent_groups(row)
+    if active_model == "baseline":
+        if omit_group == "core":
+            # Sem os seis agentes-base, o comparador neutro é 0.5.
+            return 0.5
+        core_members = [
+            item for item in groups["core"]
+            if item["agent_id"] != omit_agent
+        ]
+        if not core_members:
+            return 0.5
+        return float(statistics.median(item["p_even"] for item in core_members))
+
     teacher_weights = row.get("agent_weights", {})
     if not isinstance(teacher_weights, dict):
         return None
@@ -465,38 +477,27 @@ def _ensemble_probability_from_snapshot(
         members = [item for item in groups[group] if item["agent_id"] != omit_agent]
         if not members:
             continue
-
         member_weights: list[tuple[float, float]] = []
-        if active_model == "challenger":
-            for item in members:
-                value = teacher_weights.get(item["agent_id"])
-                if not _finite(value) or float(value) <= 0.0:
-                    return None
-                member_weights.append((item["p_even"], float(value)))
-        elif group == "core":
-            for item in members:
-                value = item.get("ensemble_weight")
-                if not _finite(value) or float(value) <= 0.0:
-                    return None
-                member_weights.append((item["p_even"], float(value)))
-
-        if member_weights:
-            member_total = math.fsum(weight for _, weight in member_weights)
-            if not math.isfinite(member_total) or member_total <= EPSILON:
+        for item in members:
+            value = teacher_weights.get(item["agent_id"])
+            if not _finite(value) or float(value) <= 0.0:
                 return None
-            probability = math.fsum(
-                value * weight for value, weight in member_weights
-            ) / member_total
-        else:
-            probability = statistics.fmean(item["p_even"] for item in members)
+            member_weights.append((item["p_even"], float(value)))
+        member_total = math.fsum(weight for _, weight in member_weights)
+        if not math.isfinite(member_total) or member_total <= EPSILON:
+            return None
+        probability = math.fsum(
+            value * weight for value, weight in member_weights
+        ) / member_total
         components.append((probability, group_weight))
 
     if not components:
-        return None
-    component_total = math.fsum(weight for _, weight in components)
-    combined_agents = math.fsum(
-        probability * weight for probability, weight in components
-    ) / component_total
+        combined_agents = 0.5
+    else:
+        component_total = math.fsum(weight for _, weight in components)
+        combined_agents = math.fsum(
+            probability * weight for probability, weight in components
+        ) / component_total
     council_p = row.get("council_p_even")
     council_weight = row.get("council_weight")
     if not _finite(council_p) or not _finite(council_weight):
@@ -505,6 +506,36 @@ def _ensemble_probability_from_snapshot(
         (1.0 - float(council_weight)) * combined_agents
         + float(council_weight) * float(council_p)
     )
+
+    # Recreate the live direction guard against the full, unablated 4/6 core quorum.
+    full_core = groups["core"]
+    votes_even = sum(
+        str(item.get("vote") or ("EVEN" if item["p_even"] > 0.5 else "ODD" if item["p_even"] < 0.5 else "NEUTRAL")) == "EVEN"
+        for item in full_core
+    )
+    votes_odd = sum(
+        str(item.get("vote") or ("EVEN" if item["p_even"] > 0.5 else "ODD" if item["p_even"] < 0.5 else "NEUTRAL")) == "ODD"
+        for item in full_core
+    )
+    core_median = (
+        float(statistics.median(item["p_even"] for item in full_core))
+        if full_core else 0.5
+    )
+    candidate = (
+        "EVEN" if votes_even >= 4
+        else "ODD" if votes_odd >= 4
+        else "WAIT"
+    )
+    if (
+        (candidate == "EVEN" and core_median <= 0.5)
+        or (candidate == "ODD" and core_median >= 0.5)
+    ):
+        candidate = "WAIT"
+    if (
+        (candidate == "EVEN" and combined < 0.5)
+        or (candidate == "ODD" and combined > 0.5)
+    ):
+        combined = core_median
     return _clamp(combined, 0.0, 1.0)
 
 
