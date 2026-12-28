@@ -3330,7 +3330,27 @@ class NeuralRegistry:
             and disk_mounted
             and str(self.db_path).startswith("/var/data")
         )
-        durable_backend = self.db_backend == "postgresql" or sqlite_on_persistent_disk
+        termux_local_storage = False
+        termux_prefix = os.getenv("PREFIX", "").replace("\\", "/")
+        if self.db_backend == "sqlite" and "/com.termux/" in termux_prefix:
+            try:
+                termux_data_root = (
+                    Path(os.getenv("HOME", str(Path.home())))
+                    / ".local" / "share" / "albert-einstein-ai"
+                ).expanduser().resolve()
+                database_path = Path(self.db_path).expanduser().resolve()
+                state_path = Path(STATE_FILE).expanduser().resolve()
+                termux_local_storage = (
+                    database_path.is_relative_to(termux_data_root)
+                    and state_path.is_relative_to(termux_data_root)
+                )
+            except (OSError, RuntimeError, ValueError):
+                termux_local_storage = False
+        durable_backend = (
+            self.db_backend == "postgresql"
+            or sqlite_on_persistent_disk
+            or termux_local_storage
+        )
         durable = bool(
             durable_backend
             and self.model_state_saved
@@ -3338,9 +3358,15 @@ class NeuralRegistry:
         )
         if self.db_backend == "postgresql":
             message = (
-                "PostgreSQL externo conectado. Pesos, métricas e previsões são gravados no banco."
+                "PostgreSQL conectado. Pesos, métricas, previsões e resultados financeiros são gravados no banco."
                 if durable else
-                "PostgreSQL conectado; aguardando a primeira confirmação de gravação do estado neural."
+                "PostgreSQL conectado; aguardando confirmação de gravação do estado neural."
+            )
+        elif termux_local_storage:
+            message = (
+                "SQLite e estado neural protegidos no armazenamento privado do Termux. Os dados permanecem após reiniciar o servidor ou atualizar o código; faça backup antes de desinstalar o Termux."
+                if durable else
+                "SQLite persistente do Termux detectado; aguardando confirmação de gravação do estado neural."
             )
         elif sqlite_on_persistent_disk:
             message = (
@@ -3350,13 +3376,14 @@ class NeuralRegistry:
             )
         else:
             message = (
-                "ATENÇÃO: usando SQLite local temporário. Os dados podem ser perdidos em reinicializações ou deploys. Configure DATABASE_URL com um PostgreSQL externo."
+                "ATENÇÃO: usando SQLite local temporário. Os dados podem ser perdidos em reinicializações ou deploys. Configure armazenamento persistente ou PostgreSQL."
             )
         return {
             "model_state_saved": self.model_state_saved,
             "prediction_history_saved": self.prediction_db_saved,
             "durable_across_redeploys": durable,
-            "needs_postgres": self.db_backend != "postgresql",
+            "needs_postgres": not durable_backend,
+            "termux_local_storage": termux_local_storage,
             "disk_mounted": disk_mounted,
             "database_backend": self.db_backend,
             "database_connected": self.db is not None,
