@@ -31,9 +31,64 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
         self.assertIn("renderNeuralModules(null)", self.queue_processor)
         self.assertIn("state.neuralResult=null", self.queue_processor)
-        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs})", self.html)
+        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic})", self.html)
         self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
+
+    def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
+        on_tick = self.html[
+            self.html.index("function onTick(tick){"):
+            self.html.index("function onHistory(data){")
+        ]
+        freshness = self.html[
+            self.html.index("function isCurrentDerivTickSignal(signal){"):
+            self.html.index("function maybeRequestTrade(pred){")
+        ]
+        request = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("function handleProposal(data){")
+        ]
+        proposal = self.html[
+            self.html.index("function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        self.assertIn("if(tickId&&tickId===state.lastDerivTickId)return", on_tick)
+        self.assertIn("if(intervalMs<=0)return", on_tick)
+        self.assertIn("receivedMonotonic", on_tick)
+        self.assertIn("sourceEpoch===state.lastDerivEpoch", freshness)
+        self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("ageMs<DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("!isCurrentDerivTickSignal(pred)", request)
+        self.assertIn("state.tradedForecastIds.has(forecastId)", request)
+        self.assertIn("!isCurrentDerivTickSignal(pending)", proposal)
+        self.assertIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
+
+    def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
+        buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        outcome = self.html[
+            self.html.index("function buildDemoTradeOutcomePayload("):
+            self.html.index("async function recordDemoTradeOutcome(")
+        ]
+        settlement = self.html[
+            self.html.index("async function finalizeDemoContractSettlement("):
+            self.html.index("async function handleContract(")
+        ]
+        handle_contract = self.html[
+            self.html.index("async function handleContract("):
+            self.html.index("function pauseBot(")
+        ]
+        self.assertIn("state.openedContractIds.has(contractId)", buy)
+        self.assertIn("buy.purchase_time??buy.start_time", buy)
+        self.assertIn("'local-buy:'+contractId", buy)
+        self.assertIn("at:settledEpoch", settlement)
+        self.assertIn("contract?.exit_spot_time", settlement)
+        self.assertIn("entry_epoch:positiveDerivEpoch(meta.entryEpoch)", outcome)
+        self.assertIn("settled_epoch:positiveDerivEpoch(meta.settledEpoch)", outcome)
+        self.assertIn("finalizeDemoContractSettlement(contractId,profit,c)", handle_contract)
+        self.assertIn("state.lastDerivTickId=null", self.html)
 
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
