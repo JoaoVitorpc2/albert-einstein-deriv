@@ -214,6 +214,61 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event["type"] == "ENTRY_SKIPPED" for event in runner.session["state"]["events"]))
 
 
+    async def test_contract_updates_are_scheduled_without_blocking_stream_loop(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+        seen = []
+
+        async def fake_handle_contract(contract):
+            seen.append(contract["contract_id"])
+            entered.set()
+            await gate.wait()
+
+        runner.handle_contract = fake_handle_contract
+        runner._schedule_contract_update({"contract_id": 111, "is_sold": 0})
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+        # Scheduling returns immediately, so the stream loop can receive the next tick.
+        self.assertIn("111", runner.settlement_tasks)
+        self.assertEqual(seen, [111])
+        gate.set()
+        await asyncio.gather(*list(runner.settlement_tasks.values()))
+        await asyncio.sleep(0)
+        self.assertNotIn("111", runner.settlement_tasks)
+
+    async def test_concurrent_worker_state_updates_are_serialized(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {"runner_id": "runner-update-lock-test", "state": {}}
+        runner.session["state"] = runner.state_defaults()
+        release = asyncio.Event()
+        started = asyncio.Event()
+        active = 0
+        maximum_active = 0
+
+        async def fake_api_post(path, payload, *, internal=False):
+            nonlocal active, maximum_active
+            active += 1
+            maximum_active = max(maximum_active, active)
+            started.set()
+            await release.wait()
+            active -= 1
+            state = payload.get("state", {})
+            return {
+                "persisted_event_seq": state.get("eventSeq", 0),
+                "persisted_telemetry_seq": state.get("persistedTelemetrySeq", 0),
+            }
+
+        runner.api_post = fake_api_post
+        first = asyncio.create_task(runner.update("BUYING"))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        second = asyncio.create_task(runner.update("CONTRACT_OPEN"))
+        await asyncio.sleep(0)
+        self.assertEqual(maximum_active, 1)
+        release.set()
+        await asyncio.gather(first, second)
+        self.assertEqual(maximum_active, 1)
+
     async def test_settlement_removes_only_matching_contract_and_uses_deriv_exit_epoch(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
@@ -263,8 +318,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.api_post = fake_api_post
         await runner.handle_contract({
             "contract_id": 101,
-            "status": "won",
-            "is_sold": True,
+            "status": "open",
+            "is_sold": 1,
             "profit": "0.31",
             "buy_price": "0.35",
             "sell_price": "0.66",
