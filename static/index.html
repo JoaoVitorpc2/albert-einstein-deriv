@@ -2750,8 +2750,9 @@
     try{
       const protectedLocally=await recordDemoTradeOutcome(settledMeta,contractId,profit);
       if(!protectedLocally){
-        pauseBot('Não foi possível gravar o resultado liquidado em armazenamento durável. P/L e martingale não foram alterados; o contrato permanece pendente.');
-        addLog('A liquidação foi recebida, mas o resultado não foi gravado. O contrato foi mantido como pendente; tente novamente pelo botão de resultados financeiros.','warn');
+        const reason=state.lastFinancialError||'Servidor e fila local não confirmaram a gravação.';
+        pauseBot(reason+' P/L e martingale não foram alterados; o contrato permanece pendente.');
+        addLog('A liquidação foi recebida, mas não foi confirmada: '+reason+' O contrato continua pendente; tente novamente pelo botão de resultados financeiros.','warn');
         return;
       }
       state.pendingSettlement=null;
