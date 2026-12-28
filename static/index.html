@@ -2884,7 +2884,7 @@
       return;
     }
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
@@ -2902,8 +2902,11 @@
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
-    const ageTicks=state.neuralSeq-pending.tick;
-    if(ageTicks>5){releaseDerivTradeReservation();addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
+    if(state.tickCount!==pending.marketTickCount){
+      releaseDerivTradeReservation();
+      addLog('Proposta descartada: chegou um novo tick antes da confirmação; nenhuma compra será feita com previsão atrasada.');
+      return;
+    }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
@@ -3031,8 +3034,8 @@
       pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
-    }else if(state.auto&&state.mode==='demo'&&!state.paused&&state.lastPrediction){
-      maybeRequestTrade(state.lastPrediction);
+    }else if(state.auto&&state.mode==='demo'&&!state.paused){
+      addLog('Contrato liquidado. A próxima entrada aguardará uma previsão gerada por um novo tick; sinais anteriores não serão reutilizados.');
     }
   }
   async function handleContract(c){
