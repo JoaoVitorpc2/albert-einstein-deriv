@@ -2949,11 +2949,17 @@ class NeuralSession:
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.auditor = ProfessorEinstein()
         saved_regime_intelligence = data.get("regime_intelligence")
+        ria_loaded = False
         if isinstance(saved_regime_intelligence, dict):
             try:
                 session.regime_intelligence.load_dict(saved_regime_intelligence)
+                ria_loaded = True
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 session.regime_intelligence = RegimeIntelligence(session.symbol)
+        if not ria_loaded:
+            # Estados anteriores ao RIA não têm métricas próprias, mas o contexto
+            # histórico já persistido deve alimentar imediatamente o diagnóstico.
+            session.regime_intelligence.synchronize_history(list(session.history))
         session.auditor.last_regime_feedback = session.regime_intelligence.snapshot()
         tm_report = data.get("time_machine_report")
         if isinstance(tm_report, dict):
