@@ -2422,7 +2422,6 @@
     const transactions=data.statement&&Array.isArray(data.statement.transactions)
       ?data.statement.transactions:[];
     const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
-    const nowEpoch=Math.floor(Date.now()/1000);
     const expectedAmount=Number(pending.amount);
     const expectedAppId=String(pending.appId||state.demoAuth?.appId||"");
     const expectedSymbol=String(pending.symbol||state.symbol).toUpperCase();
