@@ -510,7 +510,7 @@
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
-    manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, lastDerivTickId:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
+    manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribedForId:null, contractSubscribePendingForId:null,
@@ -2648,8 +2648,6 @@
   function onTick(tick){
     if(tick.symbol&&tick.symbol!==state.symbol)return;
     const receivedMonotonic=performance.now();
-    const tickId=tick.id===undefined||tick.id===null?'':String(tick.id);
-    if(tickId&&tickId===state.lastDerivTickId)return;
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
     const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
     const epochValue=Number(tick.epoch);
@@ -2666,7 +2664,6 @@
       }
       state.lastDerivEpoch=tickEpoch;
     }
-    if(tickId)state.lastDerivTickId=tickId;
     const quoteValue=Number(tick.quote);
     if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
@@ -2707,7 +2704,7 @@
   }
   function requestFeed(){
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
-    state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;state.lastDerivTickId=null;
+    state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
     send({ticks:sym,subscribe:1,req_id:nextId()});
@@ -3277,12 +3274,14 @@
   function isCurrentDerivTickSignal(signal){
     const sourceEpoch=Number(signal?.derivEpoch);
     const intervalMs=Number(signal?.derivTickIntervalMs);
-    const receivedMonotonic=Number(signal?.tickReceivedMonotonic);
+    const receivedRaw=signal?.tickReceivedMonotonic;
+    const receivedMonotonic=Number(receivedRaw);
     const ageMs=performance.now()-receivedMonotonic;
     return signal?.cadenceValid===true
       &&Number.isSafeInteger(sourceEpoch)&&sourceEpoch>0
       &&sourceEpoch===state.lastDerivEpoch
       &&intervalMs===DERIV_TICK_INTERVAL_MS
+      &&receivedRaw!==null&&receivedRaw!==undefined
       &&Number.isFinite(receivedMonotonic)
       &&Number.isFinite(ageMs)&&ageMs>=0&&ageMs<DERIV_TICK_INTERVAL_MS;
   }
@@ -3411,6 +3410,11 @@
       'local-buy:'+contractId,
       purchaseEpoch
     );
+    if(tickToPurchaseMs!==null&&(tickToPurchaseMs<0||tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS)){
+      const reason='A Deriv confirmou a compra '+contractId+' fora da janela de 2.000 ms do tick previsto ('+Math.round(tickToPurchaseMs)+' ms).';
+      addLog(reason+' O robô foi pausado para não repetir entradas com sinal vencido.','warn');
+      pauseBot(reason);
+    }
     subscribeActiveContract();
   }
   function normalizeSettledContractMeta(meta,contract){
