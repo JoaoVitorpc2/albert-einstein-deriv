@@ -4138,8 +4138,11 @@ class NeuralRegistry:
                             timing = json.loads(timing_raw) if isinstance(timing_raw, str) else timing_raw
                         except (TypeError, ValueError):
                             timing = {}
-                        epoch = finite_number(timing.get("deriv_epoch")) if isinstance(timing, dict) else None
-                        if epoch is not None and epoch > 0:
+                        try:
+                            epoch = float(timing.get("deriv_epoch")) if isinstance(timing, dict) else None
+                        except (TypeError, ValueError, OverflowError):
+                            epoch = None
+                        if epoch is not None and math.isfinite(epoch) and epoch > 0:
                             telemetry_epoch_by_id[str(forecast_id)] = float(epoch)
                 except Exception:
                     # O histórico pode ter sido produzido antes do worker/telemetria.
@@ -4154,12 +4157,13 @@ class NeuralRegistry:
                     audit = json.loads(row[14]) if row[14] else {}
                 except Exception:
                     audit = {}
-                saved_epoch = (
-                    finite_number(audit.get("deriv_epoch"))
-                    if isinstance(audit, dict) else None
-                )
+                try:
+                    saved_epoch = float(audit.get("deriv_epoch")) if isinstance(audit, dict) else None
+                except (TypeError, ValueError, OverflowError):
+                    saved_epoch = None
                 deriv_epoch = (
-                    float(saved_epoch) if saved_epoch is not None and saved_epoch > 0
+                    float(saved_epoch)
+                    if saved_epoch is not None and math.isfinite(saved_epoch) and saved_epoch > 0
                     else telemetry_epoch_by_id.get(str(row[0]))
                 )
                 forecasts.append({
