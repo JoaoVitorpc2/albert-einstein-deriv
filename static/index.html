@@ -2702,11 +2702,9 @@
     if(!Array.isArray(events))return;
     const id=String(runnerId||'');
     if(state.lastRunnerEventRunnerId!==id){
+      // Ao reabrir o painel, recarrega os eventos persistidos em vez de pular o histórico.
       state.lastRunnerEventRunnerId=id;
       state.lastRunnerEventSeq=0;
-      try{
-        state.lastRunnerEventSeq=Number(localStorage.getItem('albertEinsteinRunnerEventSeq:'+id)||0)||0;
-      }catch(_){}
     }
     const ordered=events
       .filter(item=>item&&Number.isFinite(Number(item.id)))
@@ -2733,9 +2731,6 @@
     }
     state.log=state.log.slice(0,45);
     $('eventLog').innerHTML=state.log.map(x=>'<div class="logitem"><span class="muted">'+escapeHtml(x.time)+'</span><span>'+escapeHtml(x.message)+'</span><b class="'+(x.type==='win'?'win':x.type==='loss'?'loss':x.type==='warn'?'':'muted')+'">'+(x.type==='win'?'OK':x.type==='loss'?'PERDA':x.type==='warn'?'!':'')+'</b></div>').join('');
-    if(id){
-      try{localStorage.setItem('albertEinsteinRunnerEventSeq:'+id,String(state.lastRunnerEventSeq));}catch(_){}
-    }
   }
 
   function applyServerRunnerStatus(payload){
