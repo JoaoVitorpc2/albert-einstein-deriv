@@ -2431,7 +2431,8 @@
 
   function handlePendingBuyStatement(data){
     const pending=state.pendingBuyMeta;
-    if(!pending||String(data?.req_id)!==String(pending.statementReqId))return false;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    if(!pending||responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pending.statementReqId))return false;
     pending.statementReqId=null;
     const transactions=data.statement&&Array.isArray(data.statement.transactions)
       ?data.statement.transactions:[];
@@ -2932,11 +2933,12 @@
         }
         return;
       }
-      if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id)===String(state.pendingBuyMeta.statementReqId)){
+      if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id??data.echo_req?.req_id)===String(state.pendingBuyMeta.statementReqId)){
         handlePendingBuyStatement(data);return;
       }
       if(data.msg_type==='proposal'&&state.pendingProposal){
-        if(String(data.req_id)!==String(state.pendingProposal.proposalReqId))return;
+        const proposalResponseReqId=data.req_id??data.echo_req?.req_id;
+        if(proposalResponseReqId===undefined||proposalResponseReqId===null||String(proposalResponseReqId)!==String(state.pendingProposal.proposalReqId))return;
         handleProposal(data);return;
       }
       if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
@@ -3568,7 +3570,7 @@
   function handleBuy(data){
     const buy=data?.buy;
     const pendingBuy=state.pendingBuyMeta;
-    const responseReqId=data?.req_id;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
     const rawContractId=buy?.contract_id?String(buy.contract_id):'';
     if(pendingBuy&&(responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pendingBuy.buyReqId))){
       if(rawContractId&&state.openedContractIds.has(rawContractId)){
