@@ -30,7 +30,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         processor = source_block(
             UI,
             "function processPendingNeuralDigits(){",
-            "function queueNeuralTick(digit){",
+            "function queueNeuralTick(tick){",
         )
         self.assertIn(
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);',
@@ -43,13 +43,13 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         processor = source_block(
             UI,
             "function processPendingNeuralDigits(){",
-            "function queueNeuralTick(digit){",
+            "function queueNeuralTick(tick){",
         )
         dispatch = processor.index(
             'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);'
         )
         forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
-        history_render = processor.index("updateSavedForecastsFromTick(result)")
+        history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
@@ -69,6 +69,18 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("lastBuyRequestAt", proposal)
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
+
+    def test_browser_filters_exact_deriv_cadence_before_dispatching_trade(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("if(result.cadence_valid!==true)", processor)
+        self.assertLess(
+            processor.index("if(result.cadence_valid!==true)"),
+            processor.index("maybeRequestTrade(state.lastPrediction)"),
+        )
 
     def test_worker_processes_ticks_without_logging_predictions_as_events(self):
         tick = source_block(
@@ -92,6 +104,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("lastTradeAt", trade)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", trade)
+        self.assertIn("result.get(\"cadence_valid\") is not True", trade)
+        self.assertIn("result.get(\"new_forecast\")", trade)
+        self.assertNotIn("prediction.get(\"eligible\")", trade)
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
 
@@ -125,6 +140,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("include_neural: bool = Field(default=False)", backend)
         self.assertIn("syncCredentials.include_neural=Boolean(forceNeural)", UI)
         self.assertIn("if payload.include_neural else None", backend)
+        self.assertIn('"cadence_valid": cadence_valid', tick_route)
+        self.assertIn('"cadence_interval_ms": (', tick_route)
 
     def test_live_prediction_is_pushed_before_database_persistence(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")

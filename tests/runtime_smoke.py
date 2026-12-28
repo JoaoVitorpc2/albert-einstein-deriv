@@ -67,7 +67,11 @@ def run() -> None:
         for seq, digit in enumerate(live_digits, start=1):
             response = client.post(
                 "/api/neural/tick",
-                json={"client_id": client_id, "symbol": symbol, "seq": seq, "digit": digit},
+                json={
+                    "client_id": client_id, "symbol": symbol, "seq": seq, "digit": digit,
+                    "deriv_epoch": 1_800_000_000 + (seq * 2),
+                    "deriv_tick_interval_ms": 2000.0,
+                },
             )
             require(response.status_code == 200, f"Tick {seq} failed: {response.text[:500]}")
             latest = response.json()
@@ -106,6 +110,8 @@ def run() -> None:
                 "symbol": symbol,
                 "seq": len(live_digits),
                 "digit": live_digits[-1],
+                "deriv_epoch": 1_800_000_000 + (len(live_digits) * 2),
+                "deriv_tick_interval_ms": 2000.0,
             },
         )
         require(duplicate_response.status_code == 200, "Duplicate tick retry failed")

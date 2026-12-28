@@ -485,6 +485,115 @@ class EinsteinEngineTests(unittest.TestCase):
         self.assertIn("Previsão final disponível: PAR", result["trade_block_reason"])
         self.assertNotIn("EV Gate", result["trade_block_reason"])
 
+    def test_invalid_deriv_cadence_discards_forecast_and_clears_pending_agents(self):
+        from unittest.mock import patch
+
+        self.assertTrue(main._is_valid_deriv_tick_interval(2000.0))
+        for interval in (None, 0.0, 1000.0, 1999.0, 2001.0, 3000.0, float("nan")):
+            self.assertFalse(main._is_valid_deriv_tick_interval(interval))
+
+        session = main.NeuralSession(
+            self.client_id, self.symbol,
+            enable_live_time_machine_monitor=False,
+            enable_intelligence_monitor=False,
+        )
+        agent_predictions = [
+            {
+                "agent_id": f"{group}:{window}",
+                "group": group,
+                "window": window,
+                "p_even": 0.75,
+                "vote": "EVEN",
+            }
+            for group in ("core", "direction", "counter")
+            for window in main.WINDOWS
+        ]
+        modules = [
+            {
+                "window": window,
+                "ready": True,
+                "p_even": 0.75,
+                "p_odd": 0.25,
+                "vote": "EVEN",
+                "samples": 0,
+                "ensemble_weight": 1.0 / 6.0,
+                "specialization": "test",
+                "feature_scales": [],
+            }
+            for window in main.WINDOWS
+        ]
+        shadow = {
+            "direction": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                          "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "counter": {"agents": [], "active": 6, "mean_p_even": 0.5,
+                        "votes_even": 3, "votes_odd": 3, "votes_neutral": 0},
+            "comparison": {"alignment": "NEUTRAL", "consensus": "WAIT"},
+        }
+        ensemble = {
+            "p_even": 0.75,
+            "p_odd": 0.25,
+            "confidence": 0.75,
+            "decision": "EVEN",
+            "votes_even": 4,
+            "votes_odd": 2,
+            "votes_neutral": 0,
+            "votes_required": 4,
+            "vote_agreement": 4.0 / 6.0,
+            "decision_probability": 0.75,
+            "active_windows": 6,
+            "full_ensemble": True,
+            "weights": {str(window): 1.0 / 6.0 for window in main.WINDOWS},
+            "professor": {
+                "context_key": "cadence-test",
+                "agent_predictions": agent_predictions,
+                "baseline_p_even": 0.75,
+                "challenger_p_even": 0.76,
+                "agent_weights": {},
+                "active_model": "baseline",
+            },
+            "digit_analyst": {"forecast": {"combined_p_even": 0.75}},
+            "digit_statistician": {},
+        }
+
+        def stage_core():
+            for model in session.models.values():
+                model.pending = {"staged": True}
+            return modules
+
+        def stage_shadow():
+            for group in session.shadow_models.values():
+                for model in group.values():
+                    model.pending = {"staged": True}
+            return shadow
+
+        def predict(*_args, **_kwargs):
+            session.council.pending = {"staged": True}
+            return ensemble
+
+        with (
+            patch.object(session, "_module_predictions", side_effect=stage_core),
+            patch.object(session, "_shadow_predictions", side_effect=stage_shadow),
+            patch.object(session, "_predict_ensemble", side_effect=predict),
+            patch.object(session, "_math_guard", return_value=True),
+            patch.object(
+                session, "_live_intelligence_report",
+                return_value={"ev_reference": {"ready": False, "reason": "sem evidência"}},
+            ),
+        ):
+            result = session.process_tick(1, 2, allow_forecast=False)
+
+        self.assertFalse(result["cadence_valid"])
+        self.assertIsNone(result["new_forecast"])
+        self.assertFalse(result["eligible_for_demo_trade"])
+        self.assertIsNone(session.ensemble_pending)
+        self.assertIsNone(session.council.pending)
+        self.assertTrue(all(model.pending is None for model in session.models.values()))
+        self.assertTrue(
+            all(model.pending is None
+                for group in session.shadow_models.values()
+                for model in group.values())
+        )
+
     def test_trade_block_reason_has_no_statistical_warmup_or_brier_or_ev_veto(self):
         base = dict(
             math_ok=True, tick_gaps=0, full_ensemble=True,

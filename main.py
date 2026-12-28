@@ -284,6 +284,9 @@ class NeuralTickRequest(NeuralBase):
     deriv_tick_id: str | None = Field(default=None, max_length=128)
     worker_received_at: float | None = Field(default=None, ge=0)
     worker_tick_interval_ms: float | None = Field(default=None, ge=0)
+    # Used by the local browser/Termux path; derived from consecutive Deriv tick epochs.
+    # Negative values are allowed through validation so they fail closed as invalid cadence.
+    deriv_tick_interval_ms: float | None = None
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
 
@@ -588,6 +591,14 @@ async def _fetch_accounts(token: str, app_id: str) -> list[dict[str, Any]]:
 
 def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+DERIV_TICK_INTERVAL_MS = 2000.0
+
+
+def _is_valid_deriv_tick_interval(interval_ms: Any) -> bool:
+    """Só aceita a cadência exata de 2 segundos informada pelos epochs da Deriv."""
+    return _is_finite_number(interval_ms) and float(interval_ms) == DERIV_TICK_INTERVAL_MS
 
 
 def _sigmoid(value: float) -> float:
@@ -2651,7 +2662,9 @@ class NeuralSession:
         intelligence["ev_reference_updated_at"] = time.time()
         return intelligence
 
-    def process_tick(self, seq: int, digit: int) -> dict[str, Any]:
+    def process_tick(
+        self, seq: int, digit: int, *, allow_forecast: bool = True
+    ) -> dict[str, Any]:
         if not 0 <= digit <= 9:
             raise ValueError("O digito precisa estar entre 0 e 9.")
         if seq <= self.last_seq:
@@ -2690,24 +2703,28 @@ class NeuralSession:
                 teacher_detail.get("agent_predictions", [])
                 if isinstance(teacher_detail, dict) else []
             )
-            try:
-                regime_report = self.regime_intelligence.stage_forecast(
-                    int(seq),
-                    list(self.history),
-                    live_agent_predictions,
-                    float(ensemble.get("p_even", 0.5)),
-                    str(ensemble.get("decision", "WAIT")),
-                    applied_policy=ensemble.get("regime_adaptation"),
-                )
-            except Exception as ria_error:
-                self.regime_intelligence.discard_pending("RIA_STAGE_ERROR")
+            if allow_forecast:
+                try:
+                    regime_report = self.regime_intelligence.stage_forecast(
+                        int(seq),
+                        list(self.history),
+                        live_agent_predictions,
+                        float(ensemble.get("p_even", 0.5)),
+                        str(ensemble.get("decision", "WAIT")),
+                        applied_policy=ensemble.get("regime_adaptation"),
+                    )
+                except Exception as ria_error:
+                    self.regime_intelligence.discard_pending("RIA_STAGE_ERROR")
+                    regime_report = self.regime_intelligence.snapshot()
+                    regime_report["status"] = "RIA_ERROR"
+                    regime_report["last_error"] = str(ria_error)[:160]
+                    regime_report["monitoring_active"] = True
+                    regime_report["decision_effect"] = "DIAGNOSTIC_ONLY"
+                    regime_report["influence_enabled"] = False
+                    self.regime_intelligence.last_report = regime_report
+            else:
+                self.regime_intelligence.discard_pending("TICK_CADENCE_INVALID")
                 regime_report = self.regime_intelligence.snapshot()
-                regime_report["status"] = "RIA_ERROR"
-                regime_report["last_error"] = str(ria_error)[:160]
-                regime_report["monitoring_active"] = True
-                regime_report["decision_effect"] = "DIAGNOSTIC_ONLY"
-                regime_report["influence_enabled"] = False
-                self.regime_intelligence.last_report = regime_report
             agent_feedback = regime_report.get("agent_feedback", {})
             prequential_report = regime_report.get("prequential", {})
             regime_audit_snapshot = {
@@ -2772,9 +2789,22 @@ class NeuralSession:
                 teacher_detail["regime_intelligence"] = regime_report
                 self.auditor.last_regime_feedback = regime_report
             ensemble["regime_intelligence"] = regime_report
+            if not allow_forecast:
+                # O tick real continua resolvendo a previsão válida anterior e atualizando
+                # o histórico; apenas não cria nem deixa pendente uma previsão deste tick.
+                self.prequential_arena.discard_pending("TICK_CADENCE_INVALID")
+                self.digit_analyst.clear_pending()
+                for model in self.models.values():
+                    model.pending = None
+                for group in self.shadow_models.values():
+                    for model in group.values():
+                        model.pending = None
+                self.council.pending = None
+                self.ensemble_pending = None
+
             now = time.time()
             new_forecast: dict[str, Any] | None = None
-            if ensemble["active_windows"]:
+            if allow_forecast and ensemble["active_windows"]:
                 forecast_id = uuid.uuid4().hex
                 module_snapshot = [
                     {
@@ -2918,7 +2948,8 @@ class NeuralSession:
                 recent_brier is not None and recent_brier < 0.25
             )
             eligible = bool(
-                math_ok
+                allow_forecast
+                and math_ok
                 and self.tick_gaps == 0
                 and ensemble["full_ensemble"]
                 and ensemble["decision"] in ("EVEN", "ODD")
@@ -2932,7 +2963,9 @@ class NeuralSession:
                 votes_odd=int(ensemble["votes_odd"]),
                 votes_required=int(ensemble["votes_required"]),
             )
-            if not math_ok:
+            if not allow_forecast:
+                base_trade_reason = "Intervalo do tick diferente de 2.000 ms; previsão descartada."
+            elif not math_ok:
                 base_trade_reason = "Validador matemático bloqueou o sinal."
             elif self.tick_gaps:
                 base_trade_reason = "Existem ticks ausentes; sincronize novamente o histórico."
@@ -2999,6 +3032,7 @@ class NeuralSession:
                 "ready_for_review": bool(
                     self.ensemble_n >= MIN_EVALUATIONS and ensemble["full_ensemble"] and math_ok
                 ),
+                "cadence_valid": bool(allow_forecast),
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
@@ -5585,9 +5619,20 @@ def neural_tick(
     with NEURAL.lock:
         lock_wait_ms = (time.perf_counter() - lock_started) * 1000.0
         session = NEURAL.get(payload.client_id, payload.symbol)
+        cadence_interval_ms = (
+            payload.deriv_tick_interval_ms
+            if payload.deriv_tick_interval_ms is not None
+            else payload.worker_tick_interval_ms
+        )
+        cadence_valid = bool(
+            payload.deriv_epoch is not None
+            and _is_valid_deriv_tick_interval(cadence_interval_ms)
+        )
         model_started = time.perf_counter()
         try:
-            result = session.process_tick(payload.seq, payload.digit)
+            result = session.process_tick(
+                payload.seq, payload.digit, allow_forecast=cadence_valid
+            )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ArithmeticError, OverflowError) as exc:
@@ -5597,11 +5642,16 @@ def neural_tick(
                 detail="Neural Math Guardian bloqueou o calculo. Nenhum sinal de operacao foi autorizado.",
             ) from exc
         model_ms = (time.perf_counter() - model_started) * 1000.0
+        result["cadence_valid"] = cadence_valid
+        result["cadence_interval_ms"] = (
+            float(cadence_interval_ms)
+            if _is_finite_number(cadence_interval_ms) else None
+        )
 
         # O worker e o painel recebem o resultado assim que o cálculo termina.
         # A gravação do histórico continua obrigatória, mas não segura a exibição
         # do sinal recém-calculado no WebSocket.
-        if payload.runner_id and not result.get("duplicate"):
+        if payload.runner_id and not result.get("duplicate") and result.get("new_forecast"):
             ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
             professor = ensemble.get("professor") if isinstance(ensemble.get("professor"), dict) else {}
             forecast = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
@@ -5690,6 +5740,11 @@ def neural_tick(
                     "professor": {"context_key": professor.get("context_key")},
                 },
                 "new_forecast": {"forecast_id": forecast.get("forecast_id")} if forecast.get("forecast_id") else None,
+                "cadence_valid": cadence_valid,
+                "cadence_interval_ms": (
+                    float(cadence_interval_ms)
+                    if _is_finite_number(cadence_interval_ms) else None
+                ),
                 "eligible_for_demo_trade": bool(result.get("eligible_for_demo_trade")),
                 "trade_block_reason": str(result.get("trade_block_reason", ""))[:180],
                 "server_processing_ms": round(total_ms, 2),
@@ -5725,7 +5780,11 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
         for offset, digit in enumerate(payload.digits):
             seq = payload.seq_start + offset
             try:
-                tick_result = session.process_tick(seq, int(digit))
+                # Lotes não carregam o epoch individual de cada tick; não podem
+                # produzir previsões operacionais sem comprovar cadência de 2.000 ms.
+                tick_result = session.process_tick(
+                    seq, int(digit), allow_forecast=False
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (ArithmeticError, OverflowError) as exc:

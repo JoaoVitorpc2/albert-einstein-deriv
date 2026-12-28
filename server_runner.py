@@ -721,6 +721,17 @@ class DemoRunner:
             "worker_queue_wait_ms": queue_wait_ms,
             "worker_arrival_interval_ms": arrival_interval_ms,
         }, internal=True)
+        if (
+            result.get("cadence_valid") is not True
+            or not isinstance(result.get("new_forecast"), dict)
+            or not result["new_forecast"].get("forecast_id")
+        ):
+            # O backend já resolveu a previsão anterior com este tick real.
+            # Este tick irregular não gera sinal visível, telemetria de previsão ou compra.
+            worker_state = self.session.setdefault("state", self.state_defaults())
+            worker_state["lastPrediction"] = None
+            await self.update("RUNNING")
+            return
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
         server_timing = result.get("tick_timing") if isinstance(result.get("tick_timing"), dict) else {}
@@ -825,6 +836,11 @@ class DemoRunner:
         # A proposta e a compra não podem bloquear a ingestão dos ticks.
         # Cada ordem fica vinculada ao tick exato que originou a previsão.
         prediction_seq = int(prediction.get("seq", 0) or 0)
+        if (
+            result.get("cadence_valid") is not True
+            or not isinstance(result.get("new_forecast"), dict)
+        ):
+            return
         if (
             prediction_seq <= 0
             or self.seq != prediction_seq
