@@ -443,6 +443,46 @@ def _ablation_snapshot_issues(row: dict[str, Any]) -> list[str]:
     return sorted(issues)
 
 
+def _core_quorum_direction(groups: dict[str, list[dict[str, Any]]]) -> tuple[str, float]:
+    """Reconstruct the live 4/6 direction and median confirmation."""
+    core = groups.get("core", [])
+    votes_even = 0
+    votes_odd = 0
+    for item in core:
+        vote = str(item.get("vote") or (
+            "EVEN" if item["p_even"] > 0.5
+            else "ODD" if item["p_even"] < 0.5
+            else "NEUTRAL"
+        ))
+        votes_even += int(vote == "EVEN")
+        votes_odd += int(vote == "ODD")
+    median_probability = (
+        float(statistics.median(item["p_even"] for item in core))
+        if core else 0.5
+    )
+    candidate = "EVEN" if votes_even >= 4 else "ODD" if votes_odd >= 4 else "WAIT"
+    if (
+        (candidate == "EVEN" and median_probability <= 0.5)
+        or (candidate == "ODD" and median_probability >= 0.5)
+    ):
+        candidate = "WAIT"
+    return candidate, median_probability
+
+
+def _apply_analyst_delta_with_quorum_guard(
+    row: dict[str, Any], professor_probability: float, digit_delta: float
+) -> float:
+    """Reapply the live analyst blend and preserve the original 4/6 side."""
+    combined = _clamp(professor_probability + digit_delta, 0.0, 1.0)
+    candidate, _ = _core_quorum_direction(_agent_groups(row))
+    if (
+        (candidate == "EVEN" and combined < 0.5)
+        or (candidate == "ODD" and combined > 0.5)
+    ):
+        return _clamp(professor_probability, 0.0, 1.0)
+    return combined
+
+
 def _ensemble_probability_from_snapshot(
     row: dict[str, Any],
     *,
@@ -508,29 +548,7 @@ def _ensemble_probability_from_snapshot(
     )
 
     # Recreate the live direction guard against the full, unablated 4/6 core quorum.
-    full_core = groups["core"]
-    votes_even = sum(
-        str(item.get("vote") or ("EVEN" if item["p_even"] > 0.5 else "ODD" if item["p_even"] < 0.5 else "NEUTRAL")) == "EVEN"
-        for item in full_core
-    )
-    votes_odd = sum(
-        str(item.get("vote") or ("EVEN" if item["p_even"] > 0.5 else "ODD" if item["p_even"] < 0.5 else "NEUTRAL")) == "ODD"
-        for item in full_core
-    )
-    core_median = (
-        float(statistics.median(item["p_even"] for item in full_core))
-        if full_core else 0.5
-    )
-    candidate = (
-        "EVEN" if votes_even >= 4
-        else "ODD" if votes_odd >= 4
-        else "WAIT"
-    )
-    if (
-        (candidate == "EVEN" and core_median <= 0.5)
-        or (candidate == "ODD" and core_median >= 0.5)
-    ):
-        candidate = "WAIT"
+    candidate, core_median = _core_quorum_direction(groups)
     if (
         (candidate == "EVEN" and combined < 0.5)
         or (candidate == "ODD" and combined > 0.5)
@@ -555,8 +573,11 @@ def _ablated_probability(
     digit_delta = row.get("digit_analyst_delta")
     if professor_probability is None or not _finite(digit_delta):
         return None
-    # Keep the analyst's exact residual fixed while removing one agent/group.
-    return _clamp(professor_probability + float(digit_delta), 0.0, 1.0)
+    # Keep the analyst's exact residual fixed while removing one agent/group,
+    # and apply the same final-direction guard as the live prediction path.
+    return _apply_analyst_delta_with_quorum_guard(
+        row, professor_probability, float(digit_delta)
+    )
 
 
 def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30) -> dict[str, Any]:
@@ -602,7 +623,9 @@ def contribution_report(rows: list[dict[str, Any]], *, minimum_samples: int = 30
         )
         digit_delta = float(row["digit_analyst_delta"])
         active_probability = (
-            _clamp(active_professor_probability + digit_delta, 0.0, 1.0)
+            _apply_analyst_delta_with_quorum_guard(
+                row, active_professor_probability, digit_delta
+            )
             if active_professor_probability is not None else None
         )
         if baseline_probability is None or challenger_probability is None or active_probability is None:
