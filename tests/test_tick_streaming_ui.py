@@ -132,6 +132,10 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("strictMatches.length===1", statement)
         self.assertIn("handleBuy({", statement)
         self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
+        self.assertIn("reconciliationAttempts", statement)
+        self.assertIn("pending.statementReqId=null", statement)
+        self.assertIn("tickToPurchaseMs===null", self.html)
+        self.assertIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
 
     def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
         on_message = self.html[
@@ -158,6 +162,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data.msg_type==='statement'", on_message)
         self.assertIn("data.msg_type==='proposal'", on_message)
         self.assertIn("state.pendingBuyMeta", switch)
+        connect_demo = self.html[
+            self.html.index("async function connectDemo(){"):
+            self.html.index("function formatSaoPauloDateTime(")
+        ]
+        self.assertIn("state.pendingBuyMeta||state.activeContract", connect_demo)
         auto_resume = self.html[
             self.html.index("function maybeResumeAutoAfterNeuralSync(){"):
             self.html.index("function beginNeuralRecovery(")
