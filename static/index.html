@@ -327,6 +327,24 @@
         </div>
         <div class="notice warning" id="einsteinIntelligenceReason">Aguardando replay histórico e previsões resolvidas para estimar calibração e EV.</div>
         <p class="hint">Esta camada é diagnóstica. Não muda a direção dos agentes, não remove pesos e não substitui o quorum 4/6. O EV só é calculado com a proposta real; ausência de evidência ou margem suficiente bloqueia a compra. Nenhuma mudança é considerada melhoria sem teste cronológico independente e, depois, validação prospectiva em DEMO.</p>
+        <div class="topline" style="margin-top:16px"><h2>Arena Prequential · auditoria independente dos 18 agentes</h2><span class="tag" id="prequentialArenaStatus">AQUECIMENTO</span></div>
+        <div class="metrics" id="prequentialArenaMetrics">
+          <div class="metric"><b>0</b><small>Previsões congeladas</small></div>
+          <div class="metric"><b>0</b><small>Resultados avaliados no tick seguinte</small></div>
+          <div class="metric"><b>0/18</b><small>Agentes com 250 amostras independentes</small></div>
+          <div class="metric"><b>0</b><small>Snapshots completos com 18 agentes</small></div>
+        </div>
+        <div class="corr-module-grid" id="prequentialArenaAgents"><div class="muted">A Arena aguardará previsões congeladas para avaliar cada agente somente após o tick seguinte.</div></div>
+        <div class="notice" id="prequentialArenaNote">A Arena é somente diagnóstica. Nenhum agente ganha influência sobre a previsão ou sobre a execução.</div>
+        <div class="buttons" style="margin-top:12px"><button type="button" class="secondary small" id="runArenaReplay">RECONSTRUIR REPLAY CRONOLÓGICO</button><span class="hint" id="prequentialArenaReplayStatus">Usa previsões e resultados armazenados no banco.</span></div>
+        <div class="metrics" id="prequentialArenaReplayMetrics">
+          <div class="metric"><b>—</b><small>Registros disponíveis</small></div>
+          <div class="metric"><b>—</b><small>Snapshots válidos</small></div>
+          <div class="metric"><b>—</b><small>Previsões reavaliadas</small></div>
+          <div class="metric"><b>—</b><small>Cobertura completa dos 18 agentes</small></div>
+        </div>
+        <div class="notice warning" id="prequentialArenaReplayNote">O replay ainda não foi solicitado nesta sessão.</div>
+        <p class="hint">Qualificação estatística significa apenas evidência acumulada no replay cronológico; não concede peso, não altera a votação 4/6 e não libera compras. São necessárias 250 previsões independentes por agente para sair do aquecimento. Resultados sintéticos de teste não demonstram vantagem no mercado.</p>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
         <div class="topline" style="margin-top:16px"><h2>Professor Einstein · auditoria e meta-aprendizado</h2><span class="tag" id="professorStatus">AQUECIMENTO</span></div>
@@ -1303,6 +1321,7 @@
     renderEinsteinCouncil(result?.council,result?.ensemble);
     renderProfessorEinstein(result?.professor||state.neuralResult?.professor);
     renderEinsteinIntelligence(result?.intelligence||state.neuralResult?.intelligence);
+    renderPrequentialArena(result?.prequential_arena||state.neuralResult?.prequential_arena);
     if(!container)return;
     if(!result||!Array.isArray(result.modules)){
       container.innerHTML=[10,25,50,75,100,1000].map(w=>`<div class="metric"><b>${w} ticks</b><small>Aguardando dados</small></div>`).join('');
@@ -1411,6 +1430,68 @@
     reason.textContent=evText+' Integridade: '+String(integrity.status||'AGUARDANDO')+
       '. Os resultados financeiros são informados pelo cliente/Worker e não são reconsultados diretamente à Deriv. Diagnóstico não é comprovação de melhoria.';
     reason.className='notice '+(evReady?'':'warning');
+  }
+
+  function renderPrequentialArena(report,replayReport=null){
+    const panel=$('prequentialArenaMetrics'),agentsPanel=$('prequentialArenaAgents');
+    const status=$('prequentialArenaStatus'),note=$('prequentialArenaNote');
+    const replayMetrics=$('prequentialArenaReplayMetrics'),replayNote=$('prequentialArenaReplayNote');
+    if(!panel||!agentsPanel||!status||!note)return;
+    if(!report||typeof report!=='object'){
+      status.textContent='AQUECIMENTO';
+      panel.innerHTML='<div class="metric"><b>0</b><small>Previsões congeladas</small></div><div class="metric"><b>0</b><small>Resultados avaliados no tick seguinte</small></div><div class="metric"><b>0/18</b><small>Agentes com 250 amostras independentes</small></div><div class="metric"><b>0</b><small>Snapshots completos com 18 agentes</small></div>';
+      agentsPanel.innerHTML='<div class="muted">Aguardando o primeiro snapshot dos agentes.</div>';
+      note.textContent='A Arena só pontua uma previsão quando chega o tick imediatamente seguinte. Ela não controla o sinal nem a execução.';
+      return;
+    }
+    const number=value=>Number.isFinite(Number(value))?Number(value):0;
+    const pct=value=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':(Number(value)*100).toFixed(1).replace('.',',')+'%';
+    const num=(value,digits=4)=>value===null||value===undefined||!Number.isFinite(Number(value))?'—':Number(value).toFixed(digits).replace('.',',');
+    const qualified=number(report.qualified_agent_count),expected=number(report.expected_agent_count)||18;
+    const resolved=number(report.total_resolved),staged=number(report.total_staged);
+    const coverage=number(report.complete_coverage_forecasts);
+    const partial=number(report.incomplete_coverage_forecasts);
+    const errors=Array.isArray(report.error_memory)?report.error_memory:[];
+    const highErrors=errors.filter(row=>row.high_confidence_error===true).length;
+    status.textContent=resolved?'MONITORAMENTO PREQUENTIAL':'AQUECIMENTO';
+    panel.innerHTML=
+      '<div class="metric"><b>'+staged+'</b><small>Previsões congeladas · snapshots capturados antes do resultado</small></div>'+
+      '<div class="metric"><b>'+resolved+'</b><small>Resultados avaliados somente no tick seguinte · não pareados: '+number(report.total_unpaired)+'</small></div>'+
+      '<div class="metric"><b>'+qualified+'/'+expected+'</b><small>Agentes com pelo menos '+number(report.qualification_samples||250)+' amostras independentes</small></div>'+
+      '<div class="metric"><b>'+coverage+'</b><small>Snapshots completos com 18 agentes · parciais: '+partial+'</small></div>';
+    const rows=Array.isArray(report.agents)?report.agents:[];
+    agentsPanel.innerHTML=rows.length?rows.map(agent=>{
+      const group=agent.group==='core'?'ORIGINAL':agent.group==='direction'?'DIRECIONAL':'CONTESTAÇÃO';
+      const qualifiedAgent=agent.evidence_status==='INDEPENDENTLY_EVALUATED';
+      const calibration=agent.calibration||{};
+      return '<div class="corr-module"><b>'+escapeHtml(String(agent.agent_id||'Agente'))+' · '+group+'</b>'+
+        '<small>Amostras: '+number(agent.samples)+' · acerto: '+pct(agent.accuracy)+' · '+(qualifiedAgent?'AVALIADO':'AQUECIMENTO')+'</small>'+
+        '<small>Brier: '+num(agent.brier,5)+' · log loss: '+num(agent.log_loss,5)+'</small>'+
+        '<small>ECE: '+num(calibration.expected_calibration_error,4)+' · influência: NÃO CONCEDIDA</small></div>';
+    }).join(''):'<div class="muted">Nenhum agente recebeu resultado pareado na Arena ainda.</div>';
+    note.textContent='Erros de alta confiança na memória recente: '+highErrors+'. Digest do histórico: '+String(report.event_digest||'—').slice(0,20)+'… . A Arena é somente diagnóstica e não altera a previsão, a votação 4/6 ou as compras.';
+    if(replayMetrics&&replayNote){
+      if(!replayReport||typeof replayReport!=='object'){
+        replayNote.textContent='O replay histórico ainda não foi solicitado nesta sessão.';
+      }else{
+        const meta=replayReport.replay||{};
+        const reportRows=number(replayReport.total_resolved);
+        replayMetrics.innerHTML=
+          '<div class="metric"><b>'+number(meta.rows_available)+'</b><small>Registros resolvidos disponíveis no banco</small></div>'+
+          '<div class="metric"><b>'+number(meta.valid_snapshots)+'</b><small>Snapshots íntegros carregados para o replay</small></div>'+
+          '<div class="metric"><b>'+reportRows+'</b><small>Previsões reavaliadas em ordem cronológica</small></div>'+
+          '<div class="metric"><b>'+number(replayReport.complete_coverage_forecasts)+'</b><small>Resultados com cobertura dos 18 agentes · parciais '+number(replayReport.incomplete_coverage_forecasts)+'</small></div>';
+        const warnings=[];
+        if(meta.truncated===true)warnings.push('limite de registros atingido; replay parcial');
+        if(number(meta.malformed_rows)>0)warnings.push(number(meta.malformed_rows)+' registro(s) inválido(s) ignorado(s)');
+        replayNote.textContent=(replayReport.status==='ERROR'||replayReport.status==='UNAVAILABLE'
+          ?String(replayReport.reason||'Replay indisponível.')
+          :'Replay '+String(meta.chronology||'cronológico')+' concluído · fonte: banco de previsões.')+
+          (warnings.length?' Avisos: '+warnings.join('; ')+'.':'')+
+          ' Digest reproduzível: '+String(meta.reproducible_digest||replayReport.event_digest||'—')+'. A execução não foi modificada.';
+        replayNote.className='notice '+(replayReport.status==='ERROR'||replayReport.status==='UNAVAILABLE'||warnings.length?'warning':'');
+      }
+    }
   }
 
   function renderEinsteinCouncil(council, ensemble){
@@ -1664,7 +1745,8 @@
     state.neuralResult={
       ...(snapshot.last_prediction||snapshot),
       professor:snapshot.professor||snapshot.last_prediction?.professor,
-      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence
+      intelligence:snapshot.intelligence||snapshot.last_prediction?.intelligence,
+      prequential_arena:snapshot.prequential_arena||snapshot.last_prediction?.prequential_arena
     };
     const last=snapshot.last_prediction;
     if(last&&last.ensemble&&Number.isFinite(Number(last.ensemble.p_even))){
@@ -2715,6 +2797,24 @@
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
   $('clearLog').addEventListener('click',()=>{state.log=[];$('eventLog').innerHTML='<div class="muted">Tela limpa.</div>';});
+  $('runArenaReplay').addEventListener('click',async()=>{
+    const button=$('runArenaReplay'),status=$('prequentialArenaReplayStatus');
+    button.disabled=true;button.textContent='RECONSTRUINDO...';
+    status.textContent='Lendo previsões e resultados salvos em ordem cronológica.';
+    try{
+      const result=await apiPost('/api/neural/arena',{client_id:state.neuralClientId,symbol:state.symbol});
+      renderPrequentialArena(result.live||state.neuralResult?.prequential_arena,result.replay||null);
+      const replayMeta=result.replay?.replay||{};
+      status.textContent='Replay concluído · '+Number(replayMeta.valid_snapshots||0)+' snapshots válidos.';
+      addLog('Arena Prequential: replay histórico concluído para '+state.symbol+'.');
+    }catch(error){
+      status.textContent='Falha no replay: '+String(error.message||error);
+      $('prequentialArenaReplayNote').textContent=status.textContent;
+      $('prequentialArenaReplayNote').className='notice warning';
+    }finally{
+      button.disabled=false;button.textContent='RECONSTRUIR REPLAY CRONOLÓGICO';
+    }
+  });
   window.addEventListener('beforeunload',()=>{saveStore();flushLocalForecastBackup();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();flushLocalForecastBackup();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
