@@ -1291,6 +1291,49 @@ class EinsteinEngineTests(unittest.TestCase):
             result["ensemble"]["quorum"]["decision"],
         )
 
+    def test_runner_event_history_is_append_only_idempotent_and_incremental(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "runner-events.sqlite3",
+                legacy_state_paths=[],
+            )
+            events = [
+                {
+                    "id": seq,
+                    "event_id": f"runner-archive:{seq}",
+                    "at": 123450.0 + seq,
+                    "type": "PREDICTION" if seq == 1 else "TRADE_SETTLED",
+                    "message": f"event-{seq}",
+                    "details": {"seq": seq},
+                }
+                for seq in range(1, 4)
+            ]
+            inserted = registry._persist_runner_event_rows("runner-archive", events)
+            self.assertEqual(inserted, 3)
+            repeated = registry._persist_runner_event_rows("runner-archive", events)
+            self.assertEqual(repeated, 0)
+
+            full_count = registry.db.execute(
+                "SELECT COUNT(*) FROM runner_events WHERE runner_id=?",
+                ("runner-archive",),
+            ).fetchone()[0]
+            self.assertEqual(full_count, 3)
+            incremental = registry.db.execute(
+                """SELECT event_seq,event_type FROM runner_events
+                   WHERE runner_id=? AND event_seq>?
+                   ORDER BY event_seq ASC""",
+                ("runner-archive", 1),
+            ).fetchall()
+            self.assertEqual(incremental, [(2, "TRADE_SETTLED"), (3, "TRADE_SETTLED")])
+            newest = registry.db.execute(
+                """SELECT event_seq FROM runner_events WHERE runner_id=?
+                   ORDER BY event_seq DESC LIMIT 2""",
+                ("runner-archive",),
+            ).fetchall()
+            self.assertEqual(newest, [(3,), (2,)])
+            registry.db.close()
+
     def test_local_sqlite_fallback_is_never_reported_as_durable(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = main.NeuralRegistry(
