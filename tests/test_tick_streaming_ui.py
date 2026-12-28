@@ -129,6 +129,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("statement:1", statement)
         self.assertIn("sameApp(tx)", statement)
         self.assertIn("sameAmount(tx)", statement)
+        self.assertIn("at<=sentAtEpoch+90", statement)
         self.assertIn("strictMatches.length===1", statement)
         self.assertIn("handleBuy({", statement)
         self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
