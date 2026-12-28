@@ -3016,6 +3016,23 @@ class NeuralSession:
                 "Nova política de mistura: modelo-base nos seis agentes principais; "
                 "aguardando 250 comparações OOS pareadas para avaliar o Challenger integrado."
             )
+            # A aprovação do Digit Analyst foi medida contra a mistura anterior;
+            # preservamos as transições aprendidas, mas reiniciamos a sua validação
+            # prequential e descartamos somente o forecast pendente da política antiga.
+            session.digit_analyst.reset_validation_window()
+            session.digit_analyst.clear_pending()
+            if isinstance(session.time_machine_report, dict):
+                session.time_machine_report = {
+                    **session.time_machine_report,
+                    "passed": False,
+                    "validates_active_model": False,
+                    "validation_scope": "legacy_ensemble_policy_diagnostic_only",
+                    "status": "DIAGNOSTIC_ONLY",
+                    "reason": (
+                        "Replay mantido como histórico, mas criado sob a política de mistura anterior. "
+                        "Não valida a nova base mediana dos seis agentes."
+                    ),
+                }
             session.prequential_arena.begin_sequence_epoch("ENSEMBLE_POLICY_MIGRATION")
             session.ensemble_policy_migrated = True
         session.ensemble_policy_version = ENSEMBLE_POLICY_VERSION
