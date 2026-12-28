@@ -5480,7 +5480,7 @@ def neural_tick(
     payload: NeuralTickRequest,
     x_runner_key: str | None = Header(default=None, alias="X-Runner-Key"),
 ) -> JSONResponse:
-    """Processa exatamente o dígito recebido; o worker recebe resposta compacta e push ao vivo."""
+    """Calcula o sinal e o publica antes do I/O de persistência."""
     if payload.runner_id:
         expected = _runner_internal_key()
         if not x_runner_key or not hmac.compare_digest(x_runner_key, expected):
@@ -5505,6 +5505,49 @@ def neural_tick(
             ) from exc
         model_ms = (time.perf_counter() - model_started) * 1000.0
 
+        # O worker e o painel recebem o resultado assim que o cálculo termina.
+        # A gravação do histórico continua obrigatória, mas não segura a exibição
+        # do sinal recém-calculado no WebSocket.
+        if payload.runner_id and not result.get("duplicate"):
+            ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
+            professor = ensemble.get("professor") if isinstance(ensemble.get("professor"), dict) else {}
+            forecast = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
+            server_compute_ms = lock_wait_ms + model_ms
+            live_timing = {
+                "lock_wait_ms": round(lock_wait_ms, 2),
+                "model_ms": round(model_ms, 2),
+                "server_compute_ms": round(server_compute_ms, 2),
+                "persistence_ms": None,
+                "server_total_ms": None,
+                "worker_to_server_ms": (
+                    round(max(0.0, (request_started_wall - payload.worker_received_at) * 1000.0), 2)
+                    if payload.worker_received_at is not None else None
+                ),
+                "deriv_epoch": payload.deriv_epoch,
+                "deriv_tick_id": payload.deriv_tick_id,
+                "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
+                "queue_wait_ms": payload.worker_queue_wait_ms,
+                "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
+            }
+            _broadcast_runner_stream(payload.runner_id, {
+                "type": "prediction",
+                "runner_id": payload.runner_id,
+                "symbol": payload.symbol,
+                "seq": int(result.get("seq", payload.seq)),
+                "digit": payload.digit,
+                "decision": str(ensemble.get("decision", "WAIT")),
+                "p_even": ensemble.get("p_even"),
+                "p_odd": ensemble.get("p_odd"),
+                "votes_even": int(ensemble.get("votes_even", 0) or 0),
+                "votes_odd": int(ensemble.get("votes_odd", 0) or 0),
+                "votes_neutral": int(ensemble.get("votes_neutral", 0) or 0),
+                "decision_probability": ensemble.get("decision_probability"),
+                "forecast_id": forecast.get("forecast_id"),
+                "context_key": professor.get("context_key"),
+                "forecast_count": int(result.get("forecast_count", 0) or 0),
+                "timing": live_timing,
+            })
+
         persistence_started = time.perf_counter()
         if not result.get("duplicate"):
             NEURAL._write_prediction_events(
@@ -5516,10 +5559,10 @@ def neural_tick(
             )
         persistence_ms = (time.perf_counter() - persistence_started) * 1000.0
         total_ms = (time.perf_counter() - request_started) * 1000.0
-
         timing = {
             "lock_wait_ms": round(lock_wait_ms, 2),
             "model_ms": round(model_ms, 2),
+            "server_compute_ms": round(lock_wait_ms + model_ms, 2),
             "persistence_ms": round(persistence_ms, 2),
             "server_total_ms": round(total_ms, 2),
             "worker_to_server_ms": (
@@ -5562,25 +5605,6 @@ def neural_tick(
                 "lock_wait_ms": round(lock_wait_ms, 2),
                 "tick_timing": timing,
             }
-            live_message = {
-                "type": "prediction",
-                "runner_id": payload.runner_id,
-                "symbol": payload.symbol,
-                "seq": compact["seq"],
-                "digit": payload.digit,
-                "decision": compact["ensemble"]["decision"],
-                "p_even": compact["ensemble"]["p_even"],
-                "p_odd": compact["ensemble"]["p_odd"],
-                "votes_even": compact["ensemble"]["votes_even"],
-                "votes_odd": compact["ensemble"]["votes_odd"],
-                "votes_neutral": compact["ensemble"]["votes_neutral"],
-                "decision_probability": compact["ensemble"]["decision_probability"],
-                "forecast_id": (compact["new_forecast"] or {}).get("forecast_id"),
-                "context_key": professor.get("context_key"),
-                "forecast_count": compact["forecast_count"],
-                "timing": timing,
-            }
-            _broadcast_runner_stream(payload.runner_id, live_message)
             return JSONResponse(content=compact, headers={"Cache-Control": "no-store"})
 
         persistence = NEURAL.persistence_status()
