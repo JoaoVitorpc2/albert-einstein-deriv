@@ -170,7 +170,7 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertNotIn("state.settledContractIds.add(contractId)", settlement)
 
     def test_pending_financial_records_block_new_demo_entries(self):
-        request = self.block("function maybeRequestTrade(pred){", "function handleProposal(data){")
+        request = self.block("function maybeRequestTrade(pred){", "async function handleProposal(data){")
         self.assertIn("!state.tradeOutboxReady", request)
         self.assertIn("state.tradeOutbox.length", request)
         self.assertIn("state.pendingSettlement", request)
