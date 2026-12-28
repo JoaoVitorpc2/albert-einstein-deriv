@@ -76,9 +76,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
 
         self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
         self.assertNotIn("last_trade_request_at", RUNNER)
-        worker = source_block(RUNNER, "async def maybe_trade(", "    def settings(") if "    def settings(" in RUNNER else RUNNER[RUNNER.index("async def maybe_trade("):]
-        self.assertIn("self.active_contract", worker)
-        self.assertIn("lastTradeSeq", RUNNER)
+        self.assertIn('if self.active_contract or state.get("buyUncertain")', RUNNER)
+        self.assertIn('self.seq <= int(state.get("lastTradeSeq"', RUNNER)
 
     def test_termux_forecast_restore_is_attempted_before_neural_seed(self):
         restore = UI.index('apiPost("/api/neural/restore_client"')
