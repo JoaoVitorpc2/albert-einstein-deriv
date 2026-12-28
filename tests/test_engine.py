@@ -1155,6 +1155,8 @@ class EinsteinEngineTests(unittest.TestCase):
             )
             restored = reopened.get(self.client_id, self.symbol).auditor
             self.assertEqual(restored.trade_agent_stats["core:10"]["n"], 1)
+            self.assertEqual(restored.operation_feedback_total, 1)
+            self.assertEqual(restored.operation_feedback_scored_total, 1)
             self.assertAlmostEqual(
                 restored.operation_weight_multipliers()["core:10"],
                 operation_weights["core:10"],
