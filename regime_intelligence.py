@@ -471,6 +471,7 @@ class RegimeIntelligence:
             "seq": int(seq),
             "regime_id": regime_id,
             "actual_decision": str(decision) if decision in ("EVEN", "ODD") else "WAIT",
+            "reliability_side": "EVEN" if ensemble_p >= 0.5 else "ODD",
             "ensemble_probability": ensemble_p,
             "layer_forecasts": dict(layer_forecasts),
             "reliability_forecast": reliability_p,
@@ -546,29 +547,28 @@ class RegimeIntelligence:
             self._record_stats(self.layer_stats[name], hit, brier, log_loss)
             layer_results[name] = {"p_even": p, "hit": bool(hit), "brier": brier, "log_loss": log_loss}
 
-        decision = str(pending.get("actual_decision", "WAIT"))
         reliability_p = _clamp(float(pending.get("reliability_forecast", 0.5)))
-        if decision in ("EVEN", "ODD"):
-            decision_hit = int(decision == ("EVEN" if target_even else "ODD"))
-            reliability_brier = (reliability_p - decision_hit) ** 2
-            reliability_safe = min(1.0 - EPSILON, max(EPSILON, reliability_p))
-            reliability_loss = -math.log(
-                reliability_safe if decision_hit else 1.0 - reliability_safe
-            )
-            self._record_stats(
-                self.layer_stats["ensemble_reliability"],
-                decision_hit, reliability_brier, reliability_loss,
-            )
-        else:
-            decision_hit = None
-            reliability_brier = None
-            reliability_loss = None
+        reliability_side = pending.get("reliability_side")
+        if reliability_side not in ("EVEN", "ODD"):
+            frozen_ensemble_p = _clamp(float(pending.get("ensemble_probability", 0.5)))
+            reliability_side = "EVEN" if frozen_ensemble_p >= 0.5 else "ODD"
+        reliability_hit = int(reliability_side == ("EVEN" if target_even else "ODD"))
+        reliability_brier = (reliability_p - reliability_hit) ** 2
+        reliability_safe = min(1.0 - EPSILON, max(EPSILON, reliability_p))
+        reliability_loss = -math.log(
+            reliability_safe if reliability_hit else 1.0 - reliability_safe
+        )
+        self._record_stats(
+            self.layer_stats["ensemble_reliability"],
+            reliability_hit, reliability_brier, reliability_loss,
+        )
         layer_results["ensemble_reliability"] = {
             "p_correct": reliability_p,
-            "hit": None if decision_hit is None else bool(decision_hit),
+            "predicted_side": reliability_side,
+            "hit": bool(reliability_hit),
             "brier": reliability_brier,
             "log_loss": reliability_loss,
-            "scored": decision_hit is not None,
+            "scored": True,
         }
 
         agent_results: dict[str, Any] = {}
@@ -767,6 +767,7 @@ class RegimeIntelligence:
                         "seq": seq,
                         "regime_id": str(pending.get("regime_id", self.regime_id))[:80],
                         "actual_decision": pending.get("actual_decision") if pending.get("actual_decision") in ("EVEN", "ODD", "WAIT") else "WAIT",
+                        "reliability_side": pending.get("reliability_side") if pending.get("reliability_side") in ("EVEN", "ODD") else ("EVEN" if float(pending.get("ensemble_probability", 0.5)) >= 0.5 else "ODD"),
                         "ensemble_probability": _clamp(float(pending.get("ensemble_probability", 0.5))),
                         "layer_forecasts": valid_layers,
                         "reliability_forecast": reliability,
