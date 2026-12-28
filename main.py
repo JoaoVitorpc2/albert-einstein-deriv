@@ -285,6 +285,7 @@ class NeuralTickRequest(NeuralBase):
     worker_received_at: float | None = Field(default=None, ge=0)
     worker_tick_interval_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
+    worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
 
     @field_validator("digit")
     @classmethod
@@ -5529,6 +5530,7 @@ def neural_tick(
             "deriv_tick_id": payload.deriv_tick_id,
             "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
             "queue_wait_ms": payload.worker_queue_wait_ms,
+            "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
         }
 
         if payload.runner_id:
