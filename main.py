@@ -4299,68 +4299,80 @@ class NeuralRegistry:
             session.ev_evidence_source = "active_session_rolling_fallback"
 
     def _hydrate_operation_feedback(self, session: NeuralSession) -> None:
-        """Backfill idempotente do feedback de liquidações antigas com forecast audit persistido."""
+        """Reconstrói feedback operacional antigo em lotes usando snapshots congelados."""
         key = (session.client_id, session.symbol)
-        if key in self._operation_feedback_hydrated:
-            return
-        self._operation_feedback_hydrated.add(key)
-        if self.db is None:
+        if key in self._operation_feedback_hydrated or self.db is None:
             return
         original_auditor = session.auditor
         original_updated_at = session.updated_at
         try:
-            rows = self.db.execute(
-                """SELECT t.contract_id, t.direction, t.outcome, t.forecast_id,
-                          f.prediction, f.audit_json
-                   FROM trade_outcomes t
-                   LEFT JOIN forecasts f
-                     ON f.forecast_id=t.forecast_id
-                    AND f.client_id=t.client_id AND f.symbol=t.symbol
-                   WHERE t.client_id=? AND t.symbol=?
-                     AND (t.operation_prequential_json IS NULL OR t.operation_prequential_json='')
-                   ORDER BY t.settled_at ASC LIMIT 1000""",
-                (session.client_id, session.symbol),
-            ).fetchall()
-            if not rows:
-                return
             candidate = copy.deepcopy(original_auditor)
-            updates: list[tuple[str, str, str]] = []
-            for contract_id, direction, outcome, forecast_id, forecast_decision, audit_raw in rows:
-                audit = {}
-                try:
-                    audit = json.loads(audit_raw) if isinstance(audit_raw, str) else audit_raw
-                except Exception:
-                    audit = {}
-                snapshot = audit.get("agent_predictions") if isinstance(audit, dict) else None
-                context_key = str(audit.get("context_key") or "unknown") if isinstance(audit, dict) else "unknown"
-                score = (
-                    candidate._score_operation_agents(
-                        str(contract_id), str(direction), str(outcome), snapshot
+            total_updated = 0
+            while True:
+                rows = self.db.execute(
+                    """SELECT t.contract_id, t.direction, t.outcome, t.forecast_id,
+                              f.prediction, f.audit_json
+                       FROM trade_outcomes t
+                       LEFT JOIN forecasts f
+                         ON f.forecast_id=t.forecast_id
+                        AND f.client_id=t.client_id AND f.symbol=t.symbol
+                       WHERE t.client_id=? AND t.symbol=?
+                         AND (t.operation_prequential_json IS NULL OR t.operation_prequential_json='')
+                       ORDER BY t.settled_at ASC LIMIT 1000""",
+                    (session.client_id, session.symbol),
+                ).fetchall()
+                if not rows:
+                    break
+                updates: list[tuple[str, str]] = []
+                for contract_id, direction, outcome, forecast_id, forecast_decision, audit_raw in rows:
+                    audit: dict[str, Any] = {}
+                    try:
+                        decoded = json.loads(audit_raw) if isinstance(audit_raw, str) else audit_raw
+                        audit = decoded if isinstance(decoded, dict) else {}
+                    except Exception:
+                        audit = {}
+                    frozen_agents = audit.get("agent_predictions")
+                    snapshot_valid = bool(
+                        forecast_id
+                        and forecast_decision == direction
+                        and isinstance(frozen_agents, list)
                     )
-                    if forecast_id and forecast_decision == direction and isinstance(snapshot, list)
-                    else {
-                        "status": "FORECAST_SNAPSHOT_UNAVAILABLE",
-                        "samples": 0,
-                        "brier": None,
-                        "scoring": "no_valid_frozen_forecast",
+                    score = candidate._score_operation_agents(
+                        str(contract_id),
+                        str(direction),
+                        str(outcome),
+                        frozen_agents if snapshot_valid else None,
+                    )
+                    score = {
+                        **score,
+                        "forecast_id": forecast_id,
+                        "context_key": str(audit.get("context_key") or "unknown"),
+                        "forecast_snapshot_status": (
+                            "FROZEN_SNAPSHOT_CONFIRMED"
+                            if snapshot_valid else "FORECAST_SNAPSHOT_UNAVAILABLE"
+                        ),
                     }
-                )
-                score = {**score, "forecast_id": forecast_id, "context_key": context_key}
-                updates.append((
-                    json.dumps(score, separators=(",", ":"), allow_nan=False),
-                    session.client_id, str(contract_id),
-                ))
-            session.auditor = candidate
-            session.updated_at = time.time()
-            for operation_json, client_id, contract_id in updates:
-                self.db.execute(
-                    """UPDATE trade_outcomes SET operation_prequential_json=?
-                       WHERE client_id=? AND symbol=? AND contract_id=?
-                         AND (operation_prequential_json IS NULL OR operation_prequential_json='')""",
-                    (operation_json, client_id, session.symbol, contract_id),
-                )
-            self._upsert_session_state(session)
-            self.db.commit()
+                    updates.append((
+                        json.dumps(score, separators=(",", ":"), allow_nan=False),
+                        str(contract_id),
+                    ))
+                for operation_json, contract_id in updates:
+                    self.db.execute(
+                        """UPDATE trade_outcomes SET operation_prequential_json=?
+                           WHERE client_id=? AND symbol=? AND contract_id=?
+                             AND (operation_prequential_json IS NULL OR operation_prequential_json='')""",
+                        (operation_json, session.client_id, session.symbol, contract_id),
+                    )
+                total_updated += len(updates)
+                if len(rows) < 1000:
+                    break
+
+            if total_updated:
+                session.auditor = candidate
+                session.updated_at = time.time()
+                self._upsert_session_state(session)
+                self.db.commit()
+            self._operation_feedback_hydrated.add(key)
         except Exception:
             try:
                 self.db.rollback()
@@ -4368,11 +4380,8 @@ class NeuralRegistry:
                 pass
             session.auditor = original_auditor
             session.updated_at = original_updated_at
-            # Marcar como hidratado evita bloquear a rota de ticks com repetidos
-            # backfills; a liquidação atual ainda possui sua própria transação.
             self.model_state_saved = False
             self.model_state_error = "O feedback prequential histórico das operações ainda não pôde ser reconstruído."
-            return
 
     def get(self, client_id: str, symbol: str) -> NeuralSession:
         key = (client_id, symbol)
