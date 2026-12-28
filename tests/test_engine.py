@@ -1159,6 +1159,8 @@ class EinsteinEngineTests(unittest.TestCase):
                 forecast_id, "EVEN", 1.0, 0.80,
             )
             self.assertTrue(duplicate["duplicate"])
+            self.assertEqual(duplicate["operation_prequential"]["status"], "SCORED")
+            self.assertEqual(duplicate["operation_prequential"]["forecast_id"], forecast_id)
             self.assertEqual(auditor.trade_agent_stats["core:10"]["n"], 1)
 
             sync = registry.runner_sync_snapshot(self.client_id, self.symbol, 10)
