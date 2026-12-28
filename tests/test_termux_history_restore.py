@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -101,6 +102,22 @@ class TermuxHistoryRestoreTests(unittest.TestCase):
             finally:
                 if registry.db:
                     registry.db.close()
+
+    def test_importer_uses_the_same_persistent_termux_paths_as_the_server(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(IMPORTER, "DATA_DIR", Path(temporary)), patch.dict(
+                os.environ,
+                {"NEURAL_STATE_PATH": "", "NEURAL_DB_PATH": ""},
+            ):
+                IMPORTER.configure_termux_paths()
+                self.assertEqual(
+                    os.environ["NEURAL_STATE_PATH"],
+                    str(Path(temporary) / "neural_state.json"),
+                )
+                self.assertEqual(
+                    os.environ["NEURAL_DB_PATH"],
+                    str(Path(temporary) / "predictions.sqlite3"),
+                )
 
     def test_postgres_url_credentials_are_decoded_and_ssl_defaults_to_require(self):
         env = IMPORTER.postgres_environment(
