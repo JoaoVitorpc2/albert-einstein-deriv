@@ -4070,13 +4070,26 @@ class NeuralRegistry:
             original_updated_at = session.updated_at
             try:
                 existing = self.db.execute(
-                    "SELECT 1 FROM trade_outcomes WHERE client_id=? AND symbol=? AND contract_id=?",
+                    """SELECT operation_prequential_json
+                       FROM trade_outcomes
+                       WHERE client_id=? AND symbol=? AND contract_id=?""",
                     (client_id, symbol, contract_id),
                 ).fetchone()
                 if existing:
+                    try:
+                        saved_operation_feedback = (
+                            json.loads(existing[0])
+                            if isinstance(existing[0], str) else existing[0]
+                        )
+                    except (TypeError, ValueError):
+                        saved_operation_feedback = {}
                     self.db.rollback()
                     return {
                         "duplicate": True,
+                        "operation_prequential": (
+                            saved_operation_feedback
+                            if isinstance(saved_operation_feedback, dict) else {}
+                        ),
                         "professor": session.auditor.snapshot(),
                         "persistence": self.persistence_status(),
                     }
