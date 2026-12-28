@@ -25,6 +25,15 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("renderNeuralStats(result)", self.queue_processor)
         self.assertIn("renderNeuralModules(result)", self.queue_processor)
 
+    def test_live_predictions_require_exact_deriv_epoch_spacing_and_discarded_ticks_stay_hidden(self):
+        self.assertIn("deriv_epoch:derivEpoch", self.queue_processor)
+        self.assertIn("deriv_tick_interval_ms:derivTickIntervalMs", self.queue_processor)
+        self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
+        self.assertIn("renderNeuralModules(null)", self.queue_processor)
+        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs})", self.html)
+        self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
+        self.assertIn("state.lastDerivEpoch=null", self.html)
+
     def test_worker_reconciliation_preserves_neural_sequence_and_replays_event_history(self):
         self.assertIn("if(state.cloudRunner){", self.html)
         self.assertIn("state.neuralSeq=Math.max(", self.html)
