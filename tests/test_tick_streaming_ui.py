@@ -50,6 +50,35 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
+
+
+    def test_forecast_log_clear_is_visual_only_and_live_rows_reappear(self):
+        clear = self.html[
+            self.html.index("function clearForecastLogsVisually(){"):
+            self.html.index("function updateSavedForecastsFromTick(result){")
+        ]
+        render_start = self.html.index("function renderSavedForecasts(items,total,persistence){")
+        render_end = self.html.index("function applyNeuralSnapshot(", render_start)
+        render = self.html[render_start:render_end]
+        self.assertIn('id="clearForecastLogs"', self.html)
+        self.assertIn("clearForecastLogs').addEventListener", self.html)
+        self.assertIn("state.forecastVisualClearThroughSeq", clear)
+        self.assertIn("renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus)", clear)
+        self.assertNotIn("state.savedForecasts=[]", clear)
+        self.assertNotIn("localStorage.removeItem", clear)
+        self.assertIn("state.savedForecasts", render)
+        self.assertIn("forecastVisualClearThroughSeq", render)
+        self.assertIn("state.savedForecasts.unshift(liveForecast)", self.html)
+        self.assertIn("message.deriv_epoch", self.html)
+
+    def test_forecasts_and_operation_results_use_deriv_source_epochs(self):
+        self.assertIn("function forecastSourceEpoch(item)", self.html)
+        self.assertIn("item?.deriv_epoch", self.html)
+        self.assertIn("formatSaoPauloDateTime(forecastSourceEpoch(item))", self.html)
+        self.assertIn("details.settled_epoch||item.at", self.html)
+        self.assertIn("state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0))", self.html)
+        self.assertIn("timeZone:'America/Sao_Paulo'", self.html)
+
     def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
         self.assertIn("function telemetryValue(value)", self.html)
         self.assertIn("function telemetrySummary(timing)", self.html)

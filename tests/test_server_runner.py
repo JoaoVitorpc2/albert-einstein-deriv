@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import time
 import unittest
@@ -8,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cryptography.fernet import Fernet
 from server_runner import (
     DemoRunner,
+    DerivConnection,
     CONTROL_POLL_SECONDS,
     account_records,
     is_demo_account,
@@ -15,6 +17,332 @@ from server_runner import (
     validate_demo_ws_url,
     RunnerError,
 )
+
+
+
+
+class FakeWebSocket:
+    def __init__(self):
+        self.incoming = asyncio.Queue()
+        self.sent = []
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raw = await self.incoming.get()
+        if raw is None:
+            raise StopAsyncIteration
+        return raw
+
+    async def close(self):
+        await self.incoming.put(None)
+
+
+class FakeDerivTradeConnection:
+    def __init__(self):
+        self.requests = []
+
+    async def request(self, payload, timeout=15.0):
+        self.requests.append(dict(payload))
+        if payload.get("buy") == "1":
+            return {
+                "msg_type": "buy",
+                "buy": {
+                    "contract_id": 900001,
+                    "buy_price": "0.35",
+                    "payout": "0.66",
+                    "purchase_time": 1700000000,
+                    "start_time": 1700000000,
+                },
+                "subscription": {"id": "subscription-900001"},
+            }
+        if payload.get("proposal_open_contract") == 1:
+            return {
+                "msg_type": "proposal_open_contract",
+                "subscription": {"id": "subscription-900001"},
+                "proposal_open_contract": {
+                    "contract_id": 900001,
+                    "status": "open",
+                    "is_sold": False,
+                    "profit": "0",
+                },
+            }
+        return {"msg_type": "forget"}
+
+
+class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_websocket_request_responses_are_routed_by_req_id(self):
+        websocket = FakeWebSocket()
+        connection = DerivConnection(websocket)
+        buy_task = asyncio.create_task(
+            connection.request({"buy": "1", "price": 0.35}, timeout=2.0)
+        )
+        contract_task = asyncio.create_task(
+            connection.request({"proposal_open_contract": 1, "contract_id": 99, "subscribe": 1}, timeout=2.0)
+        )
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(len(websocket.sent), 2)
+        buy_req_id = next(item["req_id"] for item in websocket.sent if item.get("buy") == "1")
+        contract_req_id = next(item["req_id"] for item in websocket.sent if item.get("proposal_open_contract") == 1)
+
+        # Responses intentionally arrive in reverse request order.
+        await websocket.incoming.put(json.dumps({
+            "req_id": contract_req_id,
+            "msg_type": "proposal_open_contract",
+            "proposal_open_contract": {"contract_id": 99},
+        }))
+        await websocket.incoming.put(json.dumps({
+            "req_id": buy_req_id,
+            "msg_type": "buy",
+            "buy": {"contract_id": 88},
+        }))
+        buy_result, contract_result = await asyncio.gather(buy_task, contract_task)
+        self.assertEqual(buy_result["buy"]["contract_id"], 88)
+        self.assertEqual(contract_result["proposal_open_contract"]["contract_id"], 99)
+        await connection.close()
+
+    async def test_direct_buy_is_bound_to_tick_and_tracks_its_own_contract(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-direct-buy-test",
+            "client_id": "client-direct-buy-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 12
+        runner.latest_received_tick_counter = 44
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+        captured_updates = []
+
+        async def fake_api_post(path, payload, *, internal=False):
+            captured_updates.append((path, payload))
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        await runner.maybe_trade(
+            {"cadence_valid": True, "new_forecast": {"forecast_id": "forecast-12"}},
+            {
+                "seq": 12,
+                "derivEpoch": 1700000000,
+                "decision": "EVEN",
+                "receiveCounter": 44,
+                "forecastId": "forecast-12",
+                "votesEven": 4,
+                "votesOdd": 2,
+                "pDecision": 0.52,
+                "timing": {"deriv_epoch": 1700000000},
+            },
+        )
+
+        buy_calls = [item for item in runner.connection.requests if item.get("buy") == "1"]
+        self.assertEqual(len(buy_calls), 1)
+        self.assertEqual(buy_calls[0]["parameters"]["contract_type"], "DIGITEVEN")
+        self.assertEqual(buy_calls[0]["parameters"]["duration"], 1)
+        self.assertEqual(buy_calls[0]["parameters"]["duration_unit"], "t")
+        self.assertEqual(buy_calls[0]["parameters"]["underlying_symbol"], "R_10")
+        self.assertEqual(buy_calls[0]["subscribe"], 1)
+        self.assertFalse(any(item.get("proposal") == 1 for item in runner.connection.requests))
+        self.assertFalse(any(item.get("proposal_open_contract") == 1 for item in runner.connection.requests))
+        self.assertIn("900001", runner.active_contracts)
+        self.assertEqual(runner.active_contracts["900001"]["predictionEpoch"], 1700000000)
+        self.assertEqual(runner.active_contracts["900001"]["subscriptionId"], "subscription-900001")
+        opened = next(event for event in runner.session["state"]["events"] if event["type"] == "TRADE_OPENED")
+        self.assertEqual(opened["at"], 1700000000)
+        self.assertTrue(captured_updates)
+
+    async def test_tick_is_discarded_if_a_newer_tick_arrives_during_persistence(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-stale-buy-test",
+            "client_id": "client-stale-buy-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 12
+        runner.latest_received_tick_counter = 44
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            if path == "/api/runner/internal/update":
+                runner.seq = 13
+                runner.latest_received_tick_counter = 45
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        await runner.maybe_trade(
+            {"cadence_valid": True, "new_forecast": {"forecast_id": "forecast-stale"}},
+            {
+                "seq": 12,
+                "derivEpoch": 1700000000,
+                "decision": "ODD",
+                "receiveCounter": 44,
+                "forecastId": "forecast-stale",
+                "votesEven": 2,
+                "votesOdd": 4,
+                "pDecision": 0.52,
+                "timing": {},
+            },
+        )
+
+        self.assertFalse(any(item.get("buy") == "1" for item in runner.connection.requests))
+        self.assertEqual(runner.active_contracts, {})
+        self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
+        self.assertTrue(any(event["type"] == "ENTRY_SKIPPED" for event in runner.session["state"]["events"]))
+
+
+    async def test_contract_updates_are_scheduled_without_blocking_stream_loop(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+        seen = []
+
+        async def fake_handle_contract(contract):
+            seen.append(contract["contract_id"])
+            entered.set()
+            await gate.wait()
+
+        runner.handle_contract = fake_handle_contract
+        runner.active_contracts["111"] = {"direction": "EVEN"}
+        runner._schedule_contract_update({"contract_id": 111, "is_sold": 0})
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+        # Scheduling returns immediately, so the stream loop can receive the next tick.
+        self.assertIn("111", runner.settlement_tasks)
+        self.assertEqual(seen, [111])
+        gate.set()
+        await asyncio.gather(*list(runner.settlement_tasks.values()))
+        await asyncio.sleep(0)
+        self.assertNotIn("111", runner.settlement_tasks)
+
+    async def test_concurrent_worker_state_updates_are_serialized(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {"runner_id": "runner-update-lock-test", "state": {}}
+        runner.session["state"] = runner.state_defaults()
+        release = asyncio.Event()
+        started = asyncio.Event()
+        active = 0
+        maximum_active = 0
+
+        async def fake_api_post(path, payload, *, internal=False):
+            nonlocal active, maximum_active
+            active += 1
+            maximum_active = max(maximum_active, active)
+            started.set()
+            await release.wait()
+            active -= 1
+            state = payload.get("state", {})
+            return {
+                "persisted_event_seq": state.get("eventSeq", 0),
+                "persisted_telemetry_seq": state.get("persistedTelemetrySeq", 0),
+            }
+
+        runner.api_post = fake_api_post
+        first = asyncio.create_task(runner.update("BUYING"))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        second = asyncio.create_task(runner.update("CONTRACT_OPEN"))
+        await asyncio.sleep(0)
+        self.assertEqual(maximum_active, 1)
+        release.set()
+        await asyncio.gather(first, second)
+        self.assertEqual(maximum_active, 1)
+
+    async def test_settlement_removes_only_matching_contract_and_uses_deriv_exit_epoch(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-multiple-contracts-test",
+            "client_id": "client-multiple-contracts-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {"max_loss": 35.0, "max_martingale_levels": 5}
+        runner.desired_state = "RUNNING"
+        runner.active_contracts = {
+            "101": {
+                "direction": "EVEN",
+                "amount": 0.35,
+                "predictionEpoch": 1700000000,
+                "purchaseEpoch": 1700000000,
+                "subscriptionId": "subscription-101",
+                "forecastId": "forecast-101",
+            },
+            "202": {
+                "direction": "ODD",
+                "amount": 0.35,
+                "predictionEpoch": 1700000002,
+                "purchaseEpoch": 1700000002,
+                "subscriptionId": "subscription-202",
+                "forecastId": "forecast-202",
+            },
+        }
+        runner._sync_active_contract_state()
+        runner.connection = FakeDerivTradeConnection()
+        captured_results = []
+
+        async def fake_api_post(path, payload, *, internal=False):
+            if path == "/api/neural/trade_result":
+                captured_results.append(payload)
+                return {"operation_prequential": {"status": "SCORED", "samples": 1}}
+            if path == "/api/runner/internal/update":
+                state = payload.get("state", {})
+                return {
+                    "ok": True,
+                    "persisted_event_seq": state.get("eventSeq", 0),
+                    "persisted_telemetry_seq": state.get("persistedTelemetrySeq", 0),
+                }
+            return {"ok": True}
+
+        runner.api_post = fake_api_post
+        await runner.handle_contract({
+            "contract_id": 101,
+            "status": "open",
+            "is_sold": 1,
+            "profit": "0.31",
+            "buy_price": "0.35",
+            "sell_price": "0.66",
+            "entry_spot_time": 1700000000,
+            "exit_spot_time": 1700000002,
+        })
+
+        self.assertEqual(len(captured_results), 1)
+        self.assertEqual(captured_results[0]["entry_epoch"], 1700000000)
+        self.assertEqual(captured_results[0]["settled_epoch"], 1700000002)
+        self.assertNotIn("101", runner.active_contracts)
+        self.assertIn("202", runner.active_contracts)
+        self.assertEqual(runner.session["state"]["pl"], 0.31)
+        settled_event = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "TRADE_SETTLED"
+        )
+        self.assertEqual(settled_event["at"], 1700000002)
+        self.assertEqual(runner.active_contract, "202")
 
 
 class ServerRunnerTests(unittest.TestCase):
