@@ -2494,6 +2494,24 @@ class NeuralSession:
                 regime_report["influence_enabled"] = False
                 self.regime_intelligence.last_report = regime_report
             agent_feedback = regime_report.get("agent_feedback", {})
+            prequential_report = regime_report.get("prequential", {})
+            regime_audit_snapshot = {
+                key: regime_report.get(key)
+                for key in (
+                    "version", "status", "seq", "regime_id", "regime_number",
+                    "regime_started_seq", "history_samples", "change_score",
+                    "confidence", "shift_candidate_streak", "shift_metrics",
+                    "decision_effect", "influence_enabled", "sample_gate_enabled",
+                    "last_error",
+                )
+                if key in regime_report
+            }
+            if isinstance(prequential_report, dict):
+                regime_audit_snapshot["prequential"] = {
+                    key: prequential_report.get(key)
+                    for key in ("staged", "resolved", "unpaired", "pending_seq", "method")
+                    if key in prequential_report
+                }
             if isinstance(teacher_detail, dict):
                 for agent_row in live_agent_predictions if isinstance(live_agent_predictions, list) else []:
                     if not isinstance(agent_row, dict):
@@ -2528,7 +2546,7 @@ class NeuralSession:
                 audit_snapshot = {
                     "context_key": teacher_detail.get("context_key", "unknown"),
                     "agent_predictions": teacher_detail.get("agent_predictions", []),
-                    "regime_intelligence": regime_report,
+                    "regime_intelligence": regime_audit_snapshot,
                     "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
                     "challenger_p_even": teacher_detail.get("challenger_p_even", ensemble["p_even"]),
                     "agent_weights": teacher_detail.get("agent_weights", {}),
