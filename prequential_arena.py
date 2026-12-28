@@ -45,6 +45,47 @@ def _empty_bins() -> list[dict[str, float | int]]:
             for _ in range(CALIBRATION_BINS)]
 
 
+def _newey_west_mean_interval(
+    values: list[float], *, max_lag: int = 10
+) -> dict[str, Any]:
+    """Newey-West HAC interval for the mean of chronological paired losses."""
+    clean = [float(value) for value in values if _finite(value)]
+    n = len(clean)
+    if n < 2:
+        return {
+            "samples": n,
+            "mean": (clean[0] if n == 1 else None),
+            "standard_error": None,
+            "lower_95": None,
+            "upper_95": None,
+            "max_lag": 0,
+            "method": "Newey-West HAC (Bartlett)",
+        }
+    mean = math.fsum(clean) / n
+    centered = [value - mean for value in clean]
+    lag_limit = min(max(0, int(max_lag)), n - 1)
+    long_run_variance = math.fsum(value * value for value in centered) / n
+    for lag in range(1, lag_limit + 1):
+        covariance = math.fsum(
+            centered[index] * centered[index - lag]
+            for index in range(lag, n)
+        ) / n
+        bartlett_weight = 1.0 - lag / float(lag_limit + 1)
+        long_run_variance += 2.0 * bartlett_weight * covariance
+    long_run_variance = max(0.0, long_run_variance)
+    standard_error = math.sqrt(long_run_variance / n)
+    margin = 1.96 * standard_error
+    return {
+        "samples": n,
+        "mean": mean,
+        "standard_error": standard_error,
+        "lower_95": mean - margin,
+        "upper_95": mean + margin,
+        "max_lag": lag_limit,
+        "method": "Newey-West HAC (Bartlett)",
+    }
+
+
 def _calibration_report(bins: list[dict[str, Any]]) -> dict[str, Any]:
     rows = []
     total = 0
@@ -442,6 +483,22 @@ class PrequentialArena:
         n = int(stats.get("n", 0))
         recent = list(self.core_aggregation_recent)
         recent_n = len(recent)
+        paired_differences = [
+            float(row["mean_brier"]) - float(row["median_brier"])
+            for row in self.core_aggregation_recent
+            if _finite(row.get("mean_brier")) and _finite(row.get("median_brier"))
+        ]
+        hac = _newey_west_mean_interval(paired_differences, max_lag=10)
+        full_hac = _newey_west_mean_interval(
+            [
+                # Persistimos a diferença em resumo acumulado; os intervalos
+                # reprodutíveis no replay são calculados com os eventos cronológicos.
+                float(row["mean_brier"]) - float(row["median_brier"])
+                for row in self.core_aggregation_recent
+                if _finite(row.get("mean_brier")) and _finite(row.get("median_brier"))
+            ],
+            max_lag=10,
+        )
         recent_median_brier = (
             math.fsum(float(row["median_brier"]) for row in recent) / recent_n
             if recent_n else None
@@ -467,6 +524,16 @@ class PrequentialArena:
             "mean_brier_minus_median_brier": (
                 (float(stats.get("mean_brier_sum", 0.0)) - float(stats.get("median_brier_sum", 0.0))) / n
                 if n else None
+            ),
+            "paired_hac_95": full_hac,
+            "paired_evidence_status": (
+                "MEDIAN_LOWER_BRIER_SUPPORTED"
+                if n >= self.qualification_samples and full_hac.get("lower_95") is not None and full_hac["lower_95"] > 0.0
+                else "MEAN_LOWER_BRIER_SUPPORTED"
+                if n >= self.qualification_samples and full_hac.get("upper_95") is not None and full_hac["upper_95"] < 0.0
+                else "NO_CLEAR_DIFFERENCE"
+                if n >= self.qualification_samples
+                else "INSUFFICIENT_EVIDENCE"
             ),
             "median_wins": int(stats.get("median_wins", 0)),
             "mean_wins": int(stats.get("mean_wins", 0)),
