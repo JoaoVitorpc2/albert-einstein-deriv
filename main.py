@@ -22,6 +22,7 @@ Persistencia:
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import hmac
@@ -41,7 +42,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
@@ -140,6 +141,73 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+RUNNER_PURCHASE_EVENT_TYPES = {
+    "PROPOSAL_REJECTED", "ENTRY_SUBMITTED", "ENTRY_REJECTED",
+    "ENTRY_UNCONFIRMED", "TRADE_OPENED",
+}
+RUNNER_RESULT_EVENT_TYPES = {"TRADE_SETTLED"}
+_runner_stream_lock = threading.Lock()
+_runner_stream_clients: dict[str, set[asyncio.Queue]] = {}
+_runner_stream_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _broadcast_runner_stream(runner_id: str, message: dict[str, Any]) -> None:
+    """Publica um evento compacto no WebSocket do painel, sem bloquear o motor neural."""
+    loop = _runner_stream_loop
+    if loop is None or not loop.is_running():
+        return
+
+    def deliver() -> None:
+        with _runner_stream_lock:
+            queues = list(_runner_stream_clients.get(str(runner_id), set()))
+        for queue in queues:
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(message)
+            except asyncio.QueueFull:
+                pass
+
+    try:
+        loop.call_soon_threadsafe(deliver)
+    except RuntimeError:
+        pass
+
+
+def _runner_live_message(
+    runner_id: str,
+    symbol: str,
+    response: dict[str, Any] | None,
+    timing: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if not isinstance(response, dict):
+        return None
+    ensemble = response.get("ensemble") if isinstance(response.get("ensemble"), dict) else {}
+    professor = ensemble.get("professor") if isinstance(ensemble.get("professor"), dict) else {}
+    forecast = response.get("new_forecast") if isinstance(response.get("new_forecast"), dict) else {}
+    return {
+        "type": "prediction",
+        "runner_id": str(runner_id),
+        "symbol": str(symbol),
+        "seq": int(response.get("seq", 0) or 0),
+        "digit": response.get("digit"),
+        "decision": str(ensemble.get("decision", "WAIT")),
+        "p_even": ensemble.get("p_even"),
+        "p_odd": ensemble.get("p_odd"),
+        "votes_even": int(ensemble.get("votes_even", 0) or 0),
+        "votes_odd": int(ensemble.get("votes_odd", 0) or 0),
+        "votes_neutral": int(ensemble.get("votes_neutral", 0) or 0),
+        "decision_probability": ensemble.get("decision_probability"),
+        "forecast_id": forecast.get("forecast_id"),
+        "context_key": professor.get("context_key"),
+        "forecast_count": int(response.get("forecast_count", 0) or 0),
+        "timing": timing or {},
+    }
+
+
 # =============================================================================
 # Modelos de validacao de entrada
 # =============================================================================
@@ -211,6 +279,12 @@ class NeuralSeedRequest(NeuralBase):
 class NeuralTickRequest(NeuralBase):
     seq: int = Field(strict=True, ge=1, le=2**63 - 1)
     digit: int = Field(strict=True, ge=0, le=9)
+    # Present only for ticks forwarded by the authenticated cloud worker.
+    runner_id: str | None = Field(default=None, min_length=32, max_length=64)
+    deriv_epoch: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    deriv_tick_id: str | None = Field(default=None, max_length=128)
+    worker_received_at: float | None = Field(default=None, ge=0)
+    worker_tick_interval_ms: float | None = Field(default=None, ge=0)
 
     @field_validator("digit")
     @classmethod
@@ -5296,11 +5370,23 @@ def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
 
 
 @app.post("/api/neural/tick")
-def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
-    """Recebe um novo digito, atualiza o modelo e persiste previsao/resultado."""
+def neural_tick(
+    payload: NeuralTickRequest,
+    x_runner_key: str | None = Header(default=None, alias="X-Runner-Key"),
+) -> JSONResponse:
+    """Processa exatamente o dígito recebido; o worker recebe resposta compacta e push ao vivo."""
+    if payload.runner_id:
+        expected = _runner_internal_key()
+        if not x_runner_key or not hmac.compare_digest(x_runner_key, expected):
+            raise HTTPException(status_code=403, detail="Acesso interno do worker negado.")
+
     request_started = time.perf_counter()
+    request_started_wall = time.time()
+    lock_started = time.perf_counter()
     with NEURAL.lock:
+        lock_wait_ms = (time.perf_counter() - lock_started) * 1000.0
         session = NEURAL.get(payload.client_id, payload.symbol)
+        model_started = time.perf_counter()
         try:
             result = session.process_tick(payload.seq, payload.digit)
         except ValueError as exc:
@@ -5311,6 +5397,9 @@ def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
                 status_code=503,
                 detail="Neural Math Guardian bloqueou o calculo. Nenhum sinal de operacao foi autorizado.",
             ) from exc
+        model_ms = (time.perf_counter() - model_started) * 1000.0
+
+        persistence_started = time.perf_counter()
         if not result.get("duplicate"):
             NEURAL._write_prediction_events(
                 payload.client_id,
@@ -5319,12 +5408,80 @@ def neural_tick(payload: NeuralTickRequest) -> JSONResponse:
                 result.get("new_forecast"),
                 session=session,
             )
-        # Evento do tick e estado completo dos modelos são confirmados na mesma
-        # transação; não há mais uma janela de nove ticks sem salvar os pesos.
+        persistence_ms = (time.perf_counter() - persistence_started) * 1000.0
+        total_ms = (time.perf_counter() - request_started) * 1000.0
+
+        timing = {
+            "lock_wait_ms": round(lock_wait_ms, 2),
+            "model_ms": round(model_ms, 2),
+            "persistence_ms": round(persistence_ms, 2),
+            "server_total_ms": round(total_ms, 2),
+            "worker_to_server_ms": (
+                round(max(0.0, (request_started_wall - payload.worker_received_at) * 1000.0), 2)
+                if payload.worker_received_at is not None else None
+            ),
+            "deriv_epoch": payload.deriv_epoch,
+            "deriv_tick_id": payload.deriv_tick_id,
+            "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
+        }
+
+        if payload.runner_id:
+            ensemble = result.get("ensemble") if isinstance(result.get("ensemble"), dict) else {}
+            professor = ensemble.get("professor") if isinstance(ensemble.get("professor"), dict) else {}
+            forecast = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
+            compact = {
+                "ok": True,
+                "symbol": payload.symbol,
+                "seq": int(result.get("seq", payload.seq)),
+                "digit": payload.digit,
+                "forecast_count": int(result.get("forecast_count", 0) or 0),
+                "ensemble": {
+                    "decision": str(ensemble.get("decision", "WAIT")),
+                    "p_even": ensemble.get("p_even"),
+                    "p_odd": ensemble.get("p_odd"),
+                    "votes_even": int(ensemble.get("votes_even", 0) or 0),
+                    "votes_odd": int(ensemble.get("votes_odd", 0) or 0),
+                    "votes_neutral": int(ensemble.get("votes_neutral", 0) or 0),
+                    "decision_probability": ensemble.get("decision_probability"),
+                    "professor": {"context_key": professor.get("context_key")},
+                },
+                "new_forecast": {"forecast_id": forecast.get("forecast_id")} if forecast.get("forecast_id") else None,
+                "eligible_for_demo_trade": bool(result.get("eligible_for_demo_trade")),
+                "trade_block_reason": str(result.get("trade_block_reason", ""))[:180],
+                "server_processing_ms": round(total_ms, 2),
+                "model_processing_ms": round(model_ms, 2),
+                "persistence_ms": round(persistence_ms, 2),
+                "lock_wait_ms": round(lock_wait_ms, 2),
+                "tick_timing": timing,
+            }
+            live_message = {
+                "type": "prediction",
+                "runner_id": payload.runner_id,
+                "symbol": payload.symbol,
+                "seq": compact["seq"],
+                "digit": payload.digit,
+                "decision": compact["ensemble"]["decision"],
+                "p_even": compact["ensemble"]["p_even"],
+                "p_odd": compact["ensemble"]["p_odd"],
+                "votes_even": compact["ensemble"]["votes_even"],
+                "votes_odd": compact["ensemble"]["votes_odd"],
+                "votes_neutral": compact["ensemble"]["votes_neutral"],
+                "decision_probability": compact["ensemble"]["decision_probability"],
+                "forecast_id": (compact["new_forecast"] or {}).get("forecast_id"),
+                "context_key": professor.get("context_key"),
+                "forecast_count": compact["forecast_count"],
+                "timing": timing,
+            }
+            _broadcast_runner_stream(payload.runner_id, live_message)
+            return JSONResponse(content=compact, headers={"Cache-Control": "no-store"})
+
         persistence = NEURAL.persistence_status()
-        # process_tick já inclui o relatório de correlação em cache; não o consulta de novo.
         result["persistence"] = persistence
-        result["server_processing_ms"] = round((time.perf_counter() - request_started) * 1000.0, 2)
+        result["server_processing_ms"] = round(total_ms, 2)
+        result["model_processing_ms"] = round(model_ms, 2)
+        result["persistence_ms"] = round(persistence_ms, 2)
+        result["lock_wait_ms"] = round(lock_wait_ms, 2)
+        result["tick_timing"] = timing
         if not result.get("duplicate") and not (
             persistence.get("prediction_history_saved") and persistence.get("model_state_saved")
         ):
