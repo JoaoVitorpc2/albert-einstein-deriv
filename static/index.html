@@ -462,8 +462,14 @@
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
   let MARTINGALE_MULTIPLIER = DEFAULT_MARTINGALE_MULTIPLIER;
   let MAX_MARTINGALE_LEVELS = DEFAULT_MAX_MARTINGALE_LEVELS;
-  // A Deriv limita proposal/buy/proposal_open_contract a 80 chamadas/min.
-  // Cada operação usa três chamadas limitadas; 2,5 s mantém margem de segurança.
+  // A Deriv agrupa proposal/proposal_open_contract/buy/sell em 80 chamadas/min.
+  // O painel limita-se a 60/min numa janela móvel e reserva 3 chamadas por operação,
+  // deixando 25% de margem para outras abas/apps que usem a mesma conta e App ID.
+  const DERIV_TRADE_BUCKET_LIMIT=60;
+  const DERIV_TRADE_BUCKET_WINDOW_MS=60000;
+  const DERIV_TRADE_BUCKET_KEY='derivTradeApiCalls_v1';
+  const DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS=30000;
+  const DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000;
   const state = {
     ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null, mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
@@ -472,6 +478,9 @@
     log:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, demoAuth:null, wakeLock:null, rateLimitUntil:0,
+    derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
+    derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
+    contractSubscribedForId:null, contractSubscribePendingForId:null,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
@@ -989,12 +998,102 @@
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
   function status(text,on=false){$('statusText').textContent=text;$('statusDot').className='dot'+(on?' on':'');const marketDot=document.querySelector('.market-live-dot');if(marketDot)marketDot.classList.toggle('on',Boolean(on));}
   function setMode(mode){state.mode=mode;$('modeTag').textContent=mode==='demo'?'CONTA DEMO':mode==='public'?'ANÁLISE PÚBLICA':'SEM CONEXÃO';$('disconnect').disabled=mode==='off';$('stopBot').disabled=mode==='off';}
-  function send(obj){if(state.ws&&state.ws.readyState===WebSocket.OPEN)state.ws.send(JSON.stringify(obj));else addLog('Conexão WebSocket indisponível.','warn');}
+  function isDerivTradeBucketRequest(obj){
+    return Boolean(obj&&['proposal','proposal_open_contract','buy','sell'].some(key=>Object.prototype.hasOwnProperty.call(obj,key)));
+  }
+  function readDerivTradeRequestTimes(){
+    const cutoff=Date.now()-DERIV_TRADE_BUCKET_WINDOW_MS;
+    let persisted=[];
+    try{
+      const parsed=JSON.parse(localStorage.getItem(DERIV_TRADE_BUCKET_KEY)||'[]');
+      if(Array.isArray(parsed))persisted=parsed;
+    }catch(_){}
+    const combined=[...new Set([...persisted,...state.derivTradeRequestTimes])]
+      .map(Number).filter(value=>Number.isFinite(value)&&value>cutoff&&value<=Date.now()).sort((a,b)=>a-b);
+    state.derivTradeRequestTimes=combined;
+    return combined;
+  }
+  function persistDerivTradeRequestTimes(times){
+    state.derivTradeRequestTimes=times;
+    try{localStorage.setItem(DERIV_TRADE_BUCKET_KEY,JSON.stringify(times));}catch(_){}
+  }
+  function reserveDerivTradeCalls(count){
+    const times=readDerivTradeRequestTimes();
+    const requested=Math.max(0,Math.floor(Number(count)||0));
+    if(!requested||times.length+state.derivTradeReservation+requested>DERIV_TRADE_BUCKET_LIMIT)return false;
+    state.derivTradeReservation+=requested;
+    return true;
+  }
+  function releaseDerivTradeReservation(){state.derivTradeReservation=0;}
+  function nextDerivTradeSlotDelay(){
+    const times=readDerivTradeRequestTimes();
+    if(times.length<DERIV_TRADE_BUCKET_LIMIT)return 1000;
+    return Math.max(1000,times[0]+DERIV_TRADE_BUCKET_WINDOW_MS+500-Date.now());
+  }
+  function registerDerivRateLimit(){
+    const delay=Math.max(DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS,Number(state.derivRateLimitBackoffMs)||DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS);
+    state.rateLimitUntil=Date.now()+delay;
+    state.derivRateLimitBackoffMs=Math.min(DERIV_RATE_LIMIT_MAX_BACKOFF_MS,delay*2);
+    return delay;
+  }
+  function resetDerivRateLimitBackoff(){
+    state.derivRateLimitBackoffMs=DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS;
+    state.rateLimitUntil=0;
+  }
+  function scheduleContractSubscriptionRetry(delayMs){
+    if(!state.activeContract||state.contractSubscribeRetryTimer||state.manualDisconnect||state.mode!=='demo')return;
+    const contractId=String(state.activeContract);
+    const delay=Math.max(1000,Number(delayMs)||Math.max(DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS,state.rateLimitUntil-Date.now()));
+    state.contractSubscribeRetryTimer=setTimeout(()=>{
+      state.contractSubscribeRetryTimer=null;
+      if(String(state.activeContract||'')!==contractId||state.mode!=='demo'||state.manualDisconnect)return;
+      subscribeActiveContract();
+    },delay);
+  }
+  function subscribeActiveContract(){
+    const contractId=String(state.activeContract||'');
+    if(!contractId||state.mode!=='demo')return false;
+    if(state.contractSubscribedForId===contractId&&state.contractSubscriptionId)return true;
+    if(state.contractSubscribePendingForId===contractId)return true;
+    state.contractSubscribePendingForId=contractId;
+    const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:nextId()});
+    if(!sent){
+      state.contractSubscribePendingForId=null;
+      scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
+      return false;
+    }
+    return true;
+  }
+  function send(obj){
+    if(!(state.ws&&state.ws.readyState===WebSocket.OPEN)){
+      addLog('Conexão WebSocket indisponível.','warn');
+      return false;
+    }
+    const limited=isDerivTradeBucketRequest(obj);
+    const times=limited?readDerivTradeRequestTimes():null;
+    const usesReservation=Boolean(limited&&state.derivTradeReservation>0);
+    if(limited&&!usesReservation&&times.length+state.derivTradeReservation>=DERIV_TRADE_BUCKET_LIMIT){
+      return false;
+    }
+    try{
+      state.ws.send(JSON.stringify(obj));
+      if(limited){
+        if(usesReservation)state.derivTradeReservation=Math.max(0,state.derivTradeReservation-1);
+        times.push(Date.now());
+        persistDerivTradeRequestTimes(times);
+      }
+      return true;
+    }catch(error){
+      addLog('Falha ao enviar solicitação à Deriv: '+String(error&&error.message||error),'warn');
+      return false;
+    }
+  }
   function nextId(){state.requestSeq+=1;return state.requestSeq;}
   function clearConnectionTimers(){
     if(state.pingTimer){clearInterval(state.pingTimer);state.pingTimer=null;}
     if(state.staleTimer){clearInterval(state.staleTimer);state.staleTimer=null;}
     if(state.reconnectTimer){clearTimeout(state.reconnectTimer);state.reconnectTimer=null;}
+    if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
   }
   async function requestScreenWakeLock(){
     if(!('wakeLock' in navigator)||state.mode!=='demo'||!state.auto||document.visibilityState!=='visible')return;
@@ -2287,6 +2386,7 @@
   function connectSocket(url,mode,isReconnect=false){
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     clearConnectionTimers();
+    state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
     if(!isReconnect){state.manualDisconnect=false;state.reconnectAttempts=0;state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;$('autoTrade').checked=false;}
     status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
     state.balance=null;state.currency=null;state.balanceRequested=false;state.balanceUpdatedAt=0;state.balanceSubscriptionId=null;renderAccountBalance();
@@ -2299,9 +2399,7 @@
       addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração.':'Conexão pública estabelecida.'));
       startConnectionKeepalive(ws);
       requestFeed();
-      if(mode==='demo'&&state.activeContract){
-        send({proposal_open_contract:1,contract_id:Number(state.activeContract),subscribe:1,req_id:nextId()});
-      }
+      if(mode==='demo'&&state.activeContract)subscribeActiveContract();
     };
     ws.onmessage=(event)=>{
       if(state.ws!==ws)return;
@@ -2309,13 +2407,22 @@
       if(data.error){
         const errorText=formatUiMessage(data.error.message||data.error,'Erro retornado pela Deriv.');
         const errorCode=formatUiMessage(data.error.code,'');
+        const errorContext=errorCode+' '+errorText+' '+JSON.stringify(data.echo_req||{});
         addLog((errorCode?errorCode+': ':'')+errorText,'warn');
-        if(/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorCode+' '+errorText)){
-          state.rateLimitUntil=Date.now()+30000;
-          addLog('A Deriv limitou a frequência. O bot aguardará 30 segundos antes de tentar novamente.','warn');
+        const isRateLimited=/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorContext);
+        const isContractStreamError=/proposal_open_contract/i.test(errorContext);
+        let retryDelay=0;
+        if(isRateLimited){
+          retryDelay=registerDerivRateLimit();
+          addLog('Limite da Deriv atingido. Novas entradas pausadas por '+Math.ceil(retryDelay/1000)+' s; o intervalo aumenta se o limite voltar a ser atingido.','warn');
+        }
+        if(isContractStreamError&&state.activeContract){
+          state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+          if(isRateLimited)scheduleContractSubscriptionRetry(retryDelay);
         }
         if(state.pendingProposal)state.pendingProposal=null;
         if(state.pendingBuyMeta){state.pendingBuyMeta=null;persistMartingaleState();}
+        releaseDerivTradeReservation();
         updateResetPLButton();
         return;
       }
@@ -2338,7 +2445,13 @@
       if(data.msg_type==='proposal'&&state.pendingProposal){handleProposal(data);return;}
       if(data.msg_type==='buy'&&data.buy){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
-        if(data.subscription?.id)state.contractSubscriptionId=data.subscription.id;
+        const contractId=String(data.proposal_open_contract.contract_id||state.activeContract||'');
+        state.contractSubscribePendingForId=null;
+        if(data.subscription?.id){
+          state.contractSubscriptionId=data.subscription.id;
+          state.contractSubscribedForId=contractId;
+        }
+        resetDerivRateLimitBackoff();
         handleContract(data.proposal_open_contract).catch(error=>{
           pauseBot('Falha inesperada ao proteger a liquidação financeira.');
           addLog('Erro ao processar a liquidação do contrato: '+String(error&&error.message||error),'warn');
@@ -2356,7 +2469,10 @@
         $("riskState").textContent="AUTOMÁTICO DEMO MANTIDO · reconectando a Deriv; nenhuma nova entrada será enviada até a conexão e o histórico estarem prontos.";
         addLog('Fluxo DEMO da Deriv interrompido. O automático foi preservado; novas entradas aguardam reconexão e ressincronização.','warn');
       }
-      state.ws=null;clearConnectionTimers();setMode('off');status('Conexão interrompida',false);
+      state.ws=null;clearConnectionTimers();
+      state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+      releaseDerivTradeReservation();
+      setMode('off');status('Conexão interrompida',false);
       $('stopBot').disabled=true;$('disconnect').disabled=true;state.pendingProposal=null;
       updateResetPLButton();
       addLog('Conexão encerrada. O bot tentará restabelecer o fluxo automaticamente.','warn');
@@ -2606,30 +2722,42 @@
     if(!Number.isFinite(baseStake)||baseStake<.35||!Number.isFinite(amount)||amount<.35){pauseBot('Stake inválida. Use uma stake base de pelo menos 0,35.');return;}
     if(!Number.isFinite(state.balance)){addLog('Aguardando o primeiro saldo confirmado pela Deriv antes de enviar a ordem.','warn');return;}
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
+    if(!reserveDerivTradeCalls(3)){
+      if(Date.now()-state.lastRateLimitNoticeAt>15000){
+        state.lastRateLimitNoticeAt=Date.now();
+        addLog('Entrada não enviada: cota de segurança da Deriv esgotada (60 chamadas em 60 s). Este sinal não será executado atrasado; o bot aguardará uma nova previsão.','warn');
+      }
+      return;
+    }
     const decisionProbability=Number(pred.pDecision);
     state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
-    state.lastTradeTick=predictionSeq;
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
-    send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()});
+    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
+      state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();return;
+    }
+    state.lastTradeTick=predictionSeq;
   }
   function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
     updateResetPLButton();
     if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
+      releaseDerivTradeReservation();
       addLog('Compra cancelada: automação pausada ou motor neural sem sincronização.');return;
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
     const ageTicks=state.neuralSeq-pending.tick;
-    if(ageTicks>5){addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
+    if(ageTicks>5){releaseDerivTradeReservation();addLog('Proposta descartada: o sinal original ficou antigo antes da resposta da Deriv.');return;}
     const ask=Number(p.ask_price),payout=Number(p.payout);
-    if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
+      releaseDerivTradeReservation();
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
     }
     if(!Number.isFinite(state.balance)||pending.amount>state.balance){
+      releaseDerivTradeReservation();
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
     state.session.lastStake=pending.amount;
@@ -2637,15 +2765,18 @@
     updateResetPLButton();
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
-    send({buy:p.id,price:ask,req_id:nextId()});
+    if(!send({buy:p.id,price:ask,req_id:nextId()})){
+      state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
+      addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
+    }
   }
   function handleBuy(data){
-    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;persistMartingaleState();updateResetPLButton();addLog('A Deriv não confirmou a compra.','warn');return;}
+    const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addLog('A Deriv não confirmou a compra.','warn');return;}
     state.session.trades+=1;state.activeContract=String(buy.contract_id);
     state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     addLog(`Contrato demo ${buy.contract_id} comprado. Stake confirmada: ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
-    send({proposal_open_contract:1,contract_id:buy.contract_id,subscribe:1,req_id:nextId()});
+    subscribeActiveContract();
   }
   function normalizeSettledContractMeta(meta,contract){
     const source=meta&&typeof meta==='object'?meta:{};
@@ -2718,7 +2849,9 @@
   async function finalizeDemoContractSettlement(contractId,profit){
     if(state.settledContractIds.has(String(contractId)))return;
     state.settledContractIds.add(String(contractId));
-    if(state.contractSubscriptionId){send({forget:state.contractSubscriptionId,req_id:nextId()});state.contractSubscriptionId=null;}
+    if(state.contractSubscriptionId)send({forget:state.contractSubscriptionId,req_id:nextId()});
+    state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+    if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
     state.session.pl=Number(state.session.pl||0)+profit;
     if(profit>0.0000001){
       state.session.wins+=1;state.session.lossStreak=0;state.session.martingaleStep=0;
