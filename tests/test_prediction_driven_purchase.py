@@ -62,6 +62,31 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("state.rateLimitUntil", request)
         self.assertNotIn("tradeCooldownMs", request)
 
+    def test_zero_artificial_time_cooldown_between_settled_contracts(self):
+        request = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        self.assertNotIn("lastTradeRequestAt", UI)
+        self.assertNotIn("setTimeout", request)
+        self.assertNotIn("tradeCooldown", request)
+        self.assertIn("state.activeContract", request)
+        self.assertIn("state.pendingSettlement", request)
+
+        self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
+        self.assertNotIn("last_trade_request_at", RUNNER)
+        worker = source_block(RUNNER, "async def maybe_trade(", "    def settings(") if "    def settings(" in RUNNER else RUNNER[RUNNER.index("async def maybe_trade("):]
+        self.assertIn("self.active_contract", worker)
+        self.assertIn("lastTradeSeq", RUNNER)
+
+    def test_termux_forecast_restore_is_attempted_before_neural_seed(self):
+        restore = UI.index('apiPost("/api/neural/restore_client"')
+        seed = UI.index('apiPost("/api/neural/seed"')
+        self.assertLess(restore, seed)
+        self.assertIn("localStorage.setItem(NEURAL_CLIENT_KEY,state.neuralClientId)", UI)
+        self.assertIn("archive.forecast_total", UI)
+
     def test_wait_never_creates_a_purchase_and_diagnostics_do_not_control_the_signal(self):
         request = source_block(
             UI,
