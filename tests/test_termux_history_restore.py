@@ -133,6 +133,11 @@ class TermuxHistoryRestoreTests(unittest.TestCase):
         self.assertEqual(env["PGPASSWORD"], "p@ss")
         self.assertEqual(env["PGSSLMODE"], "require")
 
+    def test_importer_filters_the_selected_client_id_safely(self):
+        self.assertEqual(IMPORTER.sql_text_literal("client'with-quote"), "'client''with-quote'")
+        source = IMPORTER.stream_source_rows.__code__.co_consts
+        self.assertTrue(any("source_row.client_id=" in str(item) for item in source))
+
     def test_importer_merges_forecasts_and_replaces_old_neural_state(self):
         forecast_sql = IMPORTER.insert_sql(
             "forecasts",
