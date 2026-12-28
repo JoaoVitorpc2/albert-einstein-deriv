@@ -26,7 +26,6 @@ SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 MIN_STAKE = 0.35
 MAX_STAKE = 100000.0
 CONTROL_POLL_SECONDS = 2.0
-MIN_ACTION_INTERVAL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
@@ -323,8 +322,6 @@ class DemoRunner:
         state.setdefault("buyUncertain", False)
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
-        state.setdefault("lastTradeAt", 0.0)
-        state.setdefault("lastPredictionEventAt", 0.0)
         state.setdefault("eventSeq", 0)
         state.setdefault("persistedEventSeq", 0)
         if not isinstance(state.get("events"), list):
@@ -568,23 +565,19 @@ class DemoRunner:
         }
         state = self.session["state"]
         state["lastPrediction"] = prediction
-        # Todos os ticks continuam sendo analisados; somente o evento visível
-        # de previsão é limitado a no máximo um registro a cada 2 segundos.
-        now = time.time()
-        last_prediction_event_at = float(state.get("lastPredictionEventAt", 0.0) or 0.0)
-        if now - last_prediction_event_at >= MIN_ACTION_INTERVAL_SECONDS:
-            self.record_event(
-                "PREDICTION",
-                f"Previsão {decision} no tick {self.seq}.",
-                seq=self.seq,
-                forecast_id=prediction.get("forecastId"),
-                decision=decision,
-                p_even=prediction.get("pEven"),
-                p_odd=prediction.get("pOdd"),
-                votes_even=prediction.get("votesEven"),
-                votes_odd=prediction.get("votesOdd"),
-            )
-            state["lastPredictionEventAt"] = now
+        # Cada tick processado gera seu próprio evento de previsão, sem
+        # temporizador ou amostragem artificial de 2 segundos.
+        self.record_event(
+            "PREDICTION",
+            f"Previsão {decision} no tick {self.seq}.",
+            seq=self.seq,
+            forecast_id=prediction.get("forecastId"),
+            decision=decision,
+            p_even=prediction.get("pEven"),
+            p_odd=prediction.get("pOdd"),
+            votes_even=prediction.get("votesEven"),
+            votes_odd=prediction.get("votesOdd"),
+        )
         # A análise de cada tick permanece em ordem, mas a cotação/compra roda
         # em tarefa separada para não bloquear a leitura dos próximos ticks.
         if (
@@ -764,20 +757,6 @@ class DemoRunner:
             )
             await self.update("RUNNING")
             return
-        # A trava vale para o envio real da compra, não para a chegada dos
-        # ticks nem para a análise neural. Sinal vencido não fica aguardando timer.
-        now = time.time()
-        last_trade_at = float(state.get("lastTradeAt", 0.0) or 0.0)
-        if now - last_trade_at < MIN_ACTION_INTERVAL_SECONDS:
-            self.record_event(
-                "ENTRY_REJECTED",
-                "Compra descartada pela trava fixa de 2 segundos; aguardando uma nova previsão.",
-                seq=prediction_seq,
-                forecast_id=prediction.get("forecastId"),
-                retry_after_seconds=round(MIN_ACTION_INTERVAL_SECONDS - (now - last_trade_at), 3),
-            )
-            await self.update("RUNNING")
-            return
         meta = {
             "type": contract_type,
             "direction": prediction["decision"],
@@ -805,7 +784,6 @@ class DemoRunner:
             votes_for=votes_for,
         )
         await self.update("BUYING")
-        state["lastTradeAt"] = time.time()
         try:
             purchased = await self.connection.request({
                 "buy": proposal_id,
