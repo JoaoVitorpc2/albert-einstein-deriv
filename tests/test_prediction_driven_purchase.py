@@ -53,26 +53,29 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
-    def test_no_artificial_cooldown_delays_a_fresh_forecast(self):
+    def test_fixed_two_second_interval_limits_ui_trade_attempts(self):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
             "function handleProposal(data){",
         )
-        self.assertIn("state.rateLimitUntil", request)
-        self.assertNotIn("tradeCooldownMs", request)
-
-    def test_zero_artificial_time_cooldown_between_settled_contracts(self):
-        request = source_block(
-            UI,
-            "function maybeRequestTrade(pred){",
-            "function handleProposal(data){",
-        )
-        self.assertNotIn("lastTradeRequestAt", UI)
+        self.assertIn("const MIN_TRADE_INTERVAL_MS=2000", UI)
+        self.assertIn("now-state.lastTradeRequestAt<MIN_TRADE_INTERVAL_MS", request)
+        self.assertIn("state.lastTradeRequestAt=Date.now()", request)
         self.assertNotIn("setTimeout", request)
-        self.assertNotIn("tradeCooldown", request)
         self.assertIn("state.activeContract", request)
         self.assertIn("state.pendingSettlement", request)
+
+    def test_fixed_two_second_interval_limits_actual_buy_requests(self):
+        proposal = source_block(
+            UI,
+            "function handleProposal(data){",
+            "function handleBuy(data){",
+        )
+        self.assertIn("Date.now()-state.lastBuyRequestAt<MIN_TRADE_INTERVAL_MS", proposal)
+        self.assertIn("state.lastBuyRequestAt=Date.now()", proposal)
+        self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
+
         settlement = source_block(
             UI,
             "async function finalizeDemoContractSettlement",
@@ -80,12 +83,24 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
         self.assertIn("previsão gerada por um novo tick", settlement)
-        self.assertNotIn("setTimeout", settlement)
 
-        self.assertNotIn("TRADE_COOLDOWN_SECONDS", RUNNER)
-        self.assertNotIn("last_trade_request_at", RUNNER)
+        self.assertIn("MIN_ACTION_INTERVAL_SECONDS = 2.0", RUNNER)
+        self.assertIn('now - last_trade_at < MIN_ACTION_INTERVAL_SECONDS', RUNNER)
+        self.assertIn('state["lastTradeAt"] = time.time()', RUNNER)
         self.assertIn('if self.active_contract or state.get("buyUncertain")', RUNNER)
         self.assertIn('prediction_seq <= int(state.get("lastTradeSeq"', RUNNER)
+
+    def test_worker_logs_at_most_one_prediction_event_every_two_seconds(self):
+        tick = source_block(
+            RUNNER,
+            "async def handle_tick(self, tick:",
+            "def settings(self)",
+        )
+        self.assertIn("lastPredictionEventAt", tick)
+        self.assertIn("now - last_prediction_event_at >= MIN_ACTION_INTERVAL_SECONDS", tick)
+        self.assertIn('state["lastPredictionEventAt"] = now', tick)
+        self.assertIn("await self.api_post(\"/api/neural/tick\"", tick)
+        self.assertIn("state[\"lastPrediction\"] = prediction", tick)
 
     def test_worker_synchronizes_prediction_trade_state_and_event_history_every_two_seconds(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
