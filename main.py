@@ -1622,6 +1622,106 @@ class NeuralSession:
         return transformed
 
     @staticmethod
+    def _quorum_signal(active: list[dict[str, Any]]) -> dict[str, Any]:
+        """Mede o consenso dos seis agentes principais sem dar pesos individuais."""
+        denominator = len(WINDOWS)
+        probabilities = sorted(
+            float(item["p_even"])
+            for item in active
+            if item.get("ready") is True
+            and _is_finite_number(item.get("p_even"))
+            and 0.0 <= float(item["p_even"]) <= 1.0
+        )
+        votes_even = sum(1 for item in active if item.get("vote") == "EVEN")
+        votes_odd = sum(1 for item in active if item.get("vote") == "ODD")
+        votes_neutral = max(0, len(active) - votes_even - votes_odd)
+        required = MAJORITY_VOTES_REQUIRED
+
+        if votes_even >= required:
+            candidate = "EVEN"
+            selected_votes = votes_even
+        elif votes_odd >= required:
+            candidate = "ODD"
+            selected_votes = votes_odd
+        else:
+            candidate = "WAIT"
+            selected_votes = max(votes_even, votes_odd)
+
+        median_probability = None
+        mean_probability = None
+        median_absolute_deviation = None
+        if probabilities:
+            middle = len(probabilities) // 2
+            median_probability = (
+                probabilities[middle]
+                if len(probabilities) % 2
+                else (probabilities[middle - 1] + probabilities[middle]) / 2.0
+            )
+            mean_probability = math.fsum(probabilities) / len(probabilities)
+            deviations = sorted(abs(value - median_probability) for value in probabilities)
+            deviation_middle = len(deviations) // 2
+            median_absolute_deviation = (
+                deviations[deviation_middle]
+                if len(deviations) % 2
+                else (deviations[deviation_middle - 1] + deviations[deviation_middle]) / 2.0
+            )
+
+        aligned_median_margin = None
+        robust_probability_support = 0.0
+        if candidate == "EVEN" and median_probability is not None:
+            aligned_median_margin = median_probability - 0.5
+            robust_probability_support = min(1.0, max(0.0, aligned_median_margin * 2.0))
+            if aligned_median_margin <= 0.0:
+                candidate = "WAIT"
+        elif candidate == "ODD" and median_probability is not None:
+            aligned_median_margin = 0.5 - median_probability
+            robust_probability_support = min(1.0, max(0.0, aligned_median_margin * 2.0))
+            if aligned_median_margin <= 0.0:
+                candidate = "WAIT"
+
+        selected_votes = (
+            votes_even if candidate == "EVEN"
+            else votes_odd if candidate == "ODD"
+            else max(votes_even, votes_odd)
+        )
+        vote_share = selected_votes / denominator
+        consensus_index = (
+            100.0 * (0.70 * vote_share + 0.30 * robust_probability_support)
+            if candidate in ("EVEN", "ODD") else None
+        )
+        if candidate == "WAIT":
+            consensus_level = "NO_QUORUM"
+        elif selected_votes == denominator:
+            consensus_level = "UNANIMOUS"
+        elif selected_votes >= denominator - 1:
+            consensus_level = "SUPERMAJORITY"
+        else:
+            consensus_level = "MINIMUM_QUORUM"
+
+        return {
+            "decision": candidate,
+            "votes_even": votes_even,
+            "votes_odd": votes_odd,
+            "votes_neutral": votes_neutral,
+            "votes_required": required,
+            "active_core_agents": len(probabilities),
+            "expected_core_agents": denominator,
+            "unavailable_core_agents": max(0, denominator - len(probabilities)),
+            "selected_votes": selected_votes,
+            "vote_share_of_six": vote_share,
+            "vote_margin_of_six": (votes_even - votes_odd) / denominator,
+            "median_p_even": median_probability,
+            "mean_p_even": mean_probability,
+            "aligned_median_margin": aligned_median_margin,
+            "median_absolute_deviation": median_absolute_deviation,
+            "robust_probability_support": robust_probability_support,
+            "consensus_index": consensus_index,
+            "consensus_level": consensus_level,
+            "index_is_probability": False,
+            "decision_basis": "equal_agent_votes_4_of_6_with_median_probability_confirmation",
+        }
+
+    @staticmethod
     def _compare_shadow_groups(direction: dict[str, Any], counter: dict[str, Any]) -> dict[str, Any]:
         """Compara alinhamento entre grupos; empate de margens nao significa discordancia."""
         direction_edge = int(direction.get("votes_even", 0)) - int(direction.get("votes_odd", 0))
@@ -1914,22 +2014,12 @@ class NeuralSession:
         if abs((p_even + p_odd) - 1.0) > 1e-12:
             raise ArithmeticError("A soma das probabilidades nao e igual a 1.")
 
-        votes_even = sum(1 for item in active if item.get("vote") == "EVEN")
-        votes_odd = sum(1 for item in active if item.get("vote") == "ODD")
-        votes_neutral = sum(1 for item in active if item.get("vote") not in ("EVEN", "ODD"))
-        # A previsao final preserva a regra original dos seis agentes:
-        # pelo menos 4/6 votos definem PAR ou IMPAR. Essa decisao pertence
-        # somente a camada de previsao. A camada de execucao consome o campo
-        # `decision` e nao reconta nem reaplica o requisito de votos.
-        if votes_even >= MAJORITY_VOTES_REQUIRED:
-            candidate = "EVEN"
-            selected_votes = votes_even
-        elif votes_odd >= MAJORITY_VOTES_REQUIRED:
-            candidate = "ODD"
-            selected_votes = votes_odd
-        else:
-            candidate = "WAIT"
-            selected_votes = max(votes_even, votes_odd)
+        quorum = self._quorum_signal(active)
+        votes_even = int(quorum["votes_even"])
+        votes_odd = int(quorum["votes_odd"])
+        votes_neutral = int(quorum["votes_neutral"])
+        candidate = str(quorum["decision"])
+        selected_votes = int(quorum["selected_votes"])
 
         direction_edge = int(direction_group.get("votes_even", 0)) - int(direction_group.get("votes_odd", 0))
         counter_edge = int(counter_group.get("votes_even", 0)) - int(counter_group.get("votes_odd", 0))
@@ -1939,15 +2029,13 @@ class NeuralSession:
         )
         bandit_values = self.contextual_bandit.values(rl_context)
         bandit_trained = self.contextual_bandit.n >= ContextualBandit.MIN_SAMPLES
+        diagnostic_recommendation = (
+            max(bandit_values, key=bandit_values.get) if bandit_trained else "WARMUP"
+        )
+
+        # O bandido aprende e reporta valores contrafactuais, mas nao tem
+        # autoridade para vetar nem mudar uma direcao aprovada pelo quorum.
         decision = candidate
-        rl_veto_reason = None
-        if candidate in ("EVEN", "ODD") and bandit_trained:
-            candidate_value = bandit_values[candidate]
-            opposite = "ODD" if candidate == "EVEN" else "EVEN"
-            # O modelo pode recomendar abstencao, nunca inverter o quorum original.
-            if candidate_value <= max(0.0, bandit_values[opposite]):
-                decision = "WAIT"
-                rl_veto_reason = "O bandido contextual nao encontrou retorno esperado positivo para o lado aprovado pelo quorum 4/6."
         decision_probability = p_even if decision == "EVEN" else p_odd if decision == "ODD" else None
 
         return {
@@ -1959,7 +2047,10 @@ class NeuralSession:
             "votes_odd": votes_odd,
             "votes_neutral": votes_neutral,
             "votes_required": MAJORITY_VOTES_REQUIRED,
-            "vote_agreement": selected_votes / len(active) if active else 0.0,
+            "vote_agreement": float(quorum["vote_share_of_six"]),
+            "quorum": quorum,
+            "quorum_consensus_index": quorum["consensus_index"],
+            "quorum_consensus_level": quorum["consensus_level"],
             "decision_probability": decision_probability,
             "base_probability_even": base_probability,
             "council_p_even": council_probability,
@@ -2001,8 +2092,10 @@ class NeuralSession:
                 "q_odd": bandit_values["ODD"],
                 "q_wait": bandit_values["WAIT"],
                 "candidate": candidate,
-                "decision": decision,
-                "veto_reason": rl_veto_reason,
+                "decision": candidate,
+                "diagnostic_recommendation": diagnostic_recommendation,
+                "can_override_quorum": False,
+                "veto_reason": None,
             },
             "rl_context": rl_context,
             "digit_analyst": digit_analysis,
