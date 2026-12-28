@@ -96,6 +96,43 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("lastPredictionEventAt", RUNNER)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", RUNNER)
 
+    def test_browser_reports_each_silent_trade_gate_without_removing_protections(self):
+        request = source_block(
+            UI,
+            "function reportTradeBlock(reason,key){",
+            "function handleProposal(data){",
+        )
+        for reason in (
+            "motor neural ainda não está sincronizado",
+            "fila financeira ainda está inicializando",
+            "armazenamento da fila financeira indisponível",
+            "resultado(s) financeiro(s) aguardam confirmação",
+            "existe uma liquidação pendente de gravação",
+            "já existe uma proposta aguardando resposta da Deriv",
+            "já existe um contrato DEMO em acompanhamento",
+            "moeda da conta ainda não foi confirmada pela Deriv",
+            "somente PAR ou ÍMPAR gera uma proposta",
+            "previsão repetida ou fora da sequência atual",
+            "limite temporário de chamadas da Deriv ainda está ativo",
+            "aguardando saldo confirmado pela Deriv",
+        ):
+            self.assertIn(reason, request)
+        self.assertIn("function reportTradeBlock(reason,key)", UI)
+        self.assertIn("now-state.lastTradeBlockLogAt>=15000", UI)
+        self.assertIn("Entrada DEMO não enviada:", UI)
+
+    def test_local_browser_shows_exact_cadence_rejections_instead_of_silently_discarding(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("rejectedInterval.toFixed(0)+' ms'", processor)
+        self.assertIn("exigido exatamente 2.000 ms", processor)
+        self.assertIn("Nenhuma compra é enviada para esse tick", processor)
+        self.assertIn("state.lastCadenceNoticeAt", processor)
+
+
     def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
         trade = source_block(
             RUNNER,
