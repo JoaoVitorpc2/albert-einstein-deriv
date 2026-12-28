@@ -4118,7 +4118,16 @@ class NeuralRegistry:
                 trade = result.get("trade")
                 if isinstance(trade, dict):
                     trade["forecast_snapshot_status"] = forecast_snapshot_status
-                    result["operation_prequential"] = trade.get("operation_prequential", {})
+                    trade["operation_prequential"] = {
+                        **(
+                            trade.get("operation_prequential", {})
+                            if isinstance(trade.get("operation_prequential"), dict) else {}
+                        ),
+                        "forecast_id": forecast_id,
+                        "forecast_snapshot_status": forecast_snapshot_status,
+                        "context_key": authoritative_context,
+                    }
+                    result["operation_prequential"] = trade["operation_prequential"]
                 trade = result.get("trade")
                 if result.get("duplicate"):
                     # Recupera um registo que possa ter sido mantido em memória por
