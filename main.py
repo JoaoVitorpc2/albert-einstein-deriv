@@ -5775,7 +5775,11 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
         for offset, digit in enumerate(payload.digits):
             seq = payload.seq_start + offset
             try:
-                tick_result = session.process_tick(seq, int(digit))
+                # Lotes não carregam o epoch individual de cada tick; não podem
+                # produzir previsões operacionais sem comprovar cadência de 2.000 ms.
+                tick_result = session.process_tick(
+                    seq, int(digit), allow_forecast=False
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (ArithmeticError, OverflowError) as exc:
