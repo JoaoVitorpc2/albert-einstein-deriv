@@ -218,7 +218,7 @@ class RegimeIntelligence:
             if left == previous:
                 counts[right] += 1
         denominator = sum(counts) + 5.0
-        return _clamp(math.fsum(counts[::2]) + 2.5) / denominator
+        return _clamp((math.fsum(counts[::2]) + 2.5) / denominator)
 
     @staticmethod
     def _transition_shift(history: list[int]) -> tuple[float, dict[str, Any]]:
@@ -496,10 +496,6 @@ class RegimeIntelligence:
             "shift_metrics": diagnostics["shift_metrics"],
             "layers": {
                 **{name: _layer_summary(self.layer_stats[name]) for name in LAYER_NAMES},
-                "live_forecasts": {
-                    name: {"p_even": probability, "p_odd": 1.0 - probability}
-                    for name, probability in layer_forecasts.items()
-                },
                 "live_forecasts": {
                     **{
                         name: {"p_even": probability, "p_odd": 1.0 - probability}
