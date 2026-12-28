@@ -2657,6 +2657,13 @@ class NeuralSession:
                 teacher_detail = ensemble.get("professor", {})
                 audit_snapshot = {
                     "context_key": teacher_detail.get("context_key", "unknown"),
+                    "seq": int(seq),
+                    "decision": str(ensemble.get("decision", "WAIT")),
+                    "p_even": float(ensemble.get("p_even", 0.5)),
+                    "p_odd": float(ensemble.get("p_odd", 0.5)),
+                    "decision_probability": ensemble.get("decision_probability"),
+                    "votes_even": int(ensemble.get("votes_even", 0)),
+                    "votes_odd": int(ensemble.get("votes_odd", 0)),
                     "agent_predictions": teacher_detail.get("agent_predictions", []),
                     "regime_intelligence": regime_audit_snapshot,
                     "baseline_p_even": teacher_detail.get("baseline_p_even", ensemble["p_even"]),
@@ -3322,6 +3329,7 @@ class NeuralRegistry:
         self.prediction_db_saved = False
         self.prediction_db_error: str | None = None
         self.db = self._open_prediction_db()
+        self._operation_feedback_hydrated: set[tuple[str, str]] = set()
         self._load()
 
     def _initialise_schema(self, connection: _DatabaseAdapter) -> None:
@@ -3412,6 +3420,7 @@ class NeuralRegistry:
                 profit DOUBLE PRECISION NOT NULL,
                 expected_value DOUBLE PRECISION,
                 trade_brier DOUBLE PRECISION,
+                operation_prequential_json TEXT,
                 outcome TEXT NOT NULL,
                 settled_at DOUBLE PRECISION NOT NULL,
                 PRIMARY KEY (client_id, symbol, contract_id)
@@ -3428,6 +3437,7 @@ class NeuralRegistry:
             "votes_for": "INTEGER",
             "expected_value": "DOUBLE PRECISION",
             "trade_brier": "DOUBLE PRECISION",
+            "operation_prequential_json": "TEXT",
         }
         for column, column_type in trade_migrations.items():
             if connection.backend == "sqlite":
@@ -4014,18 +4024,59 @@ class NeuralRegistry:
                         "persistence": self.persistence_status(),
                     }
 
+                # A verdade do prequential vem do forecast congelado no banco,
+                # nunca de probabilidades/agentes reenviados pelo navegador.
+                frozen_agents: list[dict[str, Any]] | None = None
+                authoritative_context = context_key
+                authoritative_probability = prediction_probability
+                authoritative_votes = votes_for
+                forecast_snapshot_status = "FORECAST_SNAPSHOT_UNAVAILABLE"
+                if forecast_id:
+                    forecast_row = self.db.execute(
+                        """SELECT prediction, p_even, p_odd, audit_json, created_at
+                           FROM forecasts
+                           WHERE forecast_id=? AND client_id=? AND symbol=?""",
+                        (forecast_id, client_id, symbol),
+                    ).fetchone()
+                    if forecast_row is not None:
+                        stored_decision = str(forecast_row[0])
+                        stored_even = float(forecast_row[1])
+                        stored_odd = float(forecast_row[2])
+                        stored_audit = json.loads(forecast_row[3]) if isinstance(forecast_row[3], str) else forecast_row[3]
+                        if (
+                            stored_decision == direction
+                            and isinstance(stored_audit, dict)
+                            and math.isfinite(stored_even) and math.isfinite(stored_odd)
+                            and abs((stored_even + stored_odd) - 1.0) <= 1e-9
+                        ):
+                            candidate_agents = stored_audit.get("agent_predictions")
+                            if isinstance(candidate_agents, list):
+                                frozen_agents = candidate_agents
+                                forecast_snapshot_status = "FROZEN_SNAPSHOT_CONFIRMED"
+                            authoritative_context = str(stored_audit.get("context_key") or context_key or "unknown")
+                            authoritative_probability = stored_even if direction == "EVEN" else stored_odd
+                            authoritative_votes = int(
+                                stored_audit.get("votes_even" if direction == "EVEN" else "votes_odd", votes_for or 0)
+                            )
+                        else:
+                            forecast_snapshot_status = "FORECAST_DIRECTION_MISMATCH"
                 # Trabalha numa cópia: uma falha SQL não pode marcar o contrato como
                 # processado apenas na RAM e impedir que a fila do navegador tente de novo.
                 candidate_auditor = copy.deepcopy(original_auditor)
                 result = candidate_auditor.record_trade(
                     trade_id=contract_id, forecast_id=forecast_id,
                     direction=direction, stake=stake, profit=profit, symbol=symbol,
-                    context_key=context_key,
-                    prediction_probability=prediction_probability,
+                    context_key=authoritative_context,
+                    prediction_probability=authoritative_probability,
                     ask_price=ask_price,
                     payout=payout,
-                    votes_for=votes_for,
+                    votes_for=authoritative_votes,
+                    agent_predictions=frozen_agents,
                 )
+                trade = result.get("trade")
+                if isinstance(trade, dict):
+                    trade["forecast_snapshot_status"] = forecast_snapshot_status
+                    result["operation_prequential"] = trade.get("operation_prequential", {})
                 trade = result.get("trade")
                 if result.get("duplicate"):
                     # Recupera um registo que possa ter sido mantido em memória por
@@ -4046,15 +4097,20 @@ class NeuralRegistry:
                     """INSERT INTO trade_outcomes
                        (client_id, symbol, contract_id, forecast_id, direction, context_key,
                         prediction_probability, ask_price, payout, votes_for, stake, profit,
-                        expected_value, trade_brier, outcome, settled_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        expected_value, trade_brier, operation_prequential_json, outcome, settled_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(client_id, symbol, contract_id) DO NOTHING""",
                     (
                         client_id, symbol, contract_id, forecast_id, direction,
                         trade.get("context_key"), trade.get("prediction_probability"),
                         trade.get("ask_price"), trade.get("payout"), trade.get("votes_for"),
                         float(stake), float(profit), trade.get("expected_value"),
-                        trade.get("trade_brier"), str(trade["outcome"]), float(trade["settled_at"]),
+                        trade.get("trade_brier"),
+                        json.dumps(
+                            trade.get("operation_prequential", {}),
+                            separators=(",", ":"), allow_nan=False,
+                        ),
+                        str(trade["outcome"]), float(trade["settled_at"]),
                     ),
                 )
                 if getattr(cursor, "rowcount", 1) == 0:
@@ -4176,6 +4232,82 @@ class NeuralRegistry:
             session.ev_evidence_rows.extend(list(session.ensemble_rolling))
             session.ev_evidence_source = "active_session_rolling_fallback"
 
+    def _hydrate_operation_feedback(self, session: NeuralSession) -> None:
+        """Backfill idempotente do feedback de liquidações antigas com forecast audit persistido."""
+        key = (session.client_id, session.symbol)
+        if key in self._operation_feedback_hydrated:
+            return
+        self._operation_feedback_hydrated.add(key)
+        if self.db is None:
+            return
+        original_auditor = session.auditor
+        original_updated_at = session.updated_at
+        try:
+            rows = self.db.execute(
+                """SELECT t.contract_id, t.direction, t.outcome, t.forecast_id,
+                          f.prediction, f.audit_json
+                   FROM trade_outcomes t
+                   LEFT JOIN forecasts f
+                     ON f.forecast_id=t.forecast_id
+                    AND f.client_id=t.client_id AND f.symbol=t.symbol
+                   WHERE t.client_id=? AND t.symbol=?
+                     AND (t.operation_prequential_json IS NULL OR t.operation_prequential_json='')
+                   ORDER BY t.settled_at ASC LIMIT 1000""",
+                (session.client_id, session.symbol),
+            ).fetchall()
+            if not rows:
+                return
+            candidate = copy.deepcopy(original_auditor)
+            updates: list[tuple[str, str, str]] = []
+            for contract_id, direction, outcome, forecast_id, forecast_decision, audit_raw in rows:
+                audit = {}
+                try:
+                    audit = json.loads(audit_raw) if isinstance(audit_raw, str) else audit_raw
+                except Exception:
+                    audit = {}
+                snapshot = audit.get("agent_predictions") if isinstance(audit, dict) else None
+                context_key = str(audit.get("context_key") or "unknown") if isinstance(audit, dict) else "unknown"
+                score = (
+                    candidate._score_operation_agents(
+                        str(contract_id), str(direction), str(outcome), snapshot
+                    )
+                    if forecast_id and forecast_decision == direction and isinstance(snapshot, list)
+                    else {
+                        "status": "FORECAST_SNAPSHOT_UNAVAILABLE",
+                        "samples": 0,
+                        "brier": None,
+                        "scoring": "no_valid_frozen_forecast",
+                    }
+                )
+                score = {**score, "forecast_id": forecast_id, "context_key": context_key}
+                updates.append((
+                    json.dumps(score, separators=(",", ":"), allow_nan=False),
+                    session.client_id, str(contract_id),
+                ))
+            session.auditor = candidate
+            session.updated_at = time.time()
+            for operation_json, client_id, contract_id in updates:
+                self.db.execute(
+                    """UPDATE trade_outcomes SET operation_prequential_json=?
+                       WHERE client_id=? AND symbol=? AND contract_id=?
+                         AND (operation_prequential_json IS NULL OR operation_prequential_json='')""",
+                    (operation_json, client_id, session.symbol, contract_id),
+                )
+            self._upsert_session_state(session)
+            self.db.commit()
+        except Exception:
+            try:
+                self.db.rollback()
+            except Exception:
+                pass
+            session.auditor = original_auditor
+            session.updated_at = original_updated_at
+            # Marcar como hidratado evita bloquear a rota de ticks com repetidos
+            # backfills; a liquidação atual ainda possui sua própria transação.
+            self.model_state_saved = False
+            self.model_state_error = "O feedback prequential histórico das operações ainda não pôde ser reconstruído."
+            return
+
     def get(self, client_id: str, symbol: str) -> NeuralSession:
         key = (client_id, symbol)
         with self.lock:
@@ -4186,6 +4318,7 @@ class NeuralRegistry:
                 self.sessions[key] = NeuralSession(client_id, symbol)
             session = self.sessions[key]
             self._hydrate_ev_evidence(session)
+            self._hydrate_operation_feedback(session)
             session.updated_at = time.time()
             return session
 
