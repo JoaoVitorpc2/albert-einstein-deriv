@@ -2567,22 +2567,13 @@ class NeuralSession:
             rolling = list(self.ensemble_rolling)
             recent_accuracy = _mean([x["hit"] for x in rolling]) if rolling else None
             recent_brier = _mean([x["brier"] for x in rolling]) if rolling else None
-            all_models_ready = all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS)
-            confidence = float(ensemble["confidence"])
             math_ok = self._math_guard(modules, ensemble)
-            # A autorização operacional usa aquecimento neural, integridade,
-            # quorum e, apenas se configurado à parte, o filtro Brier adicional.
-            brier_pass = (
-                not self.require_brier_improvement
-                or (recent_brier is not None and recent_brier < 0.25)
-            )
-            time_machine_ok, time_machine_reason = _time_machine_trade_gate(
-                self.time_machine_report
-            )
             agent_predictions = (
                 ensemble.get("professor", {}).get("agent_predictions", [])
                 if isinstance(ensemble.get("professor"), dict) else []
             )
+            # EV, Brier, evidência histórica e Máquina do Tempo ficam nos painéis.
+            # Não têm autoridade para vetar uma direção aprovada pelo quórum.
             intelligence = self._live_intelligence_report(
                 current_probability=ensemble.get("decision_probability"),
                 current_agents=agent_predictions,
@@ -2593,24 +2584,17 @@ class NeuralSession:
             ev_evidence_ready = bool(
                 isinstance(ev_reference, dict) and ev_reference.get("ready") is True
             )
-            # A Máquina do Tempo não decide direção. O EV Gate só pode ser
-            # avaliado depois de existir histórico prequential comparável.
             eligible = bool(
                 math_ok
                 and self.tick_gaps == 0
                 and ensemble["full_ensemble"]
-                and all_models_ready
-                and self.ensemble_n >= MIN_TRADE_EVALUATIONS
-                and time_machine_ok
-                and brier_pass
-                and ev_evidence_ready
                 and ensemble["decision"] in ("EVEN", "ODD")
             )
             base_trade_reason = _trade_block_reason(
                 math_ok=math_ok,
                 tick_gaps=self.tick_gaps,
                 full_ensemble=bool(ensemble["full_ensemble"]),
-                all_models_ready=all_models_ready,
+                all_models_ready=all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS),
                 ensemble_n=self.ensemble_n,
                 recent_brier=recent_brier,
                 decision=str(ensemble["decision"]),
@@ -2618,18 +2602,27 @@ class NeuralSession:
                 votes_odd=int(ensemble["votes_odd"]),
                 votes_required=int(ensemble["votes_required"]),
                 require_brier_improvement=self.require_brier_improvement,
-                time_machine_ok=time_machine_ok,
-                time_machine_reason=time_machine_reason,
-                brier_pass=brier_pass,
+                time_machine_ok=True,
+                time_machine_reason="",
+                brier_pass=True,
             )
-            other_trade_requirements_pass = bool(
-                math_ok and self.tick_gaps == 0 and ensemble["full_ensemble"]
-                and all_models_ready and self.ensemble_n >= MIN_TRADE_EVALUATIONS
-                and brier_pass and ensemble["decision"] in ("EVEN", "ODD")
-            )
-            if other_trade_requirements_pass and not ev_evidence_ready:
-                base_trade_reason = "EV Gate: " + str(
-                    ev_reference.get("reason", "calibração cronológica insuficiente.")
+            if not math_ok:
+                base_trade_reason = "Validador matemático bloqueou o sinal."
+            elif self.tick_gaps:
+                base_trade_reason = "Existem ticks ausentes; sincronize novamente o histórico."
+            elif not ensemble["full_ensemble"]:
+                base_trade_reason = "Contexto inicial incompleto: são necessários 25 ticks para calcular as seis janelas."
+            elif ensemble["decision"] == "WAIT":
+                base_trade_reason = (
+                    f"Previsão aguardando consenso: PAR {int(ensemble['votes_even'])}/6 · "
+                    f"ÍMPAR {int(ensemble['votes_odd'])}/6. São necessários pelo menos 4/6 "
+                    "e confirmação pela mediana."
+                )
+            else:
+                side = "PAR" if ensemble["decision"] == "EVEN" else "ÍMPAR"
+                base_trade_reason = (
+                    f"Previsão final disponível: {side} pelo quórum 4/6. "
+                    "EV, Brier, Máquina do Tempo e a Arena são diagnósticos, não vetos."
                 )
             response = {
                 "ok": True,
