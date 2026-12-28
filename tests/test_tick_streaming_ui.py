@@ -124,6 +124,10 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("async function handleProposal(data){"):
             self.html.index("function handleBuy(data){")
         ]
+        handle_buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
         statement = self.html[
             self.html.index("function reconcilePendingBuyStatement("):
             self.html.index("function maybeResumeAutoAfterNeuralSync(")
