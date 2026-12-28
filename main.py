@@ -71,7 +71,6 @@ SYMBOLS = {"R_10", "R_25", "R_50", "R_75", "R_100"}
 FEATURE_COUNT = 19
 HIDDEN_UNITS = 8
 MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
-MIN_TRADE_EVALUATIONS = 50  # aquecimento minimo para liberar entradas em DEMO
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 6
 TRADE_POLICY_VERSION = 8
@@ -2598,17 +2597,10 @@ class NeuralSession:
                 math_ok=math_ok,
                 tick_gaps=self.tick_gaps,
                 full_ensemble=bool(ensemble["full_ensemble"]),
-                all_models_ready=all(self.models[w].n >= MIN_TRADE_EVALUATIONS for w in WINDOWS),
-                ensemble_n=self.ensemble_n,
-                recent_brier=recent_brier,
                 decision=str(ensemble["decision"]),
                 votes_even=int(ensemble["votes_even"]),
                 votes_odd=int(ensemble["votes_odd"]),
                 votes_required=int(ensemble["votes_required"]),
-                require_brier_improvement=self.require_brier_improvement,
-                time_machine_ok=True,
-                time_machine_reason="",
-                brier_pass=True,
             )
             if not math_ok:
                 base_trade_reason = "Validador matemático bloqueou o sinal."
@@ -2677,14 +2669,10 @@ class NeuralSession:
                 "eligible_for_demo_trade": eligible,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A direção continua seguindo o quorum principal 4/6. O EV Gate exige "
-                    "calibração prequential histórica e proposta econômica favorável; "
-                    "nenhum módulo novo é considerado melhoria sem teste cronológico independente e DEMO."
+                    "A direção segue os seis agentes principais com pesos iguais, quorum 4/6 e confirmação pela mediana. "
+                    "EV, Brier, calibração, replay e Arena são diagnósticos e não vetam nem atrasam o sinal."
                 ),
-                "trade_block_reason": (
-                    base_trade_reason if not eligible else
-                    "Quorum 4/6 e evidência calibrada válidos; a proposta ainda precisa superar o EV Gate."
-                ),
+                "trade_block_reason": base_trade_reason,
                 "new_forecast": new_forecast,
                 "resolved_forecast": resolved_forecast,
                 "duplicate": False,
@@ -3046,11 +3034,7 @@ def _time_machine_trade_gate(report: Any) -> tuple[bool, str]:
 
 def _trade_block_reason(
     *, math_ok: bool, tick_gaps: int, full_ensemble: bool,
-    all_models_ready: bool, ensemble_n: int,
-    recent_brier: float | None, decision: str,
-    votes_even: int, votes_odd: int, votes_required: int,
-    require_brier_improvement: bool,
-    time_machine_ok: bool, time_machine_reason: str, brier_pass: bool,
+    decision: str, votes_even: int, votes_odd: int, votes_required: int,
 ) -> str:
     """Mostra apenas integridade, contexto e a decisão final do quórum."""
     if not math_ok:
@@ -4154,7 +4138,6 @@ class NeuralRegistry:
                 "require_brier_improvement": session.require_brier_improvement,
                 "brier_policy_initialized": session.brier_policy_initialized,
                 "trade_policy_version": TRADE_POLICY_VERSION,
-                "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
                 "statistical_warning": (
                     "A Máquina do Tempo não demonstrou vantagem estatística. O modo alta frequência está liberado somente para teste em DEMO; isso não indica vantagem nem garante lucro."
                     if not (session.time_machine_report and session.time_machine_report.get("passed") is True) else
@@ -4181,7 +4164,7 @@ class NeuralRegistry:
                 "eligible_for_demo_trade": False,
                 "trade_block_reason": (
                     previous.get("trade_block_reason") if previous else
-                    (session.time_machine_report.get("reason") if session.time_machine_report else "Aguardando a Máquina do Tempo validar o historico fora da amostra.")
+                    "Aguardando a próxima previsão nova; os relatórios históricos são apenas diagnósticos."
                 ),
                 "math_guard": {
                     "ok": math_ok,
@@ -4574,14 +4557,14 @@ async def health() -> JSONResponse:
                 "leave-one-agent-and-group-out-contribution",
                 "prequential-probability-calibration-and-uncertainty",
                 "newey-west-regime-diagnostics",
-                "conservative-expected-value-gate",
+                "conservative-expected-value-diagnostics",
                 "newey-west-professor-promotion",
                 "economic-and-data-integrity-supervisor",
             ],
             "ev_calibration_minimum_samples": 30,
             "ev_minimum_margin_rate": 0.02,
             "professor_einstein_version": ProfessorEinstein.VERSION,
-            "trade_direction": "minimum-four-of-six-majority-with-council-probability-validation",
+            "trade_direction": "equal-weight-six-core-agents-4-of-6-with-median-probability-confirmation",
             "majority_votes_required": MAJORITY_VOTES_REQUIRED,
             "decision_policy_version": DECISION_POLICY_VERSION,
             "windows": list(WINDOWS),
@@ -4589,7 +4572,6 @@ async def health() -> JSONResponse:
             "feature_count": FEATURE_COUNT,
             "correlation_minimum_samples": MIN_CORRELATION_SAMPLES,
             "minimum_evaluations": MIN_EVALUATIONS,
-            "minimum_trade_evaluations": MIN_TRADE_EVALUATIONS,
             "trade_mode": "high-frequency-demo-only",
             "trade_policy_version": TRADE_POLICY_VERSION,
             "server_runner_available": bool(NEURAL.db_backend == "postgresql" and os.getenv("RUNNER_ENCRYPTION_KEY") and os.getenv("RUNNER_INTERNAL_SECRET") and os.getenv("RUNNER_WORKER_ENABLED", "").strip().lower() in {"1", "true", "yes"}),
