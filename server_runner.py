@@ -1249,7 +1249,7 @@ class DemoRunner:
                     "CONTRACT_TRACKING_RETRY",
                     "Compra confirmada; a assinatura de liquidação será recuperada na reconexão.",
                     seq=prediction_seq,
-                    forecast_id=meta.get("ForecastId"),
+                    forecast_id=meta.get("forecastId"),
                     contract_id=contract_id,
                     error=str(exc)[:160],
                     event_at=purchase_epoch,
