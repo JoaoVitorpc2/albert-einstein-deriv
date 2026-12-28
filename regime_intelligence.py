@@ -595,8 +595,19 @@ class RegimeIntelligence:
         reliability_stats = self.layer_stats["ensemble_reliability"]
         reliability_n = max(0, int(reliability_stats.get("n", 0) or 0))
         reliability_correct = max(0, int(reliability_stats.get("correct", 0) or 0))
-        reliability_posterior = float(reliability_correct + 2) / float(reliability_n + 4)
-        reliability_maturity = float(reliability_n) / (float(reliability_n) + 8.0)
+        global_reliability_posterior = float(reliability_correct + 2) / float(reliability_n + 4)
+        regime_reliability_stats = self.regime_layer_stats.get(
+            f"{self.regime_id}|ensemble_reliability", _new_stats()
+        )
+        regime_reliability_n = max(0, int(regime_reliability_stats.get("n", 0) or 0))
+        regime_reliability_correct = max(0, int(regime_reliability_stats.get("correct", 0) or 0))
+        reliability_prior_mass = 8.0
+        reliability_posterior = (
+            reliability_prior_mass * global_reliability_posterior + regime_reliability_correct
+        ) / (reliability_prior_mass + regime_reliability_n)
+        reliability_maturity = (
+            float(regime_reliability_n) / (float(regime_reliability_n) + 8.0)
+        )
         target_scale = _clamp(0.75 + 0.50 * reliability_posterior, 0.75, 1.15)
         confidence_scale = 1.0 + reliability_maturity * (target_scale - 1.0)
         adjusted = _clamp(
@@ -628,7 +639,9 @@ class RegimeIntelligence:
             "adjusted_probability": adjusted,
             "overlay_strength": overlay_strength,
             "reliability_samples": reliability_n,
+            "reliability_regime_samples": regime_reliability_n,
             "reliability_accuracy_posterior": reliability_posterior,
+            "reliability_global_accuracy_posterior": global_reliability_posterior,
             "confidence_scale": confidence_scale,
             "direction_locked_to_quorum": direction_locked,
             "quorum_direction": side,
@@ -754,6 +767,12 @@ class RegimeIntelligence:
                     "ensemble_reliability": {"p_correct": reliability_p},
                 },
             },
+            "regime_layers": {
+                name: _layer_summary(
+                    self.regime_layer_stats.get(f"{regime_id}|{name}", _new_stats())
+                )
+                for name in LAYER_NAMES
+            },
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
             "adaptive_policy": policy_snapshot,
@@ -809,6 +828,13 @@ class RegimeIntelligence:
         )
         self._record_stats(
             self.layer_stats["ensemble_reliability"],
+            reliability_hit, reliability_brier, reliability_loss,
+        )
+        reliability_regime_key = f"{regime_id}|ensemble_reliability"
+        if reliability_regime_key not in self.regime_layer_stats:
+            self.regime_layer_stats[reliability_regime_key] = _new_stats()
+        self._record_stats(
+            self.regime_layer_stats[reliability_regime_key],
             reliability_hit, reliability_brier, reliability_loss,
         )
         layer_results["ensemble_reliability"] = {
@@ -919,6 +945,12 @@ class RegimeIntelligence:
             "layers": {
                 **{name: _layer_summary(self.layer_stats[name]) for name in LAYER_NAMES},
             },
+            "regime_layers": {
+                name: _layer_summary(
+                    self.regime_layer_stats.get(f"{self.regime_id}|{name}", _new_stats())
+                )
+                for name in LAYER_NAMES
+            },
             "agent_feedback": self._agent_feedback(),
             "prequential": self._prequential_summary(),
             "prequential_training_from_seed": False,
@@ -944,6 +976,12 @@ class RegimeIntelligence:
         report["layers"].update({
             name: _layer_summary(stats) for name, stats in self.layer_stats.items()
         })
+        report["regime_layers"] = {
+            name: _layer_summary(
+                self.regime_layer_stats.get(f"{self.regime_id}|{name}", _new_stats())
+            )
+            for name in LAYER_NAMES
+        }
         report["agent_feedback"] = self._agent_feedback()
         report["prequential"] = self._prequential_summary()
         if not isinstance(report.get("adaptive_policy"), dict):
