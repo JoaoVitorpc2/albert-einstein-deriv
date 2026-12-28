@@ -1875,7 +1875,13 @@ class NeuralSession:
             raise ArithmeticError("Dimensao inesperada do contexto de reforco.")
         return context
 
-    def _predict_ensemble(self, modules: list[dict[str, Any]], shadow: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _predict_ensemble(
+        self,
+        modules: list[dict[str, Any]],
+        shadow: dict[str, Any] | None = None,
+        *,
+        seq: int | None = None,
+    ) -> dict[str, Any]:
         shadow = shadow or {}
         active = [item for item in modules if item["ready"]]
         if not active:
@@ -1988,6 +1994,14 @@ class NeuralSession:
         # já observados. O Digit Statistician continua fora dos 18 votantes.
         ria_adaptation_error: str | None = None
         try:
+            # O regime é atualizado com o tick recém-chegado antes de aplicar
+            # os pesos à previsão do sucessor, sem contar a mudança duas vezes.
+            self.regime_intelligence.prepare_regime(
+                int(seq if seq is not None else self.last_seq + 1),
+                list(self.history),
+                agent_predictions,
+                base_probability,
+            )
             ria_agent_weight_multipliers = self.regime_intelligence.adaptive_agent_weight_map(
                 agent_predictions
             )
@@ -2535,7 +2549,7 @@ class NeuralSession:
             self.history.append(digit)
             modules = self._module_predictions()
             shadow = self._shadow_predictions()
-            ensemble = self._predict_ensemble(modules, shadow)
+            ensemble = self._predict_ensemble(modules, shadow, seq=int(seq))
             ensemble["shadow"] = shadow
             teacher_detail = ensemble.get("professor", {})
             live_agent_predictions = (
