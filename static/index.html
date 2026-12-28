@@ -930,6 +930,7 @@
       pl:state.session.pl,lossStreak:state.session.lossStreak,
       martingaleStep:state.session.martingaleStep,lastStake:state.session.lastStake,
       activeContract:state.activeContract,activeContractMeta:state.activeContractMeta,
+      pendingBuyMeta:state.pendingBuyMeta?{...state.pendingBuyMeta}:null,
       settledIds:Array.from(state.settledContractIds).slice(-50),
       openedIds:Array.from(state.openedContractIds).slice(-500),
       tradedForecastIds:Array.from(state.tradedForecastIds).slice(-500),
@@ -953,7 +954,7 @@
   async function loadMartingaleState(accountId,symbol){
     state.martingaleStorageKey=makeMartingaleStorageKey(accountId,symbol);
     state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
-    state.activeContract=null;state.activeContractMeta=null;state.settledContractIds=new Set();
+    state.activeContract=null;state.activeContractMeta=null;state.pendingBuyMeta=null;state.settledContractIds=new Set();
     state.openedContractIds=new Set();state.tradedForecastIds=new Set();
     let localSaved=null,indexedSaved=null;
     try{localSaved=JSON.parse(localStorage.getItem(state.martingaleStorageKey)||'null');}catch(_){}
@@ -968,6 +969,11 @@
       if(Number.isSafeInteger(step)&&step>=0)state.session.martingaleStep=step;
       if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
       if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
+      if(saved.pendingBuyMeta&&typeof saved.pendingBuyMeta==='object'){
+        state.pendingBuyMeta={...saved.pendingBuyMeta,statementReqId:null,uncertain:true};
+        state.pendingBuyMeta.reconciliationAttempts=Number(state.pendingBuyMeta.reconciliationAttempts)||0;
+        addLog('Foi recuperada uma compra DEMO sem confirmação final. Novas entradas bloqueadas até conferir o extrato oficial da Deriv.','warn');
+      }
       if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
       if(Array.isArray(saved.openedIds))state.openedContractIds=new Set(saved.openedIds.map(String).slice(-500));
       if(Array.isArray(saved.tradedForecastIds))state.tradedForecastIds=new Set(saved.tradedForecastIds.map(String).slice(-500));
@@ -2376,7 +2382,7 @@
 
   function maybeResumeAutoAfterNeuralSync(){
     if(!state.autoResumeAfterNeuralRecovery||state.paused||state.manualDisconnect)return false;
-    if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
+    if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.pendingBuyMeta||state.activeContract||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
     state.auto=true;
     $("autoTrade").checked=true;
     state.autoResumeAfterNeuralRecovery=false;
@@ -3297,6 +3303,7 @@
     if(state.tradeOutbox.length)return reportTradeBlock(state.tradeOutbox.length+' resultado(s) financeiro(s) aguardam confirmação antes de novas entradas','outbox-pending');
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
     if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
+    if(state.pendingBuyMeta)return reportTradeBlock('existe uma compra enviada sem confirmação; o extrato da Deriv precisa ser conciliado antes de qualquer nova entrada','buy-confirmation-pending');
     if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
     if(state.cloudRunner)return reportTradeBlock('o worker associado controla as compras; o caminho local foi bloqueado para evitar dupla execução','runner-active');
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
@@ -3330,10 +3337,11 @@
       return;
     }
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    const proposalReqId=nextId();
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
-    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
+    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
     state.lastTradeTick=predictionSeq;
@@ -3370,11 +3378,13 @@
       pauseBot('Saldo insuficiente ou desatualizado para confirmar esta stake.');return;
     }
     state.session.lastStake=pending.amount;
-    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:Date.now()};
+    const buyReqId=nextId();
+    const buySentAt=Date.now();
+    state.pendingBuyMeta={...pending,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
     persistMartingaleState();
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
-    if(!send({buy:p.id,price:ask,req_id:nextId()})){
+    if(!send({buy:p.id,price:ask,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
     }else{
