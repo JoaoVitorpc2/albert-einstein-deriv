@@ -486,6 +486,7 @@
   const MAX_MARTINGALE_MULTIPLIER = 10.00;
   const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
+  const DERIV_TICK_INTERVAL_MS = 2000;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
   const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
@@ -509,12 +510,12 @@
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
-    manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
+    manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, lastDerivTickId:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribedForId:null, contractSubscribePendingForId:null,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
-    contractSubscriptionId:null, settledContractIds:new Set(),
+    contractSubscriptionId:null, settledContractIds:new Set(), tradedForecastIds:new Set(), openedContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
     neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualHiddenKeys:new Set(), lastTradeBlockReason:'', lastTradeBlockLogAt:0, lastCadenceNoticeAt:0,
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
@@ -928,7 +929,10 @@
       pl:state.session.pl,lossStreak:state.session.lossStreak,
       martingaleStep:state.session.martingaleStep,lastStake:state.session.lastStake,
       activeContract:state.activeContract,activeContractMeta:state.activeContractMeta,
-      settledIds:Array.from(state.settledContractIds).slice(-50),savedAt:Date.now()
+      settledIds:Array.from(state.settledContractIds).slice(-50),
+      openedIds:Array.from(state.openedContractIds).slice(-500),
+      tradedForecastIds:Array.from(state.tradedForecastIds).slice(-500),
+      savedAt:Date.now()
     };
     let localSaved=false,indexedDbSaved=false;
     try{localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));localSaved=true;}
@@ -949,6 +953,7 @@
     state.martingaleStorageKey=makeMartingaleStorageKey(accountId,symbol);
     state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
     state.activeContract=null;state.activeContractMeta=null;state.settledContractIds=new Set();
+    state.openedContractIds=new Set();state.tradedForecastIds=new Set();
     let localSaved=null,indexedSaved=null;
     try{localSaved=JSON.parse(localStorage.getItem(state.martingaleStorageKey)||'null');}catch(_){}
     try{indexedSaved=await readFinancialIndexedRecord('martingale:'+state.martingaleStorageKey);}catch(_){}
@@ -963,6 +968,8 @@
       if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
       if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
       if(Array.isArray(saved.settledIds))state.settledContractIds=new Set(saved.settledIds.map(String).slice(-50));
+      if(Array.isArray(saved.openedIds))state.openedContractIds=new Set(saved.openedIds.map(String).slice(-500));
+      if(Array.isArray(saved.tradedForecastIds))state.tradedForecastIds=new Set(saved.tradedForecastIds.map(String).slice(-500));
       addLog(`Martingale automático restaurado para ${symbol}: nível ${state.session.martingaleStep}/${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS}.`);
     }else addLog(`Martingale iniciado na stake-base para ${symbol}.`);
     const storageVerified=await persistMartingaleState();
@@ -970,6 +977,10 @@
     renderStats();
   }
   function isApiTrue(value){return value===true||value===1||value==='1';}
+  function positiveDerivEpoch(value){
+    const parsed=Number(value);
+    return Number.isFinite(parsed)&&parsed>0?parsed:null;
+  }
   function isContractSettled(contract){
     const status=String(contract.status||'').toLowerCase();
     return isApiTrue(contract.is_sold)||isApiTrue(contract.is_expired)||
@@ -1102,10 +1113,15 @@
       const profitText=Number.isFinite(profit)?(profit>0?'+':'')+profit.toFixed(2):'—';
       const timingHtml=details.timing&&typeof details.timing==='object'
         ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
+      const tickAudit=details.tick_audit&&typeof details.tick_audit==='object'?details.tick_audit:{};
+      const tickAuditParts=[];
+      if(Number.isFinite(Number(tickAudit.tick_to_purchase_ms)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickAudit.tick_to_purchase_ms))+' ms');
+      if(Number.isFinite(Number(tickAudit.entry_to_settlement_ms)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(tickAudit.entry_to_settlement_ms))+' ms');
+      const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
       const when=formatSaoPauloDateTime(at);
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      return `<div class="logitem"><span class="muted">${escapeHtml(when)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2454,6 +2470,7 @@
         const digit=tick&&typeof tick==="object"?tick.digit:null;
         const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
         const derivTickIntervalMs=tick&&Number.isFinite(tick.intervalMs)?tick.intervalMs:null;
+        const tickReceivedMonotonic=tick&&Number.isFinite(tick.receivedMonotonic)?Number(tick.receivedMonotonic):null;
         if(!Number.isInteger(digit)||digit<0||digit>9)continue;
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
@@ -2499,6 +2516,10 @@
         const latestCreatedForecast=result.new_forecast||null;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
+          derivEpoch,
+          derivTickIntervalMs,
+          cadenceValid:result.cadence_valid===true,
+          tickReceivedMonotonic,
           pEven:Number(result.ensemble.p_even),
           decision:result.ensemble.decision||"WAIT",
           votesEven:Number(result.ensemble.votes_even||0),
@@ -2626,28 +2647,33 @@
   }
   function onTick(tick){
     if(tick.symbol&&tick.symbol!==state.symbol)return;
+    const receivedMonotonic=performance.now();
+    const tickId=tick.id===undefined||tick.id===null?'':String(tick.id);
+    if(tickId&&tickId===state.lastDerivTickId)return;
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
     const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
-    const quoteValue=Number(tick.quote);
-    if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
-    state.history.push(digit);if(state.history.length>1200)state.history.shift();
-    state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
-    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     const epochValue=Number(tick.epoch);
-    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>=0?epochValue:null;
+    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>0?epochValue:null;
     let intervalMs=null;
     if(tickEpoch===null){
       state.lastDerivEpoch=null;
     }else{
       if(Number.isSafeInteger(state.lastDerivEpoch)){
         intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
+        // Um epoch repetido ou regressivo não é um novo tick da fonte.
+        // Não avança sequência, não resolve previsão e não entra na fila neural.
+        if(intervalMs<=0)return;
       }
-      if(!Number.isSafeInteger(state.lastDerivEpoch)||tickEpoch>state.lastDerivEpoch){
-        state.lastDerivEpoch=tickEpoch;
-      }
+      state.lastDerivEpoch=tickEpoch;
     }
+    if(tickId)state.lastDerivTickId=tickId;
+    const quoteValue=Number(tick.quote);
+    if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
+    state.history.push(digit);if(state.history.length>1200)state.history.shift();
+    state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
+    if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     renderDigits();renderStats();
-    queueNeuralTick({digit,epoch:tickEpoch,intervalMs});
+    queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic});
   }
   function onHistory(data){
     const h=data.history||{};const prices=h.prices||[];
@@ -2681,7 +2707,7 @@
   }
   function requestFeed(){
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
-    state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
+    state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;state.lastDerivTickId=null;
     const sym=state.symbol;
     send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
     send({ticks:sym,subscribe:1,req_id:nextId()});
@@ -3248,6 +3274,18 @@
       addLog('Entrada DEMO não enviada: '+reason+'.','warn');
     }
   }
+  function isCurrentDerivTickSignal(signal){
+    const sourceEpoch=Number(signal?.derivEpoch);
+    const intervalMs=Number(signal?.derivTickIntervalMs);
+    const receivedMonotonic=Number(signal?.tickReceivedMonotonic);
+    const ageMs=performance.now()-receivedMonotonic;
+    return signal?.cadenceValid===true
+      &&Number.isSafeInteger(sourceEpoch)&&sourceEpoch>0
+      &&sourceEpoch===state.lastDerivEpoch
+      &&intervalMs===DERIV_TICK_INTERVAL_MS
+      &&Number.isFinite(receivedMonotonic)
+      &&Number.isFinite(ageMs)&&ageMs>=0&&ageMs<DERIV_TICK_INTERVAL_MS;
+  }
 
   function maybeRequestTrade(pred){
     if(state.neuralBlocked)return reportTradeBlock('motor neural ainda não está sincronizado','neural');
@@ -3258,9 +3296,14 @@
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
     if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
     if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
+    if(state.cloudRunner)return reportTradeBlock('o worker associado controla as compras; o caminho local foi bloqueado para evitar dupla execução','runner-active');
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
+    if(!isCurrentDerivTickSignal(pred))return reportTradeBlock('a previsão não pertence mais ao último tick Deriv válido de 2.000 ms ou já ultrapassou sua janela de 2 segundos','stale-source-tick');
+    const forecastId=String(pred.forecastId||'');
+    if(!forecastId)return reportTradeBlock('a previsão não possui forecast_id confirmado; compra bloqueada','forecast-id-missing');
+    if(state.tradedForecastIds.has(forecastId))return reportTradeBlock('este forecast_id já teve uma proposta enviada; duplicidade bloqueada','duplicate-forecast-'+forecastId);
     // A proposta acompanha a previsão do tick atual; sem cooldown temporal.
     // A sequência, a proposta pendente e os controles de segurança evitam duplicidade.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
@@ -3285,13 +3328,15 @@
       return;
     }
     const decisionProbability=Number(pred.pDecision);
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId:pred.forecastId||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:nextId()})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
     state.lastTradeTick=predictionSeq;
+    state.tradedForecastIds.add(forecastId);
+    persistMartingaleState();
   }
   function handleProposal(data){
     const p=data.proposal;if(!p||!state.pendingProposal)return;
@@ -3303,13 +3348,17 @@
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
-    if(state.tickCount!==pending.marketTickCount){
+    if(state.tickCount!==pending.marketTickCount||state.lastDerivEpoch!==pending.derivEpoch||!isCurrentDerivTickSignal(pending)){
       releaseDerivTradeReservation();
-      addLog('Proposta descartada: chegou um novo tick antes da confirmação; nenhuma compra será feita com previsão atrasada.');
+      addLog('Proposta descartada: o tick de origem mudou ou ultrapassou 2.000 ms antes da confirmação. Nenhuma compra será feita com previsão atrasada.','warn');
       return;
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    if(state.martingalePersistenceBlocked){
+      releaseDerivTradeReservation();
+      addLog('Compra cancelada: a proteção persistente do martingale não foi confirmada.','warn');return;
+    }
     if(pending.martingaleStep!==(Number(state.session.martingaleStep)||0)){
       releaseDerivTradeReservation();
       addLog('Compra cancelada: o nível do martingale mudou durante a proposta.','warn');return;
@@ -3331,10 +3380,37 @@
   }
   function handleBuy(data){
     const buy=data.buy;if(!buy?.contract_id){state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();updateResetPLButton();addPurchaseLog('A Deriv não confirmou a compra.','warn');return;}
-    state.session.trades+=1;state.activeContract=String(buy.contract_id);
-    state.activeContractMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    const contractId=String(buy.contract_id);
+    if(state.openedContractIds.has(contractId)){
+      addLog('Confirmação repetida ignorada para o contrato '+contractId+'. Nenhuma segunda operação foi contabilizada.');
+      releaseDerivTradeReservation();
+      return;
+    }
+    state.openedContractIds.add(contractId);
+    const pendingMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    const actualStake=Number(buy.buy_price);
+    const purchaseEpoch=positiveDerivEpoch(buy.purchase_time??buy.start_time);
+    const predictionEpoch=positiveDerivEpoch(pendingMeta.derivEpoch);
+    const tickToPurchaseMs=purchaseEpoch!==null&&predictionEpoch!==null
+      ?(purchaseEpoch-predictionEpoch)*1000:null;
+    state.session.trades+=1;state.activeContract=contractId;
+    state.activeContractMeta={
+      ...pendingMeta,
+      amount:Number.isFinite(actualStake)&&actualStake>0?actualStake:Number(pendingMeta.amount),
+      contractId,
+      predictionEpoch,
+      purchaseEpoch,
+      tickToPurchaseMs
+    };
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
-    addPurchaseLog(`Compra confirmada pela Deriv · contrato ${buy.contract_id} · stake ${Number(buy.buy_price??state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}.`);
+    const sourceLabel=predictionEpoch!==null?' · previsão tick '+formatSaoPauloDateTime(predictionEpoch):'';
+    const delayLabel=tickToPurchaseMs!==null?' · previsão→compra '+Math.round(tickToPurchaseMs)+' ms':'';
+    addPurchaseLog(
+      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${sourceLabel}${delayLabel}.`,
+      'info',
+      'local-buy:'+contractId,
+      purchaseEpoch
+    );
     subscribeActiveContract();
   }
   function normalizeSettledContractMeta(meta,contract){
@@ -3351,7 +3427,9 @@
       ...source,
       type,
       symbol:source.symbol||state.symbol,
-      amount:Number.isFinite(amount)&&amount>0?amount:null
+      amount:Number.isFinite(amount)&&amount>0?amount:null,
+      entryEpoch:positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(source.entryEpoch)||positiveDerivEpoch(source.predictionEpoch),
+      settledEpoch:positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(source.settledEpoch)
     };
   }
   function buildDemoTradeOutcomePayload(meta,contractId,profit){
@@ -3367,6 +3445,8 @@
       ask_price:meta.askPrice!==null&&meta.askPrice!==undefined&&Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
       payout:meta.payout!==null&&meta.payout!==undefined&&Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
       votes_for:meta.votesFor!==null&&meta.votesFor!==undefined&&Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
+      entry_epoch:positiveDerivEpoch(meta.entryEpoch),
+      settled_epoch:positiveDerivEpoch(meta.settledEpoch),
       stake:Number(meta.amount),profit:Number(profit)
     };
   }
@@ -3405,7 +3485,7 @@
       return false;
     }
   }
-  async function finalizeDemoContractSettlement(contractId,profit){
+  async function finalizeDemoContractSettlement(contractId,profit,contract={}){
     if(state.settledContractIds.has(String(contractId)))return;
     state.settledContractIds.add(String(contractId));
     if(state.contractSubscriptionId)send({forget:state.contractSubscriptionId,req_id:nextId()});
@@ -3413,18 +3493,39 @@
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
 
     const settledMeta=state.activeContractMeta||{};
+    const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
+    const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
+    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch)||predictionEpoch;
+    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch)||Date.now()/1000;
+    const tickToPurchaseMs=Number.isFinite(Number(settledMeta.tickToPurchaseMs))?Number(settledMeta.tickToPurchaseMs)
+      :predictionEpoch!==null&&purchaseEpoch!==null?(purchaseEpoch-predictionEpoch)*1000:null;
+    const entryToSettlementMs=entryEpoch!==null?(settledEpoch-entryEpoch)*1000:null;
+    const purchaseToSettlementMs=purchaseEpoch!==null?(settledEpoch-purchaseEpoch)*1000:null;
     const outcome=profit>0.0000001?'WIN':profit< -0.0000001?'LOSS':'BREAKEVEN';
     renderTradeResults([...state.tradeResults,{
       id:String(contractId),
       event_id:'local:'+String(contractId),
-      at:Date.now()/1000,
+      at:settledEpoch,
       details:{
         contract_id:String(contractId),
         direction:settledMeta.direction||settledMeta.type||'',
         stake:Number(settledMeta.amount??state.session.lastStake),
         profit:Number(profit),
         outcome,
-        symbol:settledMeta.symbol||state.symbol
+        symbol:settledMeta.symbol||state.symbol,
+        prediction_epoch:predictionEpoch,
+        purchase_epoch:purchaseEpoch,
+        entry_epoch:entryEpoch,
+        settled_epoch:settledEpoch,
+        tick_audit:{
+          prediction_epoch:predictionEpoch,
+          purchase_epoch:purchaseEpoch,
+          entry_epoch:entryEpoch,
+          settled_epoch:settledEpoch,
+          tick_to_purchase_ms:tickToPurchaseMs,
+          entry_to_settlement_ms:entryToSettlementMs,
+          purchase_to_settlement_ms:purchaseToSettlementMs
+        }
       }
     }]);
 
@@ -3477,7 +3578,7 @@
         return;
       }
       state.pendingSettlement=null;
-      await finalizeDemoContractSettlement(contractId,profit);
+      await finalizeDemoContractSettlement(contractId,profit,c);
       addLog('Resultado financeiro confirmado no servidor ou protegido na fila local antes de atualizar o P/L.');
     }catch(error){
       pauseBot('Falha ao proteger o resultado financeiro: '+String(error&&error.message||'erro de armazenamento')+'.');
