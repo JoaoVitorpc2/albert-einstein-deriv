@@ -502,6 +502,7 @@ class ProfessorEinstein:
             return {"status": "INVALID_OUTCOME", "samples": 0, "brier": None}
         if not isinstance(agent_predictions, list):
             self.operation_feedback_ids.append(trade_id)
+            self.operation_feedback_total += 1
             return {"status": "FORECAST_SNAPSHOT_UNAVAILABLE", "samples": 0, "brier": None}
         target = 1.0 if outcome == "WIN" else 0.0
         seen: set[str] = set()
