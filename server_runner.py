@@ -198,6 +198,7 @@ class DemoRunner:
         self.last_deriv_epoch: int | None = None
         self.last_deriv_tick_id: str | None = None
         self.latest_received_tick_counter = 0
+        self.last_tick_received_monotonic: float | None = None
         self.tick_queue: asyncio.Queue | None = None
         self.balance: float | None = None
         self.currency: str | None = None
@@ -506,13 +507,14 @@ class DemoRunner:
         if self.tick_queue is None:
             raise RunnerError("Fila de ticks não foi inicializada.")
         while not self.shutdown_requested:
-            tick, received_at, received_monotonic, received_counter = await self.tick_queue.get()
+            tick, received_at, received_monotonic, received_counter, arrival_interval_ms = await self.tick_queue.get()
             try:
                 await self.handle_tick(
                     tick,
                     received_at=received_at,
                     received_monotonic=received_monotonic,
                     received_counter=received_counter,
+                    arrival_interval_ms=arrival_interval_ms,
                 )
             finally:
                 self.tick_queue.task_done()
@@ -563,9 +565,14 @@ class DemoRunner:
                     self.latest_received_tick_counter += 1
                     queued_at = time.time()
                     queued_monotonic = time.perf_counter()
+                    arrival_interval_ms = (
+                        (queued_monotonic - self.last_tick_received_monotonic) * 1000.0
+                        if self.last_tick_received_monotonic is not None else None
+                    )
+                    self.last_tick_received_monotonic = queued_monotonic
                     self.tick_queue.put_nowait((
                         message["tick"], queued_at, queued_monotonic,
-                        self.latest_received_tick_counter,
+                        self.latest_received_tick_counter, arrival_interval_ms,
                     ))
                 elif kind == "balance":
                     self._accept_balance(message.get("balance"))
@@ -590,6 +597,7 @@ class DemoRunner:
         received_at: float | None = None,
         received_monotonic: float | None = None,
         received_counter: int | None = None,
+        arrival_interval_ms: float | None = None,
     ) -> None:
         if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
             return
@@ -658,6 +666,7 @@ class DemoRunner:
             "deriv_epoch": deriv_epoch,
             "deriv_tick_id": tick_id,
             "deriv_tick_interval_ms": round(tick_interval_ms, 2) if tick_interval_ms is not None else None,
+            "worker_arrival_interval_ms": round(arrival_interval_ms, 2) if arrival_interval_ms is not None else None,
             "queue_wait_ms": round(queue_wait_ms, 2),
             "queue_depth_at_processing": self.tick_queue.qsize() if self.tick_queue is not None else 0,
             "received_counter": received_counter,
