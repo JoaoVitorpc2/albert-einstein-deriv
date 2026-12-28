@@ -1035,6 +1035,129 @@ class EinsteinEngineTests(unittest.TestCase):
             self.assertEqual(restored["context_performance"][0]["direction"], "EVEN")
             reopened.db.close()
 
+    def test_settled_trade_scores_frozen_forecast_agents_and_changes_operation_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "operation-prequential.sqlite3",
+                legacy_state_paths=[],
+            )
+            agent_predictions = []
+            for group in ("core", "direction", "counter"):
+                for window in main.WINDOWS:
+                    probability = (
+                        0.90 if group == "core" and window == 10
+                        else 0.10 if group == "core" and window == 25
+                        else 0.70
+                    )
+                    agent_predictions.append({
+                        "agent_id": f"{group}:{window}",
+                        "group": group,
+                        "window": window,
+                        "p_even": probability,
+                        "vote": "EVEN" if probability > 0.5 else "ODD",
+                    })
+            session = registry.get(self.client_id, self.symbol)
+            forecast_id = "frozen-operation-forecast-1"
+            created = {
+                "forecast_id": forecast_id,
+                "seq": 10,
+                "created_at": 123456.0,
+                "p_even": 0.80,
+                "p_odd": 0.20,
+                "prediction": "EVEN",
+                "modules": [],
+                "audit": {
+                    "context_key": "frozen-context",
+                    "decision": "EVEN",
+                    "p_even": 0.80,
+                    "p_odd": 0.20,
+                    "votes_even": 5,
+                    "votes_odd": 1,
+                    "agent_predictions": agent_predictions,
+                },
+            }
+            self.assertTrue(registry._write_prediction_events(
+                self.client_id, self.symbol, None, created, session=session
+            ))
+
+            result = registry.record_trade_outcome(
+                self.client_id,
+                self.symbol,
+                "contract-operation-prequential-1",
+                forecast_id,
+                "EVEN",
+                1.0,
+                0.80,
+                context_key="untrusted-client-context",
+                prediction_probability=0.01,
+                ask_price=1.0,
+                payout=1.8,
+                votes_for=1,
+            )
+
+            self.assertFalse(result["duplicate"])
+            trade = result["trade"]
+            self.assertEqual(trade["forecast_snapshot_status"], "FROZEN_SNAPSHOT_CONFIRMED")
+            self.assertEqual(trade["context_key"], "frozen-context")
+            self.assertAlmostEqual(trade["prediction_probability"], 0.80)
+            self.assertAlmostEqual(trade["trade_brier"], 0.04)
+            feedback = result["operation_prequential"]
+            self.assertEqual(feedback["status"], "SCORED")
+            self.assertEqual(feedback["samples"], 18)
+            self.assertEqual(feedback["forecast_snapshot_status"], "FROZEN_SNAPSHOT_CONFIRMED")
+
+            auditor = registry.get(self.client_id, self.symbol).auditor
+            self.assertEqual(auditor.trade_agent_stats["core:10"]["n"], 1)
+            self.assertEqual(auditor.trade_agent_stats["core:25"]["n"], 1)
+            self.assertAlmostEqual(auditor.trade_agent_stats["core:10"]["recent"][-1]["brier"], 0.01)
+            self.assertAlmostEqual(auditor.trade_agent_stats["core:25"]["recent"][-1]["brier"], 0.81)
+            operation_weights = auditor.operation_weight_multipliers()
+            self.assertGreater(operation_weights["core:10"], operation_weights["core:25"])
+            for group in ("core", "direction", "counter"):
+                mean_weight = sum(
+                    operation_weights[f"{group}:{window}"] for window in main.WINDOWS
+                ) / 6.0
+                self.assertAlmostEqual(mean_weight, 1.0, places=10)
+                self.assertTrue(all(
+                    0.85 <= operation_weights[f"{group}:{window}"] <= 1.15
+                    for window in main.WINDOWS
+                ))
+
+            saved = registry.db.execute(
+                "SELECT operation_prequential_json FROM trade_outcomes WHERE contract_id=?",
+                ("contract-operation-prequential-1",),
+            ).fetchone()
+            saved_feedback = json.loads(saved[0])
+            self.assertEqual(saved_feedback["status"], "SCORED")
+            self.assertEqual(saved_feedback["forecast_id"], forecast_id)
+
+            duplicate = registry.record_trade_outcome(
+                self.client_id, self.symbol, "contract-operation-prequential-1",
+                forecast_id, "EVEN", 1.0, 0.80,
+            )
+            self.assertTrue(duplicate["duplicate"])
+            self.assertEqual(auditor.trade_agent_stats["core:10"]["n"], 1)
+
+            sync = registry.runner_sync_snapshot(self.client_id, self.symbol, 10)
+            self.assertEqual(sync["last_seq"], 0)
+            self.assertIn("forecast_history", sync)
+            self.assertIn("operation_prequential", sync["professor"]["trades"])
+            registry.db.close()
+
+            reopened = main.NeuralRegistry(
+                database_url="",
+                sqlite_path=Path(directory) / "operation-prequential.sqlite3",
+                legacy_state_paths=[],
+            )
+            restored = reopened.get(self.client_id, self.symbol).auditor
+            self.assertEqual(restored.trade_agent_stats["core:10"]["n"], 1)
+            self.assertAlmostEqual(
+                restored.operation_weight_multipliers()["core:10"],
+                operation_weights["core:10"],
+            )
+            reopened.db.close()
+
     def test_local_sqlite_fallback_is_never_reported_as_durable(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = main.NeuralRegistry(
