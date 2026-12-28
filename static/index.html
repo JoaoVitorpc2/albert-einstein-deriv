@@ -293,7 +293,7 @@
           <div class="metric"><b id="evenSamples">0</b><small>Par observados</small></div>
           <div class="metric"><b id="oddSamples">0</b><small>Ímpar observados</small></div>
         </div>
-        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. O modelo-base usa somente os seis agentes originais, com pesos iguais e quorum de pelo menos 4/6. A mediana das seis probabilidades confirma a direção e mede o consenso sem deixar um valor extremo dominar; dispersão e força do consenso são exibidas separadamente. Os doze agentes adicionais e o Conselho continuam aprendendo e são avaliados pelo Professor Einstein como Challenger, mas só influenciam a previsão ativa após vencerem pelo menos 250 comparações pareadas fora da amostra com intervalo Newey–West HAC. O bandido contextual oferece recomendação diagnóstica, sem autoridade de veto. Cada previsão é avaliada somente quando chega o tick seguinte. A Arena melhora a auditabilidade; ainda não comprova aumento da acurácia.</div>
+        <div class="notice">Dezoito redes analisam seis janelas: seis agentes originais, seis direcionais e seis de contestação. O quórum direcional continua sendo 4/6 dos seis agentes principais. O RIA agora ajusta os multiplicadores individuais dos 18 agentes e um overlay da probabilidade combinada desde o primeiro tick: começa com prior pequeno e aprende somente após cada sucessor exato observado. Os pesos das cinco camadas do RIA também são atualizados por Brier prequential, e a camada de confiabilidade calibra a intensidade da confiança. A votação 4/6 não é substituída nem recebe um décimo nono voto. Separadamente, a promoção integral do Challenger pelo Professor Einstein continua exigindo comparação pareada fora da amostra e evidência Newey–West HAC. O bandido contextual permanece diagnóstico, sem autoridade de veto. Cada previsão é avaliada somente quando chega o tick seguinte.</div>
         <div class="metrics" id="quorumSignalMetrics">
           <div class="metric"><b>—</b><small>Quórum principal</small></div>
           <div class="metric"><b>—</b><small>Índice de consenso · não é probabilidade</small></div>
@@ -316,7 +316,7 @@
         </div>
         <div id="neuralGuardian" class="notice warning">Neural Math Guardian: aguardando dados do servidor.</div>
         <p class="hint" id="neuralLatency">Latência do motor: aguardando a primeira resposta.</p>
-        <p class="hint">Cada janela utiliza escalas e hiperparâmetros próprios. Os seis agentes originais têm pesos iguais no modelo-base: uma sequência curta de acertos ou a complexidade da rede não dá autoridade extra. O Professor só pode promover uma reponderação experimental após pelo menos 250 previsões pareadas fora da amostra e evidência Newey–West HAC; o Conselho Einstein é acompanhado separadamente.</p>
+        <p class="hint">Cada janela utiliza escalas e hiperparâmetros próprios. Os seis agentes originais permanecem como referência de consenso do quórum 4/6. Além dessa referência, o RIA atualiza multiplicadores individuais limitados a 0,65–1,35 a partir dos resultados prequential já resolvidos. A reponderação de Challenger do Professor é um mecanismo distinto, ainda sujeito à avaliação pareada fora da amostra.</p>
       </section>
 
       <section class="card">
