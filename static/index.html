@@ -516,7 +516,7 @@
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
-    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualClearThroughSeq:-1,
+    neuralGeneration:0, neuralBlocked:false, neuralRecoveryGeneration:0, neuralRecoveryRunning:false, autoResumeAfterNeuralRecovery:false, savedForecasts:[], forecastTotal:0, forecastVisualHiddenKeys:new Set(),
     persistenceStatus:null, requireBrierImprovement:false, localBrierPolicyAvailable:false,
     lastCorrelationRenderSeq:null,
     tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
@@ -2085,6 +2085,12 @@
     return {items,total:Math.max(Number(serverTotal)||0,local.total,items.length)};
   }
 
+  function forecastVisualKey(item){
+    const forecastId=String(item?.forecast_id||'').trim();
+    if(forecastId)return `id:${forecastId}`;
+    return `legacy:${String(item?.symbol||state.symbol)}:${Number(item?.seq)||0}:${forecastSourceEpoch(item)}`;
+  }
+
   function renderSavedForecasts(items,total,persistence){
     state.savedForecasts=Array.isArray(items)?items.slice(0,500):state.savedForecasts;
     if(Number.isFinite(Number(total)))state.forecastTotal=Number(total);
@@ -2092,7 +2098,7 @@
     if(persistence)state.persistenceStatus=persistence;
     const list=$('savedForecastList');
     const rows=state.savedForecasts
-      .filter(item=>Number(item.seq||0)>Number(state.forecastVisualClearThroughSeq??-1))
+      .filter(item=>!state.forecastVisualHiddenKeys.has(forecastVisualKey(item)))
       .slice(0,30);
     $('forecastSavedCount').textContent=`${state.forecastTotal} salvas`;
     if(!rows.length){
@@ -2214,15 +2220,11 @@
   }
 
   function clearForecastLogsVisually(){
-    const latestSavedSeq=state.savedForecasts.reduce(
-      (maximum,item)=>Math.max(maximum,Number(item?.seq)||0),
-      0
-    );
-    state.forecastVisualClearThroughSeq=Math.max(
-      Number(state.forecastVisualClearThroughSeq)||-1,
-      latestSavedSeq,
-      Number(state.neuralSeq)||0
-    );
+    // Oculta somente os registros que existem neste instante. Não usa seq:
+    // a sequência do fluxo pode reiniciar após seed/reconexão do navegador.
+    for(const item of state.savedForecasts){
+      state.forecastVisualHiddenKeys.add(forecastVisualKey(item));
+    }
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
   }
 
@@ -3475,7 +3477,7 @@
   async function switchSymbol(){
     if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
     if(state.activeContract||state.pendingProposal){addLog('Não altere o ativo enquanto houver operação ou proposta pendente.','warn');$('symbol').value=state.symbol;return;}
-    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;state.forecastVisualClearThroughSeq=-1;
+    state.neuralGeneration++;state.neuralBlocked=true;state.neuralPendingDigits=[];state.symbol=$('symbol').value;updateMarketName();updateMarketTabState();state.learner=getLearner(state.symbol);state.history=[];state.priceHistory=[];renderPriceChart();state.tickCount=0;state.lastPrediction=null;state.neuralResult=null;state.neuralSeq=0;state.savedForecasts=[];state.forecastTotal=0;state.forecastVisualHiddenKeys=new Set();
     state.localBrierPolicyAvailable=false;state.requireBrierImprovement=false;
     try{const localPolicy=localStorage.getItem(BRIER_POLICY_KEY+':'+state.symbol);if(localPolicy!==null){state.localBrierPolicyAvailable=true;state.requireBrierImprovement=localPolicy!=='false';}}catch(_){}
     $('brierRequirement').checked=state.requireBrierImprovement;
