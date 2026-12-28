@@ -86,6 +86,38 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('if self.active_contract or state.get("buyUncertain")', RUNNER)
         self.assertIn('self.seq <= int(state.get("lastTradeSeq"', RUNNER)
 
+    def test_worker_synchronizes_prediction_trade_state_and_event_history_every_two_seconds(self):
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("CONTROL_POLL_SECONDS = 2.0", RUNNER)
+        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", UI)
+        self.assertIn("applyRunnerEventJournal(session.events,payload.runner_id)", UI)
+        self.assertIn("payload.neural_sync", UI)
+        self.assertIn("def runner_sync_snapshot(", backend)
+        self.assertIn('"forecast_history": forecasts', backend)
+        self.assertIn('"last_prediction": previous', backend)
+        self.assertIn('"operation_prequential":', backend)
+        self.assertIn('"event_seq": int(item["state"].get("eventSeq", 0) or 0)', backend)
+
+    def test_two_second_poll_never_dispatches_a_purchase_by_itself(self):
+        polling = source_block(
+            UI,
+            "async function pollServerRunner(forceNeural=false){",
+            "async function restoreServerRunner(){",
+        )
+        self.assertIn("apiPost('/api/runner/status'", polling)
+        self.assertIn("applyNeuralSnapshot(payload.neural_sync)", polling)
+        self.assertNotIn("maybeRequestTrade(", polling)
+        self.assertIn("setInterval(()=>pollServerRunner(false),2000)", UI)
+        # A compra permanece associada a uma previsão nova, não ao temporizador.
+        purchase = source_block(
+            UI,
+            "function maybeRequestTrade(pred){",
+            "function handleProposal(data){",
+        )
+        self.assertIn("predictionSeq<=state.lastTradeTick", purchase)
+        self.assertIn("state.activeContract", purchase)
+        self.assertIn("state.pendingSettlement", purchase)
+
     def test_termux_forecast_restore_is_attempted_before_neural_seed(self):
         restore = UI.index('apiPost("/api/neural/restore_client"')
         seed = UI.index('apiPost("/api/neural/seed"')
