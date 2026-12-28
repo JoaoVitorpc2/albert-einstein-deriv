@@ -40,6 +40,14 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
+    def test_live_and_historical_views_render_real_per_forecast_telemetry(self):
+        self.assertIn("function telemetryValue(value)", self.html)
+        self.assertIn("function telemetrySummary(timing)", self.html)
+        self.assertIn("function applyRunnerTelemetryHistory(rows)", self.html)
+        self.assertIn("session.tick_telemetry_history", self.html)
+        self.assertIn('class="forecast-telemetry"', self.html)
+        self.assertIn('class="log-telemetry"', self.html)
+
 
 if __name__ == "__main__":
     unittest.main()

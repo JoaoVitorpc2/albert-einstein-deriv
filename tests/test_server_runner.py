@@ -1,4 +1,6 @@
+import asyncio
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -70,6 +72,12 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertEqual([prediction["id"], opened["id"], settled["id"]], [1, 2, 3])
         self.assertEqual(state["eventSeq"], 3)
         self.assertEqual(state["events"][-1]["details"]["operation_prequential_status"], "SCORED")
+        timed_event = runner.record_event(
+            "TRADE_OPENED", "Entrada confirmada.",
+            timing={"queue_wait_ms": 1.25, "model_ms": 12.5, "persistence_ms": None},
+        )
+        self.assertEqual(timed_event["details"]["timing"]["queue_wait_ms"], 1.25)
+        self.assertIsNone(timed_event["details"]["timing"]["persistence_ms"])
         state["events"] = state["events"][-1:]
         restored = runner.state_defaults()
         self.assertEqual(restored["eventSeq"], 3)
@@ -81,6 +89,68 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertFalse(is_demo_account({"account_type": "real"}))
         self.assertFalse(is_demo_account({"account_id": "CR123456"}))
 
+
+
+class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_each_forecast_keeps_its_own_latency_telemetry(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-telemetry-test",
+            "client_id": "telemetry-client",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.tick_queue = asyncio.Queue()
+        runner.desired_state = "PAUSED"
+        captured = {}
+
+        async def fake_api_post(path, payload, *, internal=False):
+            captured["path"] = path
+            captured["payload"] = payload
+            return {
+                "ok": True,
+                "seq": 1,
+                "ensemble": {
+                    "decision": "WAIT", "p_even": 0.51, "p_odd": 0.49,
+                    "votes_even": 3, "votes_odd": 3, "votes_neutral": 0,
+                },
+                "new_forecast": {"forecast_id": "forecast-telemetry-1"},
+                "forecast_count": 1,
+                "server_processing_ms": 26.0,
+                "model_processing_ms": 18.0,
+                "persistence_ms": 4.0,
+                "lock_wait_ms": 1.0,
+                "tick_timing": {
+                    "worker_to_server_ms": 2.0,
+                    "lock_wait_ms": 1.0,
+                    "model_ms": 18.0,
+                    "server_compute_ms": 19.0,
+                    "persistence_ms": 4.0,
+                    "server_total_ms": 26.0,
+                },
+            }
+
+        runner.api_post = fake_api_post
+        await runner.handle_tick(
+            {"symbol": "R_10", "pip_size": 2, "quote": "1234.56", "epoch": 1700000000, "id": "tick-1"},
+            received_at=time.time(),
+            received_monotonic=time.perf_counter(),
+            received_counter=1,
+            arrival_interval_ms=2000.0,
+        )
+
+        self.assertEqual(captured["path"], "/api/neural/tick")
+        self.assertEqual(captured["payload"]["worker_arrival_interval_ms"], 2000.0)
+        history = runner.session["state"]["tickTelemetryHistory"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["forecast_id"], "forecast-telemetry-1")
+        self.assertEqual(history[0]["seq"], 1)
+        timing = history[0]["timing"]
+        self.assertEqual(timing["model_ms"], 18.0)
+        self.assertEqual(timing["persistence_ms"], 4.0)
+        self.assertGreaterEqual(timing["api_round_trip_ms"], 0.0)
+        self.assertEqual(runner.session["state"]["lastTickTelemetry"]["forecast_id"], "forecast-telemetry-1")
 
 
 class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):
