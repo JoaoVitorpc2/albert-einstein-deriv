@@ -73,7 +73,7 @@ HIDDEN_UNITS = 8
 MIN_EVALUATIONS = 250  # referencia para relatorios estatisticos
 MAJORITY_VOTES_REQUIRED = 4
 DECISION_POLICY_VERSION = 6
-TRADE_POLICY_VERSION = 8
+TRADE_POLICY_VERSION = 9
 ENSEMBLE_POLICY_VERSION = 2
 ROLLING_SIZE = 250
 # Evidência prequential recuperada do arquivo de previsões do mesmo cliente/ativo.
@@ -2636,7 +2636,9 @@ class NeuralSession:
                 "brier_delta": (recent_brier - 0.25) if recent_brier is not None else None,
                 "require_brier_improvement": self.require_brier_improvement,
                 "brier_filter_passed": brier_pass,
+                "brier_diagnostic_passed": brier_pass,
                 "ev_evidence_ready": ev_evidence_ready,
+                "ev_is_diagnostic_only": True,
                 "statistical_diagnostics_can_veto": False,
                 "modules": modules,
                 "ensemble": ensemble,
@@ -2953,8 +2955,8 @@ class NeuralSession:
         session.math_errors = max(0, int(data.get("math_errors", 0)))
         stored_trade_policy = int(data.get("trade_policy_version", 0) or 0)
         if stored_trade_policy < TRADE_POLICY_VERSION:
-            # A política nova torna a Máquina do Tempo apenas diagnóstica,
-            # preservando uma preferência Brier separada se o usuário a configurou.
+            # A política nova deixa Brier apenas como alerta/diagnóstico,
+            # preservando a preferência de exibição se o usuário a configurou.
             explicit_brier_policy = bool(data.get("brier_policy_initialized", False))
             session.require_brier_improvement = (
                 bool(data.get("require_brier_improvement", False))
@@ -4139,9 +4141,8 @@ class NeuralRegistry:
                 "brier_policy_initialized": session.brier_policy_initialized,
                 "trade_policy_version": TRADE_POLICY_VERSION,
                 "statistical_warning": (
-                    "A Máquina do Tempo não demonstrou vantagem estatística. O modo alta frequência está liberado somente para teste em DEMO; isso não indica vantagem nem garante lucro."
-                    if not (session.time_machine_report and session.time_machine_report.get("passed") is True) else
-                    "A Máquina do Tempo passou no teste histórico, mas isso não garante resultados futuros."
+                    "EV, Brier, Máquina do Tempo e Arena são diagnósticos; não vetam nem atrasam a previsão 4/6. "
+                    "Nenhum resultado histórico ou sintético garante vantagem ou lucro."
                 ),
                 "tick_gaps": session.tick_gaps,
                 "math_errors": session.math_errors,
