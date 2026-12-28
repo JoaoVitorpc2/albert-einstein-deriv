@@ -496,6 +496,9 @@ class RegimeIntelligence:
         }
         for row in self._clean_agents(agent_predictions):
             group = row["group"]
+            # O Digit Statistician recebe auditoria, mas não pertence aos 18 votantes.
+            if group not in identifiers_by_group:
+                continue
             if row["agent_id"] not in identifiers_by_group[group]:
                 identifiers_by_group[group].append(row["agent_id"])
         output: dict[str, float] = {}
