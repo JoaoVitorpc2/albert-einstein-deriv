@@ -3,7 +3,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cryptography.fernet import Fernet
 from server_runner import (
+    DemoRunner,
+    CONTROL_POLL_SECONDS,
     account_records,
     is_demo_account,
     last_digit_from_quote,
@@ -40,6 +43,37 @@ class ServerRunnerTests(unittest.TestCase):
     def test_account_records_only_returns_objects(self):
         body = {"data": {"accounts": [{"account_id": "VRTC1234"}, "bad", 3]}}
         self.assertEqual(account_records(body), [{"account_id": "VRTC1234"}])
+
+    def test_control_and_ui_reconciliation_interval_is_two_seconds(self):
+        self.assertEqual(CONTROL_POLL_SECONDS, 2.0)
+
+    def test_worker_event_journal_is_ordered_bounded_and_persistable(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-sync-test",
+            "state": {},
+        }
+        state = runner.state_defaults()
+        runner.session["state"] = state
+
+        prediction = runner.record_event(
+            "PREDICTION", "Previsão PAR no tick 12.", seq=12, decision="EVEN"
+        )
+        opened = runner.record_event(
+            "TRADE_OPENED", "Contrato aberto.", contract_id="contract-1"
+        )
+        settled = runner.record_event(
+            "TRADE_SETTLED", "Contrato liquidado.", contract_id="contract-1",
+            outcome="WIN", profit=0.8, operation_prequential_status="SCORED",
+        )
+
+        self.assertEqual([prediction["id"], opened["id"], settled["id"]], [1, 2, 3])
+        self.assertEqual(state["eventSeq"], 3)
+        self.assertEqual(state["events"][-1]["details"]["operation_prequential_status"], "SCORED")
+        state["events"] = state["events"][-1:]
+        restored = runner.state_defaults()
+        self.assertEqual(restored["eventSeq"], 3)
+        self.assertEqual(len(restored["events"]), 1)
 
     def test_demo_detection_does_not_accept_real_account(self):
         self.assertTrue(is_demo_account({"account_type": "demo"}))
