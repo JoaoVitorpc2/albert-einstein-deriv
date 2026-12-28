@@ -137,6 +137,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("restoredPending.accountId=String(restoredPending.accountId||accountId||'')", restore)
         self.assertIn("state.pendingBuyMeta)return reportTradeBlock", gate)
         self.assertIn("buyReqId", proposal)
+        self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
         self.assertIn("buySentAtEpoch", proposal)
         self.assertIn("action_type:\"buy\"", statement)
         self.assertIn("statement:1", statement)
@@ -185,6 +186,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.pendingBuyMeta.uncertain=true", on_close)
         self.assertIn("reconcilePendingBuyStatement(ws)", on_open)
         self.assertIn("data.msg_type==='statement'", on_message)
+        self.assertIn("String(data.req_id??data.echo_req?.req_id)", on_message)
+        self.assertIn("proposalResponseReqId=data.req_id??data.echo_req?.req_id", on_message)
         self.assertIn("data.msg_type==='proposal'", on_message)
         self.assertIn("state.pendingBuyMeta", switch)
         connect_demo = self.html[
