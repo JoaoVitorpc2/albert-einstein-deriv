@@ -230,11 +230,19 @@ class DemoRunner:
     async def update(self, status: str, *, error: str | None = None, desired_state: str | None = None) -> None:
         if not self.session:
             return
+        worker_state = self.session.get("state", {})
+        worker_state = worker_state if isinstance(worker_state, dict) else {}
+        persisted_event_seq = int(worker_state.get("persistedEventSeq", 0) or 0)
+        pending_events = [
+            item for item in worker_state.get("events", [])
+            if isinstance(item, dict) and int(item.get("id", 0) or 0) > persisted_event_seq
+        ] if isinstance(worker_state.get("events"), list) else []
+        state_payload = {**worker_state, "events": pending_events}
         payload: dict[str, Any] = {
             "runner_id": self.session["runner_id"],
             "worker_id": WORKER_ID,
             "status": status,
-            "state": self.session.get("state", {}),
+            "state": state_payload,
             "balance": self.balance,
             "currency": self.currency,
             "active_contract": self.active_contract,
@@ -246,7 +254,12 @@ class DemoRunner:
         )
         if desired_state is not None:
             payload["desired_state"] = desired_state
-        await self.api_post("/api/runner/internal/update", payload, internal=True)
+        response = await self.api_post("/api/runner/internal/update", payload, internal=True)
+        acknowledged_event_seq = finite_number(response.get("persisted_event_seq"))
+        if acknowledged_event_seq is not None:
+            worker_state["persistedEventSeq"] = max(
+                persisted_event_seq, int(acknowledged_event_seq)
+            )
 
     async def create_otp_url(self) -> str:
         token = self.fernet.decrypt(self.session["token_ciphertext"].encode()).decode()
@@ -306,6 +319,7 @@ class DemoRunner:
         state.setdefault("lastTradeSeq", -100000)
         state.setdefault("lastTradeAt", 0.0)
         state.setdefault("eventSeq", 0)
+        state.setdefault("persistedEventSeq", 0)
         if not isinstance(state.get("events"), list):
             state["events"] = []
         if state["events"]:
