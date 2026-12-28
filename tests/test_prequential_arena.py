@@ -113,6 +113,10 @@ class PrequentialArenaTests(unittest.TestCase):
         self.assertAlmostEqual(comparison["median_accuracy"], 1.0)
         self.assertAlmostEqual(comparison["mean_accuracy"], 0.0)
         self.assertGreater(comparison["mean_brier_minus_median_brier"], 0.0)
+        self.assertEqual(comparison["paired_hac_scope"], "latest_250_paired_ticks")
+        self.assertEqual(comparison["paired_hac_95_recent"]["method"], "Newey-West HAC (Bartlett)")
+        self.assertGreater(comparison["paired_hac_95_recent"]["lower_95"], 0.0)
+        self.assertEqual(comparison["paired_evidence_status"], "MEDIAN_LOWER_BRIER_SUPPORTED")
         self.assertFalse(comparison["influence_enabled"])
         self.assertEqual(comparison["decision_effect"], "DIAGNOSTIC_ONLY")
 
