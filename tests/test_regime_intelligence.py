@@ -368,6 +368,27 @@ class RegimeIntelligenceTests(unittest.TestCase):
         self.assertIn("regime_intelligence", restored.auditor.snapshot())
 
 
+    def test_ria_ensemble_layer_scores_pre_overlay_professor_probability(self):
+        ria = RegimeIntelligence("R_10")
+        policy = {
+            "enabled": True,
+            "base_probability": 0.61,
+            "adjusted_probability": 0.72,
+            "resolved_samples": 4,
+        }
+        ria.stage_forecast(
+            10, [1, 2, 3, 4, 5], agent_rows(), 0.72, "EVEN",
+            applied_policy=policy,
+        )
+
+        self.assertAlmostEqual(ria.pending["layer_forecasts"]["ensemble"], 0.61)
+        resolution = ria.resolve_pending(11, 8)
+        self.assertIsNotNone(resolution)
+        self.assertAlmostEqual(resolution["layers"]["ensemble"]["p_even"], 0.61)
+        self.assertAlmostEqual(
+            resolution["adaptive_policy_used"]["adjusted_probability"], 0.72
+        )
+
     def test_ria_adaptive_agent_weights_start_neutral_and_update_after_successor(self):
         ria = RegimeIntelligence("R_10")
         agents = agent_rows(0.10)
