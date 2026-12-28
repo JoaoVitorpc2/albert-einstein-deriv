@@ -136,7 +136,7 @@ def stream_source_rows(
     # COPY's default text format escapes backslashes. Export base64 so JSON
     # strings containing quotes/backslashes survive transport byte-for-byte.
     sql = (
-        f"COPY (SELECT encode(convert_to(row_to_json(source_row)::text, 'UTF8'), 'base64') "
+        f"COPY (SELECT replace(encode(convert_to(row_to_json(source_row)::text, 'UTF8'), 'base64'), E'\\n', '') "
         f"FROM public.{table} AS source_row "
         f"WHERE source_row.client_id={client_filter} "
         f"ORDER BY source_row.{sort_column} NULLS FIRST) TO STDOUT"
