@@ -343,6 +343,7 @@
         </div>
         <div class="corr-module-grid" id="prequentialArenaAgents"><div class="muted">A Arena aguardará previsões congeladas para avaliar cada agente somente após o tick seguinte.</div></div>
         <div class="notice" id="prequentialArenaNote">A Arena é somente diagnóstica. Nenhum agente ganha influência sobre a previsão ou sobre a execução.</div>
+        <div class="notice" id="coreAggregationComparison">Comparação pareada mediana × média: aguardando resultados. O índice não altera o sinal nem decide qual agregação terá autoridade.</div>
         <div class="buttons" style="margin-top:12px"><button type="button" class="secondary small" id="runArenaReplay">RECONSTRUIR REPLAY CRONOLÓGICO</button><span class="hint" id="prequentialArenaReplayStatus">Usa previsões e resultados armazenados no banco.</span></div>
         <div class="metrics" id="prequentialArenaReplayMetrics">
           <div class="metric"><b>—</b><small>Registros disponíveis</small></div>
@@ -351,6 +352,7 @@
           <div class="metric"><b>—</b><small>Cobertura completa dos 18 agentes</small></div>
         </div>
         <div class="notice warning" id="prequentialArenaReplayNote">O replay ainda não foi solicitado nesta sessão.</div>
+        <div class="notice" id="prequentialArenaReplayAggregation">Comparação histórica mediana × média aparecerá após solicitar o replay.</div>
         <p class="hint">Qualificação estatística significa apenas evidência acumulada no replay cronológico; não concede peso, não altera a votação 4/6 e não libera compras. São necessárias 250 previsões independentes por agente para sair do aquecimento. Resultados sintéticos de teste não demonstram vantagem no mercado.</p>
         <div class="topline" style="margin-top:16px"><h2>Conselho Einstein</h2><span class="tag">FEEDBACK ENTRE AGENTES</span></div>
         <div class="metrics" id="einsteinCouncilPanel"><div class="metric"><b>0</b><small>Aprendizados do conselho</small></div><div class="metric"><b>—</b><small>Acerto recente</small></div><div class="metric"><b>—</b><small>Brier recente</small></div><div class="metric"><b>—</b><small>Influência atual</small></div></div>
@@ -1474,12 +1476,15 @@
     const panel=$('prequentialArenaMetrics'),agentsPanel=$('prequentialArenaAgents');
     const status=$('prequentialArenaStatus'),note=$('prequentialArenaNote');
     const replayMetrics=$('prequentialArenaReplayMetrics'),replayNote=$('prequentialArenaReplayNote');
+    const aggregationNote=$('coreAggregationComparison');
+    const replayAggregationNote=$('prequentialArenaReplayAggregation');
     if(!panel||!agentsPanel||!status||!note)return;
     if(!report||typeof report!=='object'){
       status.textContent='AQUECIMENTO';
       panel.innerHTML='<div class="metric"><b>0</b><small>Previsões congeladas</small></div><div class="metric"><b>0</b><small>Resultados avaliados no tick seguinte</small></div><div class="metric"><b>0/18</b><small>Agentes com 250 amostras independentes</small></div><div class="metric"><b>0</b><small>Snapshots completos com 18 agentes</small></div>';
       agentsPanel.innerHTML='<div class="muted">Aguardando o primeiro snapshot dos agentes.</div>';
       note.textContent='A Arena só pontua uma previsão quando chega o tick imediatamente seguinte. Ela não controla o sinal nem a execução.';
+      if(aggregationNote)aggregationNote.textContent='Comparação pareada mediana × média: aguardando resultados dos seis agentes principais. O indicador é diagnóstico e não altera o sinal.';
       return;
     }
     const number=value=>Number.isFinite(Number(value))?Number(value):0;
@@ -1509,6 +1514,17 @@
         '<small>ECE: '+num(calibration.expected_calibration_error,4)+' · influência: NÃO CONCEDIDA</small></div>';
     }).join(''):'<div class="muted">Nenhum agente recebeu resultado pareado na Arena ainda.</div>';
     note.textContent='Erros de alta confiança na memória recente: '+highErrors+'. Digest do histórico: '+String(report.event_digest||'—').slice(0,20)+'… . A Arena é somente diagnóstica e não altera a previsão, a votação 4/6 ou as compras.';
+    const aggregate=report.core_aggregation_comparison||{};
+    if(aggregationNote){
+      const delta=aggregate.mean_brier_minus_median_brier;
+      const winner=delta===null||delta===undefined?'ainda sem comparação':delta>0?'mediana com Brier menor':delta<0?'média com Brier menor':'empate em Brier';
+      aggregationNote.textContent='Comparação pareada mediana × média · n='+number(aggregate.samples)+
+        ' · Brier mediana '+num(aggregate.median_brier,5)+' · Brier média '+num(aggregate.mean_brier,5)+
+        ' · acurácia mediana '+pct(aggregate.median_accuracy)+' · acurácia média '+pct(aggregate.mean_accuracy)+
+        ' · '+winner+' · vitórias em Brier: mediana '+number(aggregate.median_wins)+', média '+number(aggregate.mean_wins)+', empates '+number(aggregate.ties)+
+        '. Status: '+String(aggregate.evidence_status||'INSUFFICIENT_EVIDENCE')+
+        '. Os dois métodos usam os mesmos ticks e alvos; resultado diagnóstico, sem troca automática do modelo-base.';
+    }
     if(replayMetrics&&replayNote){
       if(!replayReport||typeof replayReport!=='object'){
         replayNote.textContent='O replay histórico ainda não foi solicitado nesta sessão.';
@@ -1529,6 +1545,16 @@
           (warnings.length?' Avisos: '+warnings.join('; ')+'.':'')+
           ' Digest reproduzível: '+String(meta.reproducible_digest||replayReport.event_digest||'—')+'. A execução não foi modificada.';
         replayNote.className='notice '+(replayReport.status==='ERROR'||replayReport.status==='UNAVAILABLE'||warnings.length?'warning':'');
+        if(replayAggregationNote){
+          const comparison=replayReport.core_aggregation_comparison||{};
+          const delta=comparison.mean_brier_minus_median_brier;
+          const winner=delta===null||delta===undefined?'sem evidência':delta>0?'mediana teve Brier menor':delta<0?'média teve Brier menor':'empate em Brier';
+          replayAggregationNote.textContent='Replay pareado mediana × média · n='+number(comparison.samples)+
+            ' · Brier mediana '+num(comparison.median_brier,5)+' · média '+num(comparison.mean_brier,5)+
+            ' · acurácia mediana '+pct(comparison.median_accuracy)+' · média '+pct(comparison.mean_accuracy)+
+            ' · '+winner+' · vitórias: mediana '+number(comparison.median_wins)+', média '+number(comparison.mean_wins)+', empates '+number(comparison.ties)+
+            '. Fonte: snapshots individuais e alvos guardados no banco. Não concede influência à agregação vencedora.';
+        }
       }
     }
   }
