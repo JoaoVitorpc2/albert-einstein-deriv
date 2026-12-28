@@ -76,6 +76,7 @@ class ProfessorEinstein:
         self.last_audit_at: float | None = None
         self.last_context_key: str | None = None
         self.last_digit_statistician: dict[str, Any] = {}
+        self.last_regime_feedback: dict[str, Any] = {}
 
     @staticmethod
     def context_key(
@@ -552,6 +553,7 @@ class ProfessorEinstein:
             "agent_count": len(self.agent_stats),
             "agent_metrics": rows,
             "digit_statistician": self.last_digit_statistician,
+            "regime_intelligence": self.last_regime_feedback,
             "best_agents": [x["agent_id"] for x in best],
             "agents_needing_review": [x["agent_id"] for x in weakest],
             "active_model": self.active_model,
@@ -640,6 +642,7 @@ class ProfessorEinstein:
             "last_audit_at": self.last_audit_at,
             "last_context_key": self.last_context_key,
             "last_digit_statistician": self.last_digit_statistician,
+            "last_regime_feedback": self.last_regime_feedback,
         }
 
     def load_dict(self, data: dict[str, Any]) -> None:
@@ -735,3 +738,7 @@ class ProfessorEinstein:
         self.last_context_key = str(data["last_context_key"])[:300] if isinstance(data.get("last_context_key"), str) else None
         saved_statistician = data.get("last_digit_statistician")
         self.last_digit_statistician = dict(saved_statistician) if isinstance(saved_statistician, dict) else {}
+        saved_regime_feedback = data.get("last_regime_feedback")
+        self.last_regime_feedback = (
+            dict(saved_regime_feedback) if isinstance(saved_regime_feedback, dict) else {}
+        )
