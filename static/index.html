@@ -2399,8 +2399,9 @@
     if(!pending||state.mode!=="demo"||!ws||state.ws!==ws||ws.readyState!==WebSocket.OPEN)return false;
     if(pending.statementReqId!==null&&pending.statementReqId!==undefined)return false;
     const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
+    const sourceEpoch=positiveDerivEpoch(pending.derivEpoch)||sentAtEpoch;
     const appId=String(pending.appId||state.demoAuth?.appId||"");
-    if(sentAtEpoch===null||!appId){
+    if(sourceEpoch===null||!appId){
       pauseBot("Não foi possível identificar com segurança a tentativa de compra pendente. Nenhuma nova entrada será permitida.");
       addLog("Compra sem confirmação: faltam o horário ou App ID para conciliar com o extrato da Deriv.","warn");
       return false;
@@ -2413,8 +2414,8 @@
     const sent=send({
       statement:1,
       action_type:"buy",
-      date_from:Math.max(0,Math.floor(sentAtEpoch)-10),
-      date_to:Math.floor(Date.now()/1000)+5,
+      date_from:Math.max(0,Math.floor(sourceEpoch)-10),
+      date_to:Math.max(Math.floor(Date.now()/1000)+5,Math.floor(sourceEpoch)+90),
       description:1,
       limit:999,
       req_id:reqId
@@ -2437,7 +2438,7 @@
     const transactions=data.statement&&Array.isArray(data.statement.transactions)
       ?data.statement.transactions:[];
     const sentAtEpoch=positiveDerivEpoch(pending.buySentAtEpoch);
-    const predictionEpoch=positiveDerivEpoch(pending.derivEpoch);
+    const predictionEpoch=positiveDerivEpoch(pending.derivEpoch)||sentAtEpoch;
     const expectedAmount=Number(pending.amount);
     const expectedAppId=String(pending.appId||state.demoAuth?.appId||"");
     const expectedSymbol=String(pending.symbol||state.symbol).toUpperCase();
@@ -2446,7 +2447,7 @@
     // A associação final exige que a transação pertença ao mesmo tick de origem.
     const nearRequestTime=tx=>{
       const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
-      return at!==null&&sentAtEpoch!==null&&at>=sentAtEpoch-10&&at<=sentAtEpoch+90;
+      return at!==null&&predictionEpoch!==null&&at>=predictionEpoch-10&&at<=predictionEpoch+90;
     };
     const matchesSourceTick=tx=>{
       const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
