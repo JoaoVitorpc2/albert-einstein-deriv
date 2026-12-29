@@ -1119,6 +1119,14 @@
     const parts=['Tick '+(Number.isFinite(seq)&&seq>0?'#'+seq:identity)];
     if(Number.isFinite(digit)&&digit>=0&&digit<=9)parts.push('dígito '+digit);
     if(Number.isFinite(interval)&&interval>0)parts.push('intervalo '+Math.round(interval)+' ms');
+    if(signal.decision){
+      parts.push('previsão '+String(signal.decision)+(
+        signal.eligible===true?' elegível':signal.eligible===false?' não elegível':''
+      ));
+    }
+    if(signal.votesEven!==undefined||signal.votesOdd!==undefined){
+      parts.push('votos PAR/ÍMPAR '+Number(signal.votesEven||0)+'/6 · '+Number(signal.votesOdd||0)+'/6');
+    }
     parts.push(status);
     if(reason)parts.push(reason);
     const sourceTiming=signal.timing&&typeof signal.timing==='object'?signal.timing:
