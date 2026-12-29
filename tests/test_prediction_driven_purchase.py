@@ -561,6 +561,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
+        self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
+        self.assertLess(proposal.index("String(responseReqId)!==String(pending.proposalReqId)"), proposal.index("state.pendingProposal=null"))
         self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
         mismatch_audit = proposal[
             proposal.index("if(!proposalMatchesPrediction)"):
