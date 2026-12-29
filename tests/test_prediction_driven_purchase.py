@@ -37,7 +37,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             processor,
         )
         self.assertNotIn("&&result.eligible_for_demo_trade", processor)
-        self.assertIn("updatePredictionUI(state.lastPrediction)", processor)
+        self.assertIn("updatePredictionUI(state.lastPrediction,staleSignalMessage)", processor)
 
     def test_trade_request_is_dispatched_before_heavy_panel_rendering(self):
         processor = source_block(
@@ -48,7 +48,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         dispatch = processor.index(
             'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);'
         )
-        forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
+        forecast_render = processor.index("updatePredictionUI(state.lastPrediction,staleSignalMessage)")
         history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
@@ -323,7 +323,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         display = source_block(
             UI,
-            "function updatePredictionUI(pred){",
+            "function updatePredictionUI(pred,waitingMessage=null){",
             "function correlationTone(value, percent=false){",
         )
         self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
@@ -551,15 +551,23 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("deriv_tick_id:tickIdentity", queue)
         self.assertIn("deriv_tick_source:tickSource", queue)
 
-    def test_browser_trade_and_proposal_keep_source_identity_without_latest_tick_veto(self):
+    def test_browser_discards_late_queued_signals_but_preserves_inflight_quote_identity(self):
         current_signal = source_block(UI, "function isValidLiveDerivSignal(signal){", "function maybeRequestTrade(pred){")
         request = source_block(UI, "function maybeRequestTrade(pred){", "async function handleProposal(data){")
         proposal = source_block(UI, "async function handleProposal(data){", "function handleBuy(data){")
         self.assertIn("signal?.tickSource==='live_subscription'", current_signal)
         self.assertIn("signal?.symbol===state.symbol", current_signal)
+        freshness = source_block(UI, "function liveSignalFreshness(signal){", "function maybeRequestTrade(pred){")
         self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", current_signal)
+        self.assertIn("state.lastLiveTickIdentity", freshness)
+        self.assertIn("DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("performance.now()", freshness)
+        self.assertIn("liveSignalFreshness(pred)", request)
+        self.assertIn("!freshness.fresh", request)
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
+        self.assertNotIn("liveSignalFreshness(pending)", proposal)
+        self.assertNotIn("state.lastLiveTickIdentity", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
@@ -624,6 +632,63 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"source_tick_identity_status": source_tick_identity_status', trade)
         self.assertIn("payload.prediction_epoch, payload.purchase_epoch, payload.deriv_tick_id, payload.tick_source", route)
         self.assertIn("payload.proposal_spot_epoch", route)
+
+
+    def test_local_queue_processes_every_tick_but_hides_and_never_buys_stale_forecasts(self):
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("while(state.neuralPendingDigits.length)", processor)
+        self.assertIn("state.neuralPendingDigits.shift()", processor)
+        self.assertIn("const freshness=liveSignalFreshness(candidatePrediction)", processor)
+        self.assertIn("if(freshness.fresh)", processor)
+        self.assertIn("DISCARDED_LATE_SIGNAL", processor)
+        self.assertIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", processor)
+        self.assertIn("event.forecast.execution_status='DISCARDED_LATE_SIGNAL'", processor)
+        self.assertIn("event.forecast.execution_reason=freshness.reason", processor)
+        self.assertIn("updateSavedForecastsFromTick(result)", processor)
+        fresh_branch = processor[
+            processor.index("if(freshness.fresh)"):
+            processor.index("}else{", processor.index("if(freshness.fresh)"))
+        ]
+        self.assertIn("maybeRequestTrade(state.lastPrediction)", fresh_branch)
+        stale_branch = processor[
+            processor.index("}else{", processor.index("if(freshness.fresh)")):
+            processor.index("updateSavedForecastsFromTick(result)")
+        ]
+        self.assertNotIn("maybeRequestTrade(", stale_branch)
+
+    def test_purchase_and_result_views_expose_the_same_forecast_id_and_both_deriv_times(self):
+        buy = source_block(
+            UI,
+            "function handleBuy(data){",
+            "function normalizeSettledContractMeta(",
+        )
+        results = source_block(
+            UI,
+            "function renderTradeResults(incoming){",
+            "function escapeHtml(s){",
+        )
+        settlement = source_block(
+            UI,
+            "async function finalizeDemoContractSettlement(",
+            "async function handleContract(",
+        )
+        forecasts = source_block(
+            UI,
+            "function renderSavedForecasts(items,total,persistence){",
+            "function applyNeuralSnapshot(",
+        )
+        self.assertIn("pendingMeta.forecastId", buy)
+        self.assertIn("forecastIdLabel", buy)
+        self.assertIn("purchaseLabel", buy)
+        self.assertIn("forecast_id:settledMeta.forecastId||null", settlement)
+        self.assertIn("details.forecast_id", results)
+        self.assertIn("details.purchase_epoch", results)
+        self.assertIn("forecast_id '+forecastId", results)
+        self.assertIn("forecast_id '+(forecastId||'—')", forecasts)
 
     def test_saved_forecasts_mark_legacy_timestamps_as_unverified(self):
         browser = source_block(UI, "function renderSavedForecasts(items,total,persistence){", "function persistBrierPolicy(){")
