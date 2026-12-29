@@ -66,7 +66,9 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertNotIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
         self.assertIn("positiveDerivEpoch(p.spot_time)", proposal)
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
-        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertIn("if(proposalSpotEpoch===null)", proposal)
+        self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertNotIn("if(!proposalMatchesPrediction)", proposal)
 
     def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
         buy = self.html[
