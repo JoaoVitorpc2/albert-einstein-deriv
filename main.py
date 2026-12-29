@@ -295,6 +295,9 @@ class NeuralTickRequest(NeuralBase):
     tick_age_ms: float | None = None
     local_clock_offset_ms: float | None = None
     clock_sync_rtt_ms: float | None = Field(default=None, ge=0)
+    # O endpoint time tem precisão de segundos; a incerteza documenta a quantização
+    # e a latência da amostra, sem substituir o epoch oficial de cada tick.
+    clock_sync_uncertainty_ms: float | None = Field(default=None, ge=0)
     neural_queue_delay_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
@@ -5781,6 +5784,7 @@ def neural_tick(
         "tick_age_ms": float(payload.tick_age_ms) if _is_finite_number(payload.tick_age_ms) else None,
         "local_clock_offset_ms": float(payload.local_clock_offset_ms) if _is_finite_number(payload.local_clock_offset_ms) else None,
         "clock_sync_rtt_ms": float(payload.clock_sync_rtt_ms) if _is_finite_number(payload.clock_sync_rtt_ms) else None,
+        "clock_sync_uncertainty_ms": float(payload.clock_sync_uncertainty_ms) if _is_finite_number(payload.clock_sync_uncertainty_ms) else None,
         "neural_queue_delay_ms": float(payload.neural_queue_delay_ms) if _is_finite_number(payload.neural_queue_delay_ms) else None,
         "clock_source": "DERIV_TIME_ENDPOINT" if payload.deriv_server_time is not None else "UNSYNCED",
     }
@@ -5880,7 +5884,11 @@ def neural_tick(
                 ),
                 "deriv_tick_id": source_tick_id,
                 "tick_source": tick_source,
-                "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
+                "deriv_tick_interval_ms": (
+                    float(cadence_interval_ms)
+                    if _is_finite_number(cadence_interval_ms) else None
+                ),
+                "clock_sync_uncertainty_ms": tick_clock.get("clock_sync_uncertainty_ms"),
                 "queue_wait_ms": payload.worker_queue_wait_ms,
                 "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
             }
@@ -5931,7 +5939,11 @@ def neural_tick(
             "deriv_epoch": payload.deriv_epoch,
             "deriv_tick_id": source_tick_id,
             "tick_source": tick_source,
-            "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
+            "deriv_tick_interval_ms": (
+                float(cadence_interval_ms)
+                if _is_finite_number(cadence_interval_ms) else None
+            ),
+            "clock_sync_uncertainty_ms": tick_clock.get("clock_sync_uncertainty_ms"),
             "queue_wait_ms": payload.worker_queue_wait_ms,
             "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
         }
