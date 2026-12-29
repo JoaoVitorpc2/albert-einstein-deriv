@@ -1157,8 +1157,12 @@
       const predictionPurchaseText=formatDerivEpochDelta(tickToPurchaseRaw);
       const predictionEpoch=Number(details.prediction_epoch);
       const predictionTickId=String(details.prediction_tick_id||'');
+      const forecastId=String(details.forecast_id||'').trim();
+      const purchaseEpoch=Number(details.purchase_epoch);
       if(Number.isFinite(predictionEpoch)&&predictionEpoch>0)tickAuditParts.push('tick previsto '+formatSaoPauloDateTime(predictionEpoch));
-      if(predictionTickId)tickAuditParts.push('ID '+predictionTickId);
+      if(forecastId)tickAuditParts.push('forecast_id '+forecastId);
+      if(predictionTickId)tickAuditParts.push('tick_id '+predictionTickId);
+      if(Number.isFinite(purchaseEpoch)&&purchaseEpoch>0)tickAuditParts.push('compra '+formatSaoPauloDateTime(purchaseEpoch));
       if(details.proposal_matches_prediction===true)tickAuditParts.push('cotação Deriv no mesmo epoch da previsão');
       else if(details.proposal_matches_prediction===false)tickAuditParts.push('cotação Deriv em epoch diferente da previsão');
       const proposalEpoch=Number(details.proposal_spot_epoch);
@@ -1388,11 +1392,11 @@
     }
     if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
   }
-  function updatePredictionUI(pred){
+  function updatePredictionUI(pred,waitingMessage=null){
     if(!pred||!Number.isFinite(pred.pEven)){
       $('signalLabel').textContent='Aguardando análise neural';
       $('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';
-      $('confidence').textContent='—';$('signalNote').textContent='Conecte o fluxo de ticks para iniciar as seis janelas.';
+      $('confidence').textContent='—';$('signalNote').textContent=waitingMessage||'Conecte o fluxo de ticks para iniciar as seis janelas.';
       return;
     }
     const p=pred.pEven, odd=1-p, evenPct=(p*100).toFixed(1),oddPct=(odd*100).toFixed(1);
@@ -2167,7 +2171,7 @@
     if(persistence)state.persistenceStatus=persistence;
     const list=$('savedForecastList');
     const rows=state.savedForecasts
-      .filter(item=>!state.forecastVisualHiddenKeys.has(forecastVisualKey(item)))
+      .filter(item=>item?.execution_status!=='DISCARDED_LATE_SIGNAL'&&!state.forecastVisualHiddenKeys.has(forecastVisualKey(item)))
       .slice(0,30);
     $('forecastSavedCount').textContent=`${state.forecastTotal} salvas`;
     if(!rows.length){
@@ -2179,6 +2183,9 @@
         const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM PREVISÃO';
         const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
         const when=formatSaoPauloDateTime(forecastSourceEpoch(item));
+        const forecastId=String(item.forecast_id||'');
+        const sourceTickId=String(item.deriv_tick_id||item.audit?.deriv_tick_id||'');
+        const identityNote=' · forecast_id '+(forecastId||'—')+(sourceTickId?' · tick_id '+sourceTickId:'');
         const tickClock=item.tick_clock||item.audit?.tick_clock||{};
         const tickClockNotes=[];
         const tickAgeMs=tickClock.tick_age_ms===null||tickClock.tick_age_ms===undefined?null:Number(tickClock.tick_age_ms);
@@ -2202,7 +2209,7 @@
         const brier=item.brier!==null&&item.brier!==undefined&&Number.isFinite(Number(item.brier))?`Brier ${Number(item.brier).toFixed(5).replace('.',',')}`:'Sem Brier ainda';
         const telemetry=item.timing&&typeof item.timing==='object'
           ?`<small class="forecast-telemetry">${escapeHtml(telemetrySummary(item.timing))}</small>`:'';
-        return `<div class="forecast-row"><div><b>${side}</b><small>${escapeHtml(sourceLabel)} · ${when} · tick ${Number(item.seq)||'—'}${escapeHtml(tickAgeNote)}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
+        return `<div class="forecast-row"><div><b>${side}</b><small>${escapeHtml(sourceLabel)} · ${when} · tick ${Number(item.seq)||'—'}${escapeHtml(identityNote)}${escapeHtml(tickAgeNote)}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
       }).join('');
     }
     const status=$('forecastStorageStatus');
@@ -2738,7 +2745,7 @@
             }
           }
         }
-        state.lastPrediction={
+        const candidatePrediction={
           seq:Number(result.seq||state.neuralSeq),
           symbol,
           derivEpoch,
@@ -2760,11 +2767,36 @@
           evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
-        // Dispara a proposta imediatamente após receber a previsão do servidor,
-        // antes de renderizar painéis e históricos que não participam da execução.
-        if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);
+        const freshness=liveSignalFreshness(candidatePrediction);
+        let staleSignalMessage=null;
+        if(freshness.fresh){
+          state.lastPrediction=candidatePrediction;
+          // Dispara a proposta imediatamente após receber a previsão do servidor,
+          // antes de renderizar painéis e históricos que não participam da execução.
+          if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);
+        }else{
+          // O tick continua sendo processado e auditado para preservar a sequência
+          // neural. Só o sinal operacional atrasado é ocultado e impedido de comprar.
+          state.lastPrediction=null;
+          if(latestCreatedForecast&&latestCreatedForecast.forecast_id){
+            latestCreatedForecast.execution_status='DISCARDED_LATE_SIGNAL';
+            latestCreatedForecast.execution_reason=freshness.reason;
+            state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast));
+          }
+          staleSignalMessage=freshness.reason==='newer_tick_received'
+            ?'Sinal descartado: um tick mais recente da Deriv já chegou antes de a previsão ficar pronta. A análise continua; aguardando o sinal do tick atual.'
+            :'Sinal descartado: a previsão ficou mais antiga que a janela de 2.000 ms do tick de origem. A análise continua; aguardando um novo sinal.';
+          if(state.auto&&state.mode==="demo"&&!state.paused){
+            reportTradeBlock(
+              freshness.reason==='newer_tick_received'
+                ?'sinal atrasado descartado porque um tick mais recente já chegou'
+                :'sinal atrasado descartado porque ultrapassou 2.000 ms',
+              'stale-local-signal'
+            );
+          }
+        }
         updateSavedForecastsFromTick(result);
-        renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
+        renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction,staleSignalMessage);
       }
     });
     state.neuralQueue=task.catch(e=>{
@@ -3733,6 +3765,26 @@
       &&intervalMs===DERIV_TICK_INTERVAL_MS;
   }
 
+  function liveSignalFreshness(signal){
+    if(!isValidLiveDerivSignal(signal))return {fresh:false,reason:'invalid_source',ageMs:null};
+    if(String(signal.derivTickId)!==String(state.lastLiveTickIdentity||'')){
+      return {fresh:false,reason:'newer_tick_received',ageMs:null};
+    }
+    const receivedMonotonic=Number(signal.tickReceivedMonotonic);
+    if(!Number.isFinite(receivedMonotonic)){
+      return {fresh:false,reason:'receive_time_missing',ageMs:null};
+    }
+    const elapsedMs=Math.max(0,performance.now()-receivedMonotonic);
+    const rawSourceAge=Number(signal.tickClock?.tick_age_ms);
+    const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge):0;
+    const ageMs=sourceAgeMs+elapsedMs;
+    return {
+      fresh:ageMs<DERIV_TICK_INTERVAL_MS,
+      reason:ageMs<DERIV_TICK_INTERVAL_MS?'fresh':'tick_age_exceeded',
+      ageMs
+    };
+  }
+
   function maybeRequestTrade(pred){
     if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
     if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
@@ -3748,6 +3800,13 @@
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
     if(pred.tickSource!=='live_subscription'||pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch))return reportTradeBlock('a previsão não veio da assinatura de ticks ao vivo desta conexão','non-live-source-tick');
     if(!isValidLiveDerivSignal(pred))return reportTradeBlock('a previsão não contém identidade ao vivo ou cadência Deriv válida de 2.000 ms','invalid-source-tick');
+    const freshness=liveSignalFreshness(pred);
+    if(!freshness.fresh)return reportTradeBlock(
+      freshness.reason==='newer_tick_received'
+        ?'sinal atrasado: um tick mais recente já chegou; esta previsão não será comprada'
+        :'sinal atrasado: a previsão ultrapassou a janela de 2.000 ms do tick de origem',
+      'stale-local-signal'
+    );
     const forecastId=String(pred.forecastId||'');
     if(!forecastId)return reportTradeBlock('a previsão não possui forecast_id confirmado; compra bloqueada','forecast-id-missing');
     if(state.tradedForecastIds.has(forecastId))return reportTradeBlock('este forecast_id já teve uma proposta enviada; duplicidade bloqueada','duplicate-forecast-'+forecastId);
@@ -3944,9 +4003,12 @@
     };
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     const sourceLabel=predictionEpoch!==null?' · previsão tick '+formatSaoPauloDateTime(predictionEpoch):'';
+    const forecastIdLabel=pendingMeta.forecastId?' · forecast_id '+String(pendingMeta.forecastId):' · forecast_id não disponível';
+    const tickIdentityLabel=pendingMeta.derivTickId?' · tick_id '+String(pendingMeta.derivTickId):'';
+    const purchaseLabel=purchaseEpoch!==null?' · compra '+formatSaoPauloDateTime(purchaseEpoch):'';
     const delayLabel=tickToPurchaseMs!==null?' · previsão→compra '+Math.round(tickToPurchaseMs)+' ms':'';
     addPurchaseLog(
-      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${sourceLabel}${delayLabel}.`,
+      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${sourceLabel}${forecastIdLabel}${tickIdentityLabel}${purchaseLabel}${delayLabel}.`,
       'info',
       'local-buy:'+contractId,
       purchaseEpoch
@@ -4053,6 +4115,7 @@
       at:displayEpoch,
       details:{
         contract_id:String(contractId),
+        forecast_id:settledMeta.forecastId||null,
         direction:settledMeta.direction||settledMeta.type||'',
         stake:Number(settledMeta.amount??state.session.lastStake),
         profit:Number(profit),
