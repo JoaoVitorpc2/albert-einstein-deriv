@@ -526,9 +526,15 @@ def _account_records(body: Any) -> list[dict[str, Any]]:
 
 
 def _is_demo_account(account: dict[str, Any]) -> bool:
-    """Trust the New Options API account_type enum; never infer DEMO from legacy flags."""
+    """Only active DEMO accounts from the New Options API are eligible for connection."""
     account_type = account.get("account_type")
-    return isinstance(account_type, str) and account_type.strip().lower() == "demo"
+    account_status = account.get("status")
+    return (
+        isinstance(account_type, str)
+        and account_type.strip().lower() == "demo"
+        and isinstance(account_status, str)
+        and account_status.strip().lower() == "active"
+    )
 
 
 def _normalise_demo_accounts(records: list[dict[str, Any]]) -> list[dict[str, str]]:
