@@ -399,8 +399,9 @@
           <button class="secondary small" id="tradeResultsTab" type="button" aria-pressed="false">Resultados</button>
         </div>
         <div id="purchaseHistoryPane">
-          <div class="topline"><h3>Notificações de compra</h3><button class="secondary small" id="clearLog" type="button">Limpar tela</button></div>
-          <div class="log" id="eventLog"><div class="muted">As compras confirmadas aparecerão aqui.</div></div>
+          <div class="topline"><h3>Auditoria de ticks e execução</h3><button class="secondary small" id="clearLog" type="button">Limpar tela</button></div>
+          <p class="hint">Cada tick recebido aparece aqui com o resultado da análise e o motivo da entrada: sinal não elegível, contrato aberto, tick expirado, cotação atrasada ou resposta da Deriv.</p>
+          <div class="log" id="eventLog"><div class="muted">Os ticks recebidos e as decisões de execução aparecerão aqui.</div></div>
         </div>
         <div id="tradeResultsPane" class="hidden">
           <div class="topline"><h3>Resultados das operações</h3><span class="tag" id="tradeResultsCount">0 operações</span></div>
@@ -1078,21 +1079,59 @@
       ?state.log.map(x=>{
         const timing=x.timing&&typeof x.timing==='object'
           ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(x.timing))}</small>`:'';
-        return `<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}${timing}</span><b class="${x.type==='warn'?'':'muted'}">${x.type==='warn'?'!':'COMPRA'}</b></div>`;
+        const kind=x.eventType==='TICK_AUDIT'?'TICK'
+          :String(x.eventType||'').startsWith('PROPOSAL_')?'COTAÇÃO'
+          :x.eventType==='ENTRY_SKIPPED'?'BLOQUEIO'
+          :x.type==='warn'?'ALERTA':'COMPRA';
+        return `<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}${timing}</span><b class="${x.type==='warn'?'':'muted'}">${kind}</b></div>`;
       }).join('')
-      :'<div class="muted">Nenhuma compra confirmada nesta sessão.</div>';
+      :'<div class="muted">Nenhum tick recebido ou evento de execução nesta sessão.</div>';
   }
-  function addPurchaseLog(message,type='info',eventId=null,at=null,timing=null){
+  function addPurchaseLog(message,type='info',eventId=null,at=null,timing=null,eventType='TRADE'){
     const key=eventId?String(eventId):null;
-    if(key&&state.seenRunnerEventIds.has(key))return;
+    const existingIndex=key?state.log.findIndex(item=>String(item.eventId||'')===key):-1;
+    if(key&&existingIndex<0&&state.seenRunnerEventIds.has(key))return;
     if(key)state.seenRunnerEventIds.add(key);
     const epoch=Number(at);
     const displayEpoch=Number.isFinite(epoch)&&epoch>0?epoch:Date.now()/1000;
     const time=formatSaoPauloDateTime(displayEpoch);
-    state.log.unshift({time,message:formatUiMessage(message),type,timing:timing&&typeof timing==='object'?timing:null,at:displayEpoch});
+    const entry={
+      eventId:key,
+      eventType:String(eventType||'TRADE'),
+      time,message:formatUiMessage(message),type,
+      timing:timing&&typeof timing==='object'?timing:null,
+      at:displayEpoch
+    };
+    if(existingIndex>=0)state.log[existingIndex]={...state.log[existingIndex],...entry};
+    else state.log.unshift(entry);
     state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0));
-    state.log=state.log.slice(0,45);
+    state.log=state.log.slice(0,200);
     renderPurchaseLog();
+  }
+  function updateLocalTickAudit(signalOrIdentity,status,reason,type='info',timingExtra=null){
+    const signal=signalOrIdentity&&typeof signalOrIdentity==='object'?signalOrIdentity:{};
+    const identity=String(signal.derivTickId||signal.tickIdentity||signalOrIdentity||'');
+    if(!identity)return;
+    const epoch=Number(signal.derivEpoch??signal.epoch);
+    const seq=Number(signal.seq||state.neuralSeq||0);
+    const digit=Number(signal.digit);
+    const interval=Number(signal.derivTickIntervalMs??signal.tickIntervalMs??signal.intervalMs);
+    const parts=['Tick '+(Number.isFinite(seq)&&seq>0?'#'+seq:identity)];
+    if(Number.isFinite(digit)&&digit>=0&&digit<=9)parts.push('dígito '+digit);
+    if(Number.isFinite(interval)&&interval>0)parts.push('intervalo '+Math.round(interval)+' ms');
+    parts.push(status);
+    if(reason)parts.push(reason);
+    const sourceTiming=signal.timing&&typeof signal.timing==='object'?signal.timing:
+      signal.tickClock&&typeof signal.tickClock==='object'?signal.tickClock:{};
+    const extra=timingExtra&&typeof timingExtra==='object'?timingExtra:{};
+    addPurchaseLog(
+      parts.join(' · '),
+      type,
+      'local-tick:'+identity,
+      Number.isFinite(epoch)&&epoch>0?epoch:null,
+      {...sourceTiming,...(extra.timing&&typeof extra.timing==='object'?extra.timing:{})},
+      'TICK_AUDIT'
+    );
   }
   function tradeResultsStorageKey(){
     return 'albertEinsteinTradeResults_v1:'+String(state.neuralClientId||'unknown-client');
@@ -2793,6 +2832,12 @@
           const rejectedInterval=Number(result.cadence_interval_ms);
           const intervalLabel=Number.isFinite(rejectedInterval)?rejectedInterval.toFixed(0)+' ms':'sem epoch/intervalo válido';
           $('neuralLatency').textContent='Tick #'+seq+' sem janela temporal válida · intervalo observado '+intervalLabel+'.';
+          updateLocalTickAudit(
+            {derivTickId:tickIdentity,derivEpoch,seq,digit,derivTickIntervalMs:rejectedInterval,tickClock},
+            'NÃO OPERADO',
+            'cadência/intervalo do tick inválido: '+intervalLabel,
+            'warn'
+          );
           const cadenceNow=Date.now();
           if(cadenceNow-state.lastCadenceNoticeAt>=10000){
             state.lastCadenceNoticeAt=cadenceNow;
@@ -2855,9 +2900,16 @@
         let staleSignalMessage=null;
         if(freshness.fresh){
           state.lastPrediction=candidatePrediction;
-          // Dispara a proposta imediatamente após receber a previsão do servidor,
-          // antes de renderizar painéis e históricos que não participam da execução.
-          if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);
+          if(state.auto&&state.mode==="demo"&&!state.paused){
+            maybeRequestTrade(state.lastPrediction);
+          }else{
+            updateLocalTickAudit(
+              candidatePrediction,
+              'NÃO OPERADO',
+              'automação DEMO não está ativa; análise mantida sem enviar proposta',
+              'info'
+            );
+          }
         }else{
           // O tick continua sendo processado e auditado para preservar a sequência
           // neural. Só o sinal operacional atrasado é ocultado e impedido de comprar.
@@ -2878,6 +2930,15 @@
           staleSignalMessage=freshness.reason==='newer_tick_received'
             ?'Sinal descartado: um tick mais recente da Deriv já chegou antes de a previsão ficar pronta. A análise continua; aguardando o sinal do tick atual.'
             :'Sinal descartado: a previsão ficou antiga segundo o relógio sincronizado e o limite máximo de segurança. A análise continua; aguardando um novo sinal.';
+          updateLocalTickAudit(
+            candidatePrediction,
+            'NÃO OPERADO',
+            freshness.reason==='newer_tick_received'
+              ?'tick expirado: um tick mais recente chegou antes de a previsão ficar pronta'
+              :'tick expirado: janela segura do sinal ultrapassada',
+            'warn',
+            {timing:{signal_age_ms:freshness.ageMs,execution_window_ms:freshness.maxAgeMs}}
+          );
           if(state.auto&&state.mode==="demo"&&!state.paused){
             reportTradeBlock(
               freshness.reason==='newer_tick_received'
@@ -3067,6 +3128,17 @@
     }
     const tickIdentity=state.symbol+':'+String(tickEpoch);
     if(tickIdentity===state.lastLiveTickIdentity)return;
+    const tickAuditSignal={
+      derivTickId:tickIdentity,derivEpoch:tickEpoch,digit,
+      derivTickIntervalMs:state.lastDerivEpoch!==null?(tickEpoch-state.lastDerivEpoch)*1000:null,
+      tickClock
+    };
+    updateLocalTickAudit(
+      tickAuditSignal,
+      'RECEBIDO',
+      'aguardando processamento neural',
+      'info'
+    );
     const previousLiveTick=state.lastLiveTickMeta;
     if(previousLiveTick&&previousLiveTick.symbol===state.symbol
       &&previousLiveTick.identity===state.lastLiveTickIdentity
@@ -3105,6 +3177,12 @@
     renderDigits();renderStats();
     // Sem histórico, os 25 primeiros ticks estritamente ao vivo só formam contexto.
     if(state.liveWarmupRequired){
+      updateLocalTickAudit(
+        {...tickAuditSignal,seq:state.neuralSeq},
+        'AQUECIMENTO',
+        'formando contexto inicial; nenhuma compra é permitida',
+        'info'
+      );
       if(!state.liveWarmupSeeding&&state.history.length>=LIVE_WARMUP_TICKS){
         state.liveWarmupSeeding=true;
         state.liveWarmupRequired=false;
@@ -3275,11 +3353,22 @@
         ));
         const matchesStatementError=Boolean(state.pendingBuyMeta&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.statementReqId));
         if(matchesProposalError){
+          const rejectedProposal={...state.pendingProposal};
           state.pendingProposal=null;
           releaseDerivTradeReservation();
+          updateLocalTickAudit(
+            rejectedProposal,'DERIV REJEITOU A PROPOSTA',
+            (errorCode?errorCode+': ':'')+errorText,
+            'warn'
+          );
           addLog('A Deriv rejeitou a proposta correspondente. Nenhuma compra foi enviada para esse sinal.','warn');
         }
         if(matchesBuyError){
+          updateLocalTickAudit(
+            state.pendingBuyMeta,'DERIV REJEITOU A COMPRA',
+            (errorCode?errorCode+': ':'')+errorText,
+            'warn'
+          );
           state.pendingBuyMeta=null;
           persistMartingaleState();
           releaseDerivTradeReservation();
@@ -3561,18 +3650,27 @@
     if(!credentials)throw new Error('Nenhuma sessão de worker está associada a este painel.');
     return await apiPost('/api/runner/control',{...credentials,action});
   }
-  const RUNNER_PURCHASE_EVENT_TYPES=new Set(['TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED']);
+  const RUNNER_PURCHASE_EVENT_TYPES=new Set([
+    'TICK_AUDIT','ENTRY_SKIPPED','PROPOSAL_SUBMITTED','PROPOSAL_DELAYED',
+    'PROPOSAL_REJECTED','PROPOSAL_UNCONFIRMED','TRADE_OPENED',
+    'ENTRY_REJECTED','ENTRY_UNCONFIRMED'
+  ]);
   function appendRunnerPurchaseEvent(event){
     if(!event||!RUNNER_PURCHASE_EVENT_TYPES.has(String(event.type||'')))return;
     const details=event.details||{};
     const type=String(event.type||'');
-    const logType=type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'?'warn':'info';
+    const logType=(
+      type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
+      ||type==='PROPOSAL_UNCONFIRMED'||type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'
+      ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
+    )?'warn':'info';
     addPurchaseLog(
-      String(event.message||'Notificação de compra'),
+      String(event.message||'Notificação de execução'),
       logType,
       event.event_id||null,
       Number(event.at)||null,
-      details.timing||null
+      details.timing||null,
+      type
     );
   }
   function applyRunnerEventJournal(events,runnerId,eventSeq=0){
@@ -3954,6 +4052,14 @@
   function reportTradeBlock(reason,key){
     const normalizedKey=String(key||reason);
     const now=Date.now();
+    if(state.lastPrediction&&state.lastPrediction.derivTickId){
+      updateLocalTickAudit(
+        state.lastPrediction,
+        'NÃO OPERADO',
+        reason,
+        'warn'
+      );
+    }
     if(state.lastTradeBlockReason!==normalizedKey||now-state.lastTradeBlockLogAt>=15000){
       state.lastTradeBlockReason=normalizedKey;
       state.lastTradeBlockLogAt=now;
@@ -4061,12 +4167,13 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
+    updateLocalTickAudit(pred,'PROPOSTA ENVIADA','aguardando resposta da Deriv','info');
     state.lastTradeTick=predictionSeq;
     state.tradedForecastIds.add(forecastId);
     persistMartingaleState();
@@ -4083,6 +4190,16 @@
       addLog('Proposta ignorada: req_id não corresponde ao sinal pendente. Nenhuma compra foi vinculada a esta resposta.','warn');
       return;
     }
+    const proposalLatencyMs=Number.isFinite(Number(pending.proposalSentAtMonotonic))
+      ?Math.max(0,performance.now()-Number(pending.proposalSentAtMonotonic)):null;
+    pending.proposalLatencyMs=proposalLatencyMs;
+    updateLocalTickAudit(
+      pending,
+      'COTAÇÃO RECEBIDA',
+      'resposta da Deriv em '+(proposalLatencyMs===null?'tempo não medido':Math.round(proposalLatencyMs)+' ms'),
+      'info',
+      {timing:{proposal_latency_ms:proposalLatencyMs}}
+    );
     state.pendingProposal=null;
     updateResetPLButton();
     if(!state.auto||state.paused||state.mode!=='demo'){
@@ -4099,18 +4216,36 @@
     }
     if(String(pending.derivTickId)!==String(state.lastLiveTickIdentity||'')){
       releaseDerivTradeReservation();
+      updateLocalTickAudit(
+        pending,'PROPOSTA ATRASADA',
+        'um tick mais recente chegou antes da resposta; compra cancelada',
+        'warn',
+        {timing:{proposal_latency_ms:proposalLatencyMs}}
+      );
       addLog('Proposta descartada: a Deriv já publicou um tick mais recente. O sinal anterior não será comprado; aguardando a previsão do tick atual.','warn');
       return;
     }
     const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
     if(proposalSpotEpoch===null){
       releaseDerivTradeReservation();
+      updateLocalTickAudit(
+        pending,'PROPOSTA REJEITADA',
+        'resposta da Deriv sem spot_time válido',
+        'warn',
+        {timing:{proposal_latency_ms:proposalLatencyMs}}
+      );
       addLog('Proposta rejeitada: a resposta da Deriv não trouxe spot_time válido, campo obrigatório do contrato da API. Nenhuma compra será enviada.','warn');
       return;
     }
     const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch);
     if(!proposalMatchesPrediction){
       releaseDerivTradeReservation();
+      updateLocalTickAudit(
+        pending,'PROPOSTA DESCARTADA',
+        'spot_time da cotação divergiu do tick previsto',
+        'warn',
+        {timing:{proposal_latency_ms:proposalLatencyMs,proposal_spot_epoch:proposalSpotEpoch}}
+      );
       addLog('Proposta descartada: spot_time '+formatSaoPauloDateTime(proposalSpotEpoch)+
         ' não corresponde ao tick previsto '+formatSaoPauloDateTime(pending.derivEpoch)+
         '. Nenhuma compra será enviada com horário ou tick diferente da previsão.','warn');
@@ -4119,6 +4254,14 @@
     const signalCurrentness=liveSignalCurrentness(pending);
     if(!signalCurrentness.fresh){
       releaseDerivTradeReservation();
+      updateLocalTickAudit(
+        pending,'PROPOSTA ATRASADA',
+        signalCurrentness.reason==='newer_tick_received'
+          ?'tick mais recente recebido antes da validação; nenhuma compra enviada'
+          :'janela de execução do tick expirou antes do envio da compra',
+        'warn',
+        {timing:{proposal_latency_ms:proposalLatencyMs,signal_age_ms:signalCurrentness.ageMs,execution_window_ms:signalCurrentness.maxAgeMs}}
+      );
       addLog(
         signalCurrentness.reason==='newer_tick_received'
           ?'Proposta descartada: um tick real mais recente já chegou. Nenhuma entrada atrasada será feita.'
@@ -4128,7 +4271,11 @@
       return;
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
-    if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
+    if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){
+      releaseDerivTradeReservation();
+      updateLocalTickAudit(pending,'PROPOSTA INVÁLIDA','cotação sem id, ask_price ou payout válido','warn',{timing:{proposal_latency_ms:proposalLatencyMs}});
+      addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;
+    }
     if(state.martingalePersistenceBlocked){
       releaseDerivTradeReservation();
       addLog('Compra cancelada: a proteção persistente do martingale não foi confirmada.','warn');return;
@@ -4181,8 +4328,10 @@
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy enquanto o sinal ainda está atual, sem projetar o horário do próximo tick · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     if(!send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
+      updateLocalTickAudit(pending,'COMPRA NÃO ENVIADA','WebSocket indisponível no envio do buy','warn',{timing:{proposal_latency_ms:proposalLatencyMs}});
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
     }else{
+      updateLocalTickAudit(pending,'BUY ENVIADO','aguardando confirmação da Deriv','info',{timing:{proposal_latency_ms:proposalLatencyMs}});
     }
   }
   function handleBuy(data){
@@ -4247,6 +4396,11 @@
     }
     state.openedContractIds.add(contractId);
     const pendingMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
+    updateLocalTickAudit(
+      pendingMeta,'COMPRA CONFIRMADA',
+      'contrato '+String(buy.contract_id)+' aceito pela Deriv',
+      'info'
+    );
     const actualStake=Number(buy.buy_price);
     const purchaseEpoch=positiveDerivEpoch(buy.purchase_time);
     const predictionEpoch=positiveDerivEpoch(pendingMeta.derivEpoch);
