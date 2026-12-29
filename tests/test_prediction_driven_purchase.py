@@ -417,6 +417,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("send({time:1,req_id:requestId})", UI)
         self.assertIn("serverEpoch*1000", UI)
         self.assertIn("local_clock_offset_ms:tickClock.local_clock_offset_ms??null", UI)
+        self.assertIn("relógio Deriv−celular", UI)
+        self.assertIn("estimateDerivServerTimeMs(performance.now())", UI)
         self.assertIn("neural_queue_delay_ms:neuralQueueDelayMs", UI)
         self.assertIn("forecast_ready_lag_ms:forecastReadyLagMs", UI)
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
