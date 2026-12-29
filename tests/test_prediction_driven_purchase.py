@@ -141,9 +141,15 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("lastTradeAt", trade)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", trade)
-        self.assertIn("result.get(\"cadence_valid\") is not True", trade)
+        eligibility = source_block(
+            RUNNER,
+            "def deriv_trade_is_eligible(result:",
+            "def last_digit_from_quote(",
+        )
+        self.assertIn('result.get("cadence_valid") is True', eligibility)
+        self.assertIn('result.get("eligible_for_demo_trade") is True', eligibility)
+        self.assertIn('prediction.get("eligible") is not True', trade)
         self.assertIn("result.get(\"new_forecast\")", trade)
-        self.assertNotIn("prediction.get(\"eligible\")", trade)
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
 
