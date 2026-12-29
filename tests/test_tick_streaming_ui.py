@@ -31,8 +31,10 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
         self.assertIn("renderNeuralModules(null)", self.queue_processor)
         self.assertIn("state.neuralResult=null", self.queue_processor)
-        self.assertIn("queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic})", self.html)
-        self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
+        self.assertIn("tickIdentity,tickSource:'live_subscription'", self.html)
+        self.assertIn("tickSource!=='live_subscription'", self.queue_processor)
+        self.assertIn("const historyEpoch=Number(times[times.length-1])", self.html)
+        self.assertIn("state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
 
     def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
@@ -83,7 +85,10 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function pauseBot(")
         ]
         self.assertIn("state.openedContractIds.has(contractId)", buy)
-        self.assertIn("buy.purchase_time??buy.start_time", buy)
+        self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
+        self.assertNotIn("buy.purchase_time??buy.start_time", buy)
+        self.assertIn("purchaseEpoch===predictionEpoch", buy)
+        self.assertIn("purchaseMatchesPrediction", buy)
         self.assertIn("'local-buy:'+contractId", buy)
         self.assertIn("at:displayEpoch", settlement)
         self.assertIn("settled_epoch:settledEpoch", settlement)
@@ -169,8 +174,9 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
         self.assertIn("reconciliationAttempts", statement)
         self.assertIn("pending.statementReqId=null", statement)
-        self.assertIn("tickToPurchaseMs===null", self.html)
-        self.assertIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
+        self.assertIn("purchaseMatchesPrediction:purchaseEpoch!==null&&predictionEpoch!==null&&purchaseEpoch===predictionEpoch", self.html)
+        self.assertIn("if(!state.activeContractMeta.purchaseMatchesPrediction)", self.html)
+        self.assertNotIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
 
     def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
         on_message = self.html[

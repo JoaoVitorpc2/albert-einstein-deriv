@@ -282,6 +282,7 @@ class NeuralTickRequest(NeuralBase):
     runner_id: str | None = Field(default=None, min_length=32, max_length=64)
     deriv_epoch: int | None = Field(default=None, ge=0, le=2**63 - 1)
     deriv_tick_id: str | None = Field(default=None, max_length=128)
+    deriv_tick_source: str | None = Field(default=None, max_length=40)
     worker_received_at: float | None = Field(default=None, ge=0)
     worker_tick_interval_ms: float | None = Field(default=None, ge=0)
     # Used by the local browser/Termux path; derived from consecutive Deriv tick epochs.
@@ -430,6 +431,10 @@ class TradeOutcomeRequest(NeuralBase):
     ask_price: float | None = Field(default=None, gt=0, le=100000)
     payout: float | None = Field(default=None, gt=0, le=100000)
     votes_for: int | None = Field(default=None, ge=0, le=6)
+    prediction_epoch: float | None = Field(default=None, ge=0)
+    purchase_epoch: float | None = Field(default=None, ge=0)
+    deriv_tick_id: str | None = Field(default=None, max_length=128)
+    tick_source: str | None = Field(default=None, max_length=40)
     entry_epoch: float | None = Field(default=None, ge=0)
     settled_epoch: float | None = Field(default=None, ge=0)
 
@@ -4121,6 +4126,7 @@ class NeuralRegistry:
             # Recupera o epoch do tick da telemetria do worker quando disponível,
             # preservando created_at original para auditoria e legado.
             telemetry_epoch_by_id: dict[str, float] = {}
+            telemetry_tick_id_by_id: dict[str, str] = {}
             forecast_ids = [str(row[0]) for row in rows if row and row[0]]
             if forecast_ids:
                 placeholders = ",".join("?" for _ in forecast_ids)
@@ -4141,6 +4147,9 @@ class NeuralRegistry:
                             epoch = None
                         if epoch is not None and math.isfinite(epoch) and epoch > 0:
                             telemetry_epoch_by_id[str(forecast_id)] = float(epoch)
+                        tick_id = timing.get("deriv_tick_id") if isinstance(timing, dict) else None
+                        if isinstance(tick_id, str) and tick_id.strip():
+                            telemetry_tick_id_by_id[str(forecast_id)] = tick_id.strip()
                 except Exception:
                     # O histórico pode ter sido produzido antes do worker/telemetria.
                     telemetry_epoch_by_id = {}
@@ -4163,9 +4172,17 @@ class NeuralRegistry:
                     if saved_epoch is not None and math.isfinite(saved_epoch) and saved_epoch > 0
                     else telemetry_epoch_by_id.get(str(row[0]))
                 )
+                tick_source = audit.get("tick_source") if isinstance(audit, dict) else None
+                if not tick_source and str(row[0]) in telemetry_epoch_by_id:
+                    tick_source = "worker_live_subscription"
+                deriv_tick_id = (audit.get("deriv_tick_id") if isinstance(audit, dict) else None) or telemetry_tick_id_by_id.get(str(row[0]))
+                timestamp_source = "DERIV_LIVE_TICK" if tick_source in {"live_subscription", "worker_live_subscription"} and deriv_epoch is not None and bool(deriv_tick_id) else "LEGACY_UNVERIFIED"
                 forecasts.append({
                     "forecast_id": row[0], "seq": row[1], "created_at": row[2],
                     "deriv_epoch": deriv_epoch,
+                    "deriv_tick_id": deriv_tick_id,
+                    "tick_source": tick_source,
+                    "timestamp_source": timestamp_source,
                     "p_even": row[3], "p_odd": row[4], "prediction": row[5],
                     "modules": modules, "status": row[7], "actual_digit": row[8],
                     "actual_parity": row[9], "hit": (None if row[10] is None else bool(row[10])),
@@ -4302,6 +4319,10 @@ class NeuralRegistry:
         ask_price: float | None = None,
         payout: float | None = None,
         votes_for: int | None = None,
+        prediction_epoch: float | None = None,
+        purchase_epoch: float | None = None,
+        deriv_tick_id: str | None = None,
+        tick_source: str | None = None,
         entry_epoch: float | None = None,
         settled_epoch: float | None = None,
     ) -> dict[str, Any]:
@@ -4353,6 +4374,8 @@ class NeuralRegistry:
                 authoritative_probability = None
                 authoritative_votes = None
                 forecast_snapshot_status = "FORECAST_SNAPSHOT_UNAVAILABLE"
+                source_tick_identity_status = "LEGACY_SOURCE_UNVERIFIED"
+                purchase_epoch_status = "PURCHASE_EPOCH_UNVERIFIED"
                 if forecast_id:
                     forecast_row = self.db.execute(
                         """SELECT prediction, p_even, p_odd, audit_json, created_at
@@ -4365,11 +4388,32 @@ class NeuralRegistry:
                         stored_even = float(forecast_row[1])
                         stored_odd = float(forecast_row[2])
                         stored_audit = json.loads(forecast_row[3]) if isinstance(forecast_row[3], str) else forecast_row[3]
+                        stored_epoch = float(stored_audit.get("deriv_epoch")) if isinstance(stored_audit, dict) and _is_finite_number(stored_audit.get("deriv_epoch")) else None
+                        stored_tick_id = stored_audit.get("deriv_tick_id") if isinstance(stored_audit, dict) else None
+                        stored_tick_source = stored_audit.get("tick_source") if isinstance(stored_audit, dict) else None
+                        source_tick_identity_status = (
+                            "LIVE_TICK_IDENTITY_CONFIRMED"
+                            if prediction_epoch is not None and _is_finite_number(prediction_epoch)
+                            and deriv_tick_id and tick_source in {"live_subscription", "worker_live_subscription"}
+                            and stored_epoch is not None and stored_epoch == float(prediction_epoch)
+                            and str(stored_tick_id or "") == str(deriv_tick_id) and stored_tick_source == tick_source
+                            else "FORECAST_TICK_IDENTITY_MISMATCH" if prediction_epoch is not None or deriv_tick_id
+                            else "LEGACY_SOURCE_UNVERIFIED"
+                        )
+                        purchase_epoch_status = (
+                            "PURCHASE_EPOCH_MATCHES_PREDICTION"
+                            if source_tick_identity_status == "LIVE_TICK_IDENTITY_CONFIRMED"
+                            and _is_finite_number(purchase_epoch) and _is_finite_number(prediction_epoch)
+                            and float(purchase_epoch) == float(prediction_epoch)
+                            else "PURCHASE_EPOCH_MISMATCH" if _is_finite_number(purchase_epoch) and _is_finite_number(prediction_epoch)
+                            else "PURCHASE_EPOCH_UNVERIFIED"
+                        )
                         if (
-                            stored_decision == direction
-                            and isinstance(stored_audit, dict)
+                            stored_decision == direction and isinstance(stored_audit, dict)
                             and math.isfinite(stored_even) and math.isfinite(stored_odd)
                             and abs((stored_even + stored_odd) - 1.0) <= 1e-9
+                            and source_tick_identity_status == "LIVE_TICK_IDENTITY_CONFIRMED"
+                            and purchase_epoch_status == "PURCHASE_EPOCH_MATCHES_PREDICTION"
                         ):
                             candidate_agents = stored_audit.get("agent_predictions")
                             if isinstance(candidate_agents, list):
@@ -4377,11 +4421,15 @@ class NeuralRegistry:
                                 forecast_snapshot_status = "FROZEN_SNAPSHOT_CONFIRMED"
                             authoritative_context = str(stored_audit.get("context_key") or context_key or "unknown")
                             authoritative_probability = stored_even if direction == "EVEN" else stored_odd
-                            authoritative_votes = int(
-                                stored_audit.get("votes_even" if direction == "EVEN" else "votes_odd", votes_for or 0)
-                            )
-                        else:
+                            authoritative_votes = int(stored_audit.get("votes_even" if direction == "EVEN" else "votes_odd", votes_for or 0))
+                        elif stored_decision != direction:
                             forecast_snapshot_status = "FORECAST_DIRECTION_MISMATCH"
+                        elif source_tick_identity_status == "FORECAST_TICK_IDENTITY_MISMATCH":
+                            forecast_snapshot_status = "FORECAST_TICK_IDENTITY_MISMATCH"
+                        elif purchase_epoch_status == "PURCHASE_EPOCH_MISMATCH":
+                            forecast_snapshot_status = "PURCHASE_EPOCH_MISMATCH"
+                        else:
+                            forecast_snapshot_status = "FORECAST_SOURCE_UNVERIFIED"
                 # Trabalha numa cópia: uma falha SQL não pode marcar o contrato como
                 # processado apenas na RAM e impedir que a fila do navegador tente de novo.
                 candidate_auditor = copy.deepcopy(original_auditor)
@@ -4407,6 +4455,12 @@ class NeuralRegistry:
                             if str(saved_trade.get("trade_id")) == str(contract_id):
                                 saved_trade["settled_at"] = float(settled_epoch)
                     trade["forecast_snapshot_status"] = forecast_snapshot_status
+                    trade["prediction_epoch"] = float(prediction_epoch) if _is_finite_number(prediction_epoch) else None
+                    trade["purchase_epoch"] = float(purchase_epoch) if _is_finite_number(purchase_epoch) else None
+                    trade["purchase_epoch_status"] = purchase_epoch_status
+                    trade["deriv_tick_id"] = str(deriv_tick_id) if deriv_tick_id else None
+                    trade["tick_source"] = str(tick_source) if tick_source else None
+                    trade["source_tick_identity_status"] = source_tick_identity_status
                     trade["operation_prequential"] = {
                         **(
                             trade.get("operation_prequential", {})
@@ -4414,6 +4468,12 @@ class NeuralRegistry:
                         ),
                         "forecast_id": forecast_id,
                         "forecast_snapshot_status": forecast_snapshot_status,
+                        "prediction_epoch": float(prediction_epoch) if _is_finite_number(prediction_epoch) else None,
+                        "purchase_epoch": float(purchase_epoch) if _is_finite_number(purchase_epoch) else None,
+                        "purchase_epoch_status": purchase_epoch_status,
+                        "deriv_tick_id": str(deriv_tick_id) if deriv_tick_id else None,
+                        "tick_source": str(tick_source) if tick_source else None,
+                        "source_tick_identity_status": source_tick_identity_status,
                         "context_key": authoritative_context,
                     }
                     result["operation_prequential"] = trade["operation_prequential"]
@@ -5664,6 +5724,19 @@ def neural_tick(
         if not x_runner_key or not hmac.compare_digest(x_runner_key, expected):
             raise HTTPException(status_code=403, detail="Acesso interno do worker negado.")
 
+    source_tick_id = str(payload.deriv_tick_id or '').strip()
+    if payload.runner_id:
+        # O worker autenticado encaminha somente eventos tick recebidos do stream.
+        source_tick_id = source_tick_id or (f'{payload.symbol}:{payload.deriv_epoch}' if payload.deriv_epoch is not None else '')
+        tick_source = 'worker_live_subscription'
+        live_source_valid = bool(payload.deriv_epoch is not None and source_tick_id)
+    else:
+        tick_source = 'live_subscription'
+        expected_tick_id = f'{payload.symbol}:{payload.deriv_epoch}' if payload.deriv_epoch is not None else ''
+        live_source_valid = bool(payload.deriv_tick_source == 'live_subscription' and source_tick_id == expected_tick_id)
+    if not live_source_valid:
+        raise HTTPException(status_code=422, detail='Tick rejeitado: a origem não corresponde a uma assinatura ao vivo identificada da Deriv.')
+
     request_started = time.perf_counter()
     request_started_wall = time.time()
     lock_started = time.perf_counter()
@@ -5677,6 +5750,7 @@ def neural_tick(
         )
         cadence_valid = bool(
             payload.deriv_epoch is not None
+            and live_source_valid
             and _is_valid_deriv_tick_interval(cadence_interval_ms)
         )
         model_started = time.perf_counter()
@@ -5692,9 +5766,15 @@ def neural_tick(
                 source_epoch = float(payload.deriv_epoch)
                 source_forecast["deriv_epoch"] = source_epoch
                 source_forecast["created_at"] = source_epoch
+                source_forecast["deriv_tick_id"] = source_tick_id
+                source_forecast["tick_source"] = tick_source
+                source_forecast["timestamp_source"] = 'DERIV_LIVE_TICK'
                 source_audit = source_forecast.get("audit")
                 if isinstance(source_audit, dict):
                     source_audit["deriv_epoch"] = source_epoch
+                    source_audit["deriv_tick_id"] = source_tick_id
+                    source_audit["tick_source"] = tick_source
+                    source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ArithmeticError, OverflowError) as exc:
@@ -5704,6 +5784,10 @@ def neural_tick(
                 detail="Neural Math Guardian bloqueou o calculo. Nenhum sinal de operacao foi autorizado.",
             ) from exc
         model_ms = (time.perf_counter() - model_started) * 1000.0
+        result["tick_source"] = tick_source
+        result["deriv_tick_id"] = source_tick_id
+        result["deriv_epoch"] = payload.deriv_epoch
+        result["timestamp_source"] = 'DERIV_LIVE_TICK'
         result["cadence_valid"] = cadence_valid
         result["cadence_interval_ms"] = (
             float(cadence_interval_ms)
@@ -5733,7 +5817,8 @@ def neural_tick(
                     source_forecast.get("deriv_epoch")
                     if isinstance(source_forecast, dict) else None
                 ),
-                "deriv_tick_id": payload.deriv_tick_id,
+                "deriv_tick_id": source_tick_id,
+                "tick_source": tick_source,
                 "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
                 "queue_wait_ms": payload.worker_queue_wait_ms,
                 "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
@@ -5781,7 +5866,8 @@ def neural_tick(
                 if payload.worker_received_at is not None else None
             ),
             "deriv_epoch": payload.deriv_epoch,
-            "deriv_tick_id": payload.deriv_tick_id,
+            "deriv_tick_id": source_tick_id,
+            "tick_source": tick_source,
             "deriv_tick_interval_ms": payload.worker_tick_interval_ms,
             "queue_wait_ms": payload.worker_queue_wait_ms,
             "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
@@ -5811,6 +5897,8 @@ def neural_tick(
                     {
                         "forecast_id": forecast.get("forecast_id"),
                         "deriv_epoch": forecast.get("deriv_epoch", payload.deriv_epoch),
+                        "deriv_tick_id": forecast.get("deriv_tick_id", source_tick_id),
+                        "tick_source": forecast.get("tick_source", tick_source),
                         "created_at": forecast.get("created_at", payload.deriv_epoch),
                     }
                     if forecast.get("forecast_id") else None
@@ -6049,6 +6137,7 @@ def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
             payload.forecast_id, payload.direction, payload.stake, payload.profit,
             payload.context_key, payload.prediction_probability,
             payload.ask_price, payload.payout, payload.votes_for,
+            payload.prediction_epoch, payload.purchase_epoch, payload.deriv_tick_id, payload.tick_source,
             payload.entry_epoch, payload.settled_epoch,
         )
     except ValueError as exc:

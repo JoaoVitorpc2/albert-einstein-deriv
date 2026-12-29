@@ -73,23 +73,27 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         self.assertIn('"subscribe": 1', source)
         self.assertNotIn('self.connection.request({\n            "ticks": symbol', source)
 
-    def test_local_panel_uses_one_subscribed_ticks_history_request(self):
+    def test_local_panel_uses_one_shot_history_and_separate_live_ticks_subscription(self):
         source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
         start = source.index("  function requestFeed(){")
         end = source.index("\n  function connectSocket", start)
         request_feed = source[start:end]
 
-        self.assertIn("ticks_history:sym", request_feed)
-        self.assertIn("subscribe:1", request_feed)
-        self.assertNotIn("send({ticks:sym", request_feed)
+        self.assertIn("ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:historyReqId", request_feed)
+        self.assertNotIn("ticks_history:sym,count:1000,end:'latest',style:'ticks',subscribe:1", request_feed)
+        live_start = source.index("  function startLiveTickSubscription(){")
+        live_end = source.index("\n  function onTick(tick){", live_start)
+        live_subscription = source[live_start:live_end]
+        self.assertIn("ticks:state.symbol,subscribe:1", live_subscription)
 
-    def test_local_panel_retains_subscription_id_from_history_response(self):
+    def test_local_panel_tracks_subscription_id_from_live_ticks_response(self):
         source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        start = source.index("  function onHistory(data){")
-        end = source.index("\n  function requestFeed", start)
-        on_history = source[start:end]
-        self.assertIn("data.subscription?.id", on_history)
-        self.assertIn("state.subscriptionId=data.subscription.id", on_history)
+        start = source.index("ws.onmessage=(event)=>{")
+        end = source.index("ws.onerror=()=>{", start)
+        on_message = source[start:end]
+        self.assertIn("state.tickStreamSubscriptionId=streamSubscriptionId", on_message)
+        self.assertIn("state.subscriptionId=streamSubscriptionId", on_message)
+        self.assertIn("responseReqId", on_message)
 
     def test_both_local_purchase_stages_require_engine_eligibility(self):
         source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")

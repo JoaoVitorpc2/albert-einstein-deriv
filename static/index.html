@@ -500,12 +500,14 @@
   const DERIV_TRADE_BUCKET_KEY='derivTradeApiCalls_v1';
   const DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS=30000;
   const DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000;
+  const LIVE_WARMUP_TICKS=25;
   const state = {
     ws:null, cloudRunner:null, serverRunnerPolling:false, lastRunnerError:null,
     runnerLiveSocket:null, runnerLiveReconnectTimer:null, runnerLiveSeq:0,
     lastRunnerEventSeq:0, lastRunnerEventRunnerId:null, seenRunnerEventIds:new Set(),
     mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
-    subscriptionId:null, balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
+    subscriptionId:null, historyRequestId:null, tickStreamRequestId:null, tickStreamSubscriptionId:null, liveWarmupRequired:false, liveWarmupSeeding:false, lastLiveTickIdentity:null,
+    balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
@@ -1150,6 +1152,12 @@
         return parsed===0?'mesmo segundo (resolução Deriv: 1 s)':'≈'+(parsed/1000).toFixed(1)+' s (resolução Deriv: 1 s)';
       };
       const predictionPurchaseText=formatDerivEpochDelta(tickToPurchaseRaw);
+      const predictionEpoch=Number(details.prediction_epoch);
+      const predictionTickId=String(details.prediction_tick_id||'');
+      if(Number.isFinite(predictionEpoch)&&predictionEpoch>0)tickAuditParts.push('tick previsto '+formatSaoPauloDateTime(predictionEpoch));
+      if(predictionTickId)tickAuditParts.push('ID '+predictionTickId);
+      if(details.purchase_matches_prediction===true)tickAuditParts.push('compra no mesmo epoch da previsão');
+      else if(details.purchase_matches_prediction===false)tickAuditParts.push('compra em epoch diferente da previsão');
       const purchaseSettlementText=formatDerivEpochDelta(purchaseToSettlementRaw);
       const entrySettlementText=formatDerivEpochDelta(entryToSettlementRaw);
       if(predictionPurchaseText!==null)tickAuditParts.push('previsão→compra '+predictionPurchaseText);
@@ -2165,6 +2173,8 @@
         const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM PREVISÃO';
         const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
         const when=formatSaoPauloDateTime(forecastSourceEpoch(item));
+        const liveSource=item.timestamp_source==='DERIV_LIVE_TICK';
+        const sourceLabel=liveSource?'DERIV AO VIVO':'ORIGEM ANTIGA NÃO VERIFICADA';
         let result='PENDENTE',klass='muted';
         if(item.status==='EVALUATED'){
           result=item.hit?'ACERTO':'ERRO';klass=item.hit?'win':'loss';
@@ -2175,7 +2185,7 @@
         const brier=item.brier!==null&&item.brier!==undefined&&Number.isFinite(Number(item.brier))?`Brier ${Number(item.brier).toFixed(5).replace('.',',')}`:'Sem Brier ainda';
         const telemetry=item.timing&&typeof item.timing==='object'
           ?`<small class="forecast-telemetry">${escapeHtml(telemetrySummary(item.timing))}</small>`:'';
-        return `<div class="forecast-row"><div><b>${side}</b><small>${when} · tick ${Number(item.seq)||'—'}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
+        return `<div class="forecast-row"><div><b>${side}</b><small>${escapeHtml(sourceLabel)} · ${when} · tick ${Number(item.seq)||'—'}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
       }).join('');
     }
     const status=$('forecastStorageStatus');
@@ -2637,12 +2647,20 @@
         const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
         const derivTickIntervalMs=tick&&Number.isFinite(tick.intervalMs)?tick.intervalMs:null;
         const tickReceivedMonotonic=tick&&Number.isFinite(tick.receivedMonotonic)?Number(tick.receivedMonotonic):null;
+        const tickIdentity=String(tick?.tickIdentity||'');
+        const tickSource=String(tick?.tickSource||'');
         if(!Number.isInteger(digit)||digit<0||digit>9)continue;
+        if(tickSource!=='live_subscription'||!Number.isSafeInteger(derivEpoch)||tickIdentity!==symbol+':'+String(derivEpoch)){
+          state.neuralBlocked=true;
+          addLog('Tick descartado: origem ao vivo ou identidade Deriv não comprovada. Nenhuma previsão executável será criada.','warn');
+          return;
+        }
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
         const result=await apiPost("/api/neural/tick",{
           client_id:state.neuralClientId,symbol,seq,digit,
-          deriv_epoch:derivEpoch,deriv_tick_interval_ms:derivTickIntervalMs
+          deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
+          deriv_tick_interval_ms:derivTickIntervalMs
         });
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
@@ -2683,6 +2701,8 @@
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           derivEpoch,
+          derivTickId:result.deriv_tick_id||tickIdentity,
+          tickSource:result.tick_source||tickSource,
           derivTickIntervalMs,
           cadenceValid:result.cadence_valid===true,
           tickReceivedMonotonic,
@@ -2811,76 +2831,146 @@
     updateResetPLButton();
     renderAccountBalance();renderMartingaleStatus();
   }
+  function startLiveTickSubscription(){
+    if(!(state.ws&&state.ws.readyState===WebSocket.OPEN))return false;
+    if(state.tickStreamSubscriptionId||state.tickStreamRequestId!==null)return true;
+    const reqId=nextId();
+    state.tickStreamRequestId=reqId;
+    if(!send({ticks:state.symbol,subscribe:1,req_id:reqId})){
+      state.tickStreamRequestId=null;
+      addLog('Não foi possível iniciar a assinatura exclusiva de ticks ao vivo.','warn');
+      return false;
+    }
+    addLog('Assinatura separada de ticks ao vivo solicitada à Deriv. O histórico não está inscrito nem pode gerar compras.');
+    return true;
+  }
   function onTick(tick){
-    if(tick.symbol&&tick.symbol!==state.symbol)return;
+    if(!tick||(tick.symbol&&tick.symbol!==state.symbol))return;
     const receivedMonotonic=performance.now();
     if(Number.isFinite(Number(tick.pip_size)))state.pipSize=Number(tick.pip_size);
-    const digit=lastDigitFromQuote(tick.quote,state.pipSize);if(digit===null)return;
+    const digit=lastDigitFromQuote(tick.quote,state.pipSize);
+    if(digit===null)return;
     const epochValue=Number(tick.epoch);
-    const tickEpoch=Number.isSafeInteger(epochValue)&&epochValue>0?epochValue:null;
-    let intervalMs=null;
-    if(tickEpoch===null){
-      state.lastDerivEpoch=null;
-    }else{
-      if(Number.isSafeInteger(state.lastDerivEpoch)){
-        intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
-        // Um epoch repetido ou regressivo não é um novo tick da fonte.
-        // Não avança sequência, não resolve previsão e não entra na fila neural.
-        if(intervalMs<=0)return;
-      }
-      state.lastDerivEpoch=tickEpoch;
+    if(!Number.isSafeInteger(epochValue)||epochValue<=0){
+      addLog('Tick ao vivo ignorado: a Deriv não forneceu um epoch válido. Nenhuma previsão ou compra será criada.','warn');
+      return;
     }
+    const tickEpoch=epochValue;
+    const tickIdentity=state.symbol+':'+String(tickEpoch);
+    if(tickIdentity===state.lastLiveTickIdentity)return;
+    let intervalMs=null;
+    if(Number.isSafeInteger(state.lastDerivEpoch)){
+      intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
+      if(intervalMs<=0)return;
+    }
+    state.lastDerivEpoch=tickEpoch;
+    state.lastLiveTickIdentity=tickIdentity;
     const quoteValue=Number(tick.quote);
     if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
     state.lastDigit=digit;state.tickCount++;state.lastTickAt=Date.now();
     if(digit%2===0)state.learner.even+=1;else state.learner.odd+=1;
     renderDigits();renderStats();
-    queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic});
+    // Sem histórico, os 25 primeiros ticks estritamente ao vivo só formam contexto.
+    if(state.liveWarmupRequired){
+      if(!state.liveWarmupSeeding&&state.history.length>=LIVE_WARMUP_TICKS){
+        state.liveWarmupSeeding=true;
+        state.liveWarmupRequired=false;
+        seedNeuralHistory(state.history.slice(-LIVE_WARMUP_TICKS)).then(async seeded=>{
+          state.liveWarmupSeeding=false;
+          if(!seeded||state.neuralBlocked)return;
+          for(let drain=0;drain<10;drain++){
+            await processPendingNeuralDigits();
+            if(state.neuralPendingDigits.length===0)break;
+          }
+          maybeResumeAutoAfterNeuralSync();
+        });
+        addLog('Contexto inicial formado com 25 ticks recebidos ao vivo. As previsões executáveis começam no próximo tick.');
+      }
+      return;
+    }
+    queueNeuralTick({digit,epoch:tickEpoch,intervalMs,receivedMonotonic,tickIdentity,tickSource:'live_subscription'});
   }
   function onHistory(data){
-    const h=data.history||{};const prices=h.prices||[];
-    const pip=data.pip_size??h.pip_size??state.pipSize;state.pipSize=Number(pip)||state.pipSize;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    if(state.historyRequestId===null||String(responseReqId)!==String(state.historyRequestId))return;
+    if(data.echo_req?.ticks_history&&data.echo_req.ticks_history!==state.symbol)return;
+    state.historyRequestId=null;
+    const h=data.history||{};
+    const prices=Array.isArray(h.prices)?h.prices:[];
+    const pip=data.pip_size??state.pipSize;
+    state.pipSize=Number(pip)||state.pipSize;
     const digits=prices.map(q=>lastDigitFromQuote(q,state.pipSize)).filter(d=>d!==null);
     const times=Array.isArray(h.times)?h.times:[];
     const historyEpoch=Number(times[times.length-1]);
-    if(Number.isSafeInteger(historyEpoch)&&historyEpoch>=0&&
-       (!Number.isSafeInteger(state.lastDerivEpoch)||historyEpoch>state.lastDerivEpoch)){
-      state.lastDerivEpoch=historyEpoch;
-    }
-    if(data.subscription?.id)state.subscriptionId=data.subscription.id;
-    state.history=digits.slice(-1000);state.tickCount=state.history.length;
-    state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);renderPriceChart();
-    state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
+    state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null;
+    state.lastLiveTickIdentity=null;
+    state.history=digits.slice(-1000);
+    state.tickCount=state.history.length;
+    state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);
+    renderPriceChart();
+    state.lastPrediction=null;
+    state.learner.even=state.history.filter(d=>d%2===0).length;
+    state.learner.odd=state.history.filter(d=>d%2!==0).length;
     renderDigits();renderStats();renderNeuralModules(null);updatePredictionUI(null);
     if(state.history.length){
-      seedNeuralHistory(state.history.slice()).then(async()=>{
+      state.liveWarmupRequired=false;
+      const seedPromise=seedNeuralHistory(state.history.slice());
+      // O histórico só semeia o contexto. A análise operacional usa outra
+      // subscription, que começa exclusivamente com novos eventos ticks.
+      startLiveTickSubscription();
+      seedPromise.then(async seeded=>{
+        if(!seeded||state.neuralBlocked){
+          addLog('Contexto histórico ainda não foi sincronizado; entradas permanecem bloqueadas.','warn');
+          return;
+        }
         for(let drain=0;drain<10;drain++){
           await processPendingNeuralDigits();
           if(state.neuralPendingDigits.length===0)break;
         }
         if(state.neuralBlocked||state.neuralPendingDigits.length){
-          addLog("Sincronização neural ainda possui ticks pendentes; novas entradas continuam bloqueadas.","warn");
+          addLog('Sincronização neural ainda possui ticks ao vivo pendentes; novas entradas continuam bloqueadas.','warn');
           return;
         }
         maybeResumeAutoAfterNeuralSync();
       });
-      addLog(`${state.history.length} ticks históricos carregados para ${state.symbol}.`);
+      addLog(`${state.history.length} ticks históricos carregados somente como contexto para ${state.symbol}; aguardando a assinatura ao vivo para prever.`);
+    }else{
+      state.liveWarmupRequired=true;
+      state.liveWarmupSeeding=false;
+      addLog('A Deriv não retornou histórico. O motor aguardará 25 ticks da assinatura ao vivo apenas para formar contexto; nenhuma compra será feita nesse aquecimento.','warn');
+      startLiveTickSubscription();
     }
-    else addLog('A Deriv não retornou histórico para este ativo.','warn');
   }
   function requestFeed(){
-    state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
+    if(state.subscriptionId&&state.ws&&state.ws.readyState===WebSocket.OPEN){
+      send({forget:state.subscriptionId,req_id:nextId()});
+    }
+    state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;
+    state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;
+    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;
+    state.tickStreamSubscriptionId=null;state.liveWarmupRequired=false;state.liveWarmupSeeding=false;
+    state.lastLiveTickIdentity=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
-    const sym=state.symbol;
-    // Uma única assinatura oficial entrega o snapshot histórico e os ticks seguintes.
-    send({ticks_history:sym,count:1000,end:'latest',style:'ticks',subscribe:1,req_id:nextId()});
-    if(state.mode==='demo'&&!state.balanceRequested){send({balance:1,subscribe:1,req_id:nextId()});state.balanceRequested=true;addLog('Subscrição de saldo em tempo real solicitada à Deriv.');}
+    const sym=state.symbol,historyReqId=nextId();
+    state.historyRequestId=historyReqId;
+    // Consulta pontual, sem subscribe. O histórico só inicializa contexto.
+    if(!send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:historyReqId})){
+      state.historyRequestId=null;
+      state.liveWarmupRequired=true;
+      startLiveTickSubscription();
+    }
+    if(state.mode==='demo'&&!state.balanceRequested){
+      send({balance:1,subscribe:1,req_id:nextId()});
+      state.balanceRequested=true;
+      addLog('Subscrição de saldo em tempo real solicitada à Deriv.');
+    }
   }
   function connectSocket(url,mode,isReconnect=false){
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     clearConnectionTimers();
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastDerivEpoch=null;
     if(!isReconnect){state.manualDisconnect=false;state.reconnectAttempts=0;state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;$('autoTrade').checked=false;}
     status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
     state.balance=null;state.currency=null;state.balanceRequested=false;state.balanceUpdatedAt=0;state.balanceSubscriptionId=null;renderAccountBalance();
@@ -2904,6 +2994,18 @@
         const errorCode=formatUiMessage(data.error.code,'');
         const errorContext=errorCode+' '+errorText+' '+JSON.stringify(data.echo_req||{});
         addLog((errorCode?errorCode+': ':'')+errorText,'warn');
+        const errorReqId=data.req_id??data.echo_req?.req_id;
+        if(state.historyRequestId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.historyRequestId)){
+          state.historyRequestId=null;state.liveWarmupRequired=true;state.liveWarmupSeeding=false;
+          addLog('A consulta histórica falhou. O bot não usará dados antigos para operar; iniciará o aquecimento somente com ticks ao vivo.','warn');
+          startLiveTickSubscription();return;
+        }
+        if(state.tickStreamRequestId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.tickStreamRequestId)){
+          state.tickStreamRequestId=null;
+          addLog('A Deriv rejeitou a assinatura ticks ao vivo. A conexão será renovada antes de liberar novas previsões.','warn');
+          try{ws.close();}catch(_){}
+          return;
+        }
         const isRateLimited=/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorContext);
         const isContractStreamError=/proposal_open_contract/i.test(errorContext);
         let retryDelay=0;
@@ -2915,7 +3017,6 @@
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
           if(isRateLimited)scheduleContractSubscriptionRetry(retryDelay);
         }
-        const errorReqId=data.req_id??data.echo_req?.req_id;
         const matchesProposalError=Boolean(state.pendingProposal&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingProposal.proposalReqId));
         const matchesBuyError=Boolean(state.pendingBuyMeta&&(
           (errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.buyReqId))
@@ -2945,9 +3046,24 @@
         updateResetPLButton();
         return;
       }
-      if(data.msg_type==='history'){onHistory(data);return;}
+      if(data.msg_type==='history'){
+        onHistory(data);return;
+      }
       if(data.msg_type==='tick'&&data.tick){
-        if(data.subscription?.id)state.subscriptionId=data.subscription.id;
+        const streamSubscriptionId=String(data.subscription?.id||'');
+        const responseReqId=data.req_id??data.echo_req?.req_id;
+        const echoedTicks=data.echo_req?.ticks;
+        const echoedCurrentSymbol=echoedTicks===state.symbol||(Array.isArray(echoedTicks)&&echoedTicks.includes(state.symbol));
+        if(state.tickStreamSubscriptionId===null){
+          if(!streamSubscriptionId||state.tickStreamRequestId===null||responseReqId===undefined||String(responseReqId)!==String(state.tickStreamRequestId)||!echoedCurrentSymbol)return;
+          state.tickStreamSubscriptionId=streamSubscriptionId;
+          state.subscriptionId=streamSubscriptionId;
+          state.tickStreamRequestId=null;
+          addLog('Assinatura Deriv ticks confirmada. A partir daqui previsões executáveis usam somente eventos tick desta assinatura ao vivo.');
+        }else{
+          if(streamSubscriptionId&&streamSubscriptionId!==state.tickStreamSubscriptionId)return;
+          if(echoedTicks!==undefined&&!echoedCurrentSymbol)return;
+        }
         onTick(data.tick);return;
       }
       if(data.msg_type==='balance'&&data.balance){
@@ -3496,6 +3612,8 @@
     const receivedMonotonic=Number(receivedRaw);
     const ageMs=performance.now()-receivedMonotonic;
     return signal?.cadenceValid===true
+      &&signal?.tickSource==='live_subscription'
+      &&signal?.derivTickId===state.lastLiveTickIdentity
       &&Number.isSafeInteger(sourceEpoch)&&sourceEpoch>0
       &&sourceEpoch===state.lastDerivEpoch
       &&intervalMs===DERIV_TICK_INTERVAL_MS
@@ -3518,6 +3636,7 @@
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
+    if(pred.tickSource!=='live_subscription'||pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch))return reportTradeBlock('a previsão não veio da assinatura de ticks ao vivo desta conexão','non-live-source-tick');
     if(pred.eligible!==true)return reportTradeBlock('o motor neural não autorizou a execução deste sinal','server-eligibility');
     if(!isCurrentDerivTickSignal(pred))return reportTradeBlock('a previsão não pertence mais ao último tick Deriv válido de 2.000 ms ou já ultrapassou sua janela de 2 segundos','stale-source-tick');
     const forecastId=String(pred.forecastId||'');
@@ -3548,7 +3667,7 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,eligible:pred.eligible===true,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,eligible:pred.eligible===true,derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
@@ -3572,7 +3691,7 @@
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
-    if(state.tickCount!==pending.marketTickCount||state.lastDerivEpoch!==pending.derivEpoch||!isCurrentDerivTickSignal(pending)){
+    if(pending.tickSource!=='live_subscription'||pending.derivTickId!==state.lastLiveTickIdentity||state.tickCount!==pending.marketTickCount||state.lastDerivEpoch!==pending.derivEpoch||!isCurrentDerivTickSignal(pending)){
       releaseDerivTradeReservation();
       addLog('Proposta descartada: o tick de origem mudou ou ultrapassou 2.000 ms antes da confirmação. Nenhuma compra será feita com previsão atrasada.','warn');
       return;
@@ -3691,7 +3810,7 @@
     state.openedContractIds.add(contractId);
     const pendingMeta=state.pendingBuyMeta||{amount:state.session.lastStake,step:state.session.martingaleStep,symbol:state.symbol};
     const actualStake=Number(buy.buy_price);
-    const purchaseEpoch=positiveDerivEpoch(buy.purchase_time??buy.start_time);
+    const purchaseEpoch=positiveDerivEpoch(buy.purchase_time);
     const predictionEpoch=positiveDerivEpoch(pendingMeta.derivEpoch);
     const tickToPurchaseMs=purchaseEpoch!==null&&predictionEpoch!==null
       ?(purchaseEpoch-predictionEpoch)*1000:null;
@@ -3703,7 +3822,8 @@
       transactionId:buy.transaction_id??null,
       predictionEpoch,
       purchaseEpoch,
-      tickToPurchaseMs
+      tickToPurchaseMs,
+      purchaseMatchesPrediction:purchaseEpoch!==null&&predictionEpoch!==null&&purchaseEpoch===predictionEpoch
     };
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     const sourceLabel=predictionEpoch!==null?' · previsão tick '+formatSaoPauloDateTime(predictionEpoch):'';
@@ -3714,10 +3834,10 @@
       'local-buy:'+contractId,
       purchaseEpoch
     );
-    if(tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)||tickToPurchaseMs<0||tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS){
-      const reason=tickToPurchaseMs===null||!Number.isFinite(tickToPurchaseMs)
-        ?'A Deriv confirmou a compra '+contractId+' sem um horário de compra confiável para validar a janela de 2.000 ms.'
-        :'A Deriv confirmou a compra '+contractId+' fora da janela de 2.000 ms do tick previsto ('+Math.round(tickToPurchaseMs)+' ms).';
+    if(!state.activeContractMeta.purchaseMatchesPrediction){
+      const reason=purchaseEpoch===null||predictionEpoch===null
+        ?'A Deriv confirmou a compra '+contractId+' sem purchase_time confiável para confirmar o mesmo tick da previsão.'
+        :'O purchase_time da compra ('+String(purchaseEpoch)+') não coincide exatamente com o epoch da previsão ('+String(predictionEpoch)+').';
       addLog(reason+' O robô foi pausado para não repetir entradas com sinal vencido ou sem auditoria temporal.','warn');
       pauseBot(reason);
     }
@@ -3755,6 +3875,10 @@
       ask_price:meta.askPrice!==null&&meta.askPrice!==undefined&&Number.isFinite(Number(meta.askPrice))?Number(meta.askPrice):null,
       payout:meta.payout!==null&&meta.payout!==undefined&&Number.isFinite(Number(meta.payout))?Number(meta.payout):null,
       votes_for:meta.votesFor!==null&&meta.votesFor!==undefined&&Number.isFinite(Number(meta.votesFor))?Number(meta.votesFor):null,
+      prediction_epoch:positiveDerivEpoch(meta.predictionEpoch??meta.derivEpoch),
+      purchase_epoch:positiveDerivEpoch(meta.purchaseEpoch),
+      deriv_tick_id:meta.derivTickId||null,
+      tick_source:meta.tickSource||null,
       entry_epoch:positiveDerivEpoch(meta.entryEpoch),
       settled_epoch:positiveDerivEpoch(meta.settledEpoch),
       stake:Number(meta.amount),profit:Number(profit)
@@ -3817,7 +3941,10 @@
         outcome,
         symbol:settledMeta.symbol||state.symbol,
         prediction_epoch:predictionEpoch,
+        prediction_tick_id:settledMeta.derivTickId||null,
+        tick_source:settledMeta.tickSource||null,
         purchase_epoch:purchaseEpoch,
+        purchase_matches_prediction:settledMeta.purchaseMatchesPrediction===true,
         entry_epoch:entryEpoch,
         settled_epoch:settledEpoch,
         timestamp_source:settledEpoch!==null?'deriv':'local_received',
