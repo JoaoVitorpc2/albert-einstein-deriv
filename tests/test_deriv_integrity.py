@@ -108,7 +108,9 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         end = source.index("\n  function handleBuy", start)
         handle_proposal = source[start:end]
         self.assertNotIn("pending.eligible!==true", handle_proposal)
-        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", handle_proposal)
+        self.assertIn("if(proposalSpotEpoch===null)", handle_proposal)
+        self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", handle_proposal)
+        self.assertNotIn("if(!proposalMatchesPrediction)", handle_proposal)
 
 
 if __name__ == "__main__":
