@@ -70,6 +70,8 @@ def run() -> None:
                 json={
                     "client_id": client_id, "symbol": symbol, "seq": seq, "digit": digit,
                     "deriv_epoch": 1_800_000_000 + (seq * 2),
+                    "deriv_tick_id": f"{symbol}:{1_800_000_000 + (seq * 2)}",
+                    "deriv_tick_source": "live_subscription",
                     "deriv_tick_interval_ms": 2000.0,
                 },
             )
@@ -111,6 +113,8 @@ def run() -> None:
                 "seq": len(live_digits),
                 "digit": live_digits[-1],
                 "deriv_epoch": 1_800_000_000 + (len(live_digits) * 2),
+                "deriv_tick_id": f"{symbol}:{1_800_000_000 + (len(live_digits) * 2)}",
+                "deriv_tick_source": "live_subscription",
                 "deriv_tick_interval_ms": 2000.0,
             },
         )
