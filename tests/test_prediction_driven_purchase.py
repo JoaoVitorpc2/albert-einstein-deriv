@@ -561,7 +561,12 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
-        self.assertNotIn("if(!proposalMatchesPrediction)", proposal)
+        mismatch_audit = proposal[
+            proposal.index("if(!proposalMatchesPrediction)"):
+            proposal.index("const ask=")
+        ]
+        self.assertNotIn("return;", mismatch_audit)
+        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
 
     def test_browser_binds_purchase_to_quote_spot_time_and_keeps_real_purchase_epoch(self):
         buy = source_block(UI, "function handleBuy(data){", "function normalizeSettledContractMeta")
