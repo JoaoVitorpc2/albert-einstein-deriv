@@ -181,8 +181,13 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
         self.assertIn("reconciliationAttempts", statement)
         self.assertIn("pending.statementReqId=null", statement)
-        self.assertIn("purchaseMatchesPrediction:purchaseEpoch!==null&&predictionEpoch!==null&&purchaseEpoch===predictionEpoch", self.html)
-        self.assertIn("if(!state.activeContractMeta.purchaseMatchesPrediction)", self.html)
+        buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        self.assertIn("proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null", buy)
+        self.assertIn("if(purchaseEpoch===null)", buy)
+        self.assertNotIn("if(!state.activeContractMeta.proposalMatchesPrediction)", buy)
         self.assertNotIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
 
     def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
