@@ -1157,19 +1157,21 @@
       };
       const predictionPurchaseText=formatDerivEpochDelta(tickToPurchaseRaw);
       const predictionEpoch=Number(details.prediction_epoch);
-      const targetEpoch=Number(details.expected_target_epoch);
+      const observedNextTickEpoch=Number(details.observed_next_tick_epoch);
+      const nextTickIdentity=String(details.next_tick_identity||'');
       const predictionTickId=String(details.prediction_tick_id||'');
       const forecastId=String(details.forecast_id||'').trim();
       const purchaseEpoch=Number(details.purchase_epoch);
       if(Number.isFinite(predictionEpoch)&&predictionEpoch>0)tickAuditParts.push('tick de origem '+formatSaoPauloDateTime(predictionEpoch));
-      if(Number.isFinite(targetEpoch)&&targetEpoch>0)tickAuditParts.push('próximo tick estimado '+formatSaoPauloDateTime(targetEpoch));
+      if(Number.isFinite(observedNextTickEpoch)&&observedNextTickEpoch>0)tickAuditParts.push('próximo tick efetivamente observado '+formatSaoPauloDateTime(observedNextTickEpoch));
       if(forecastId)tickAuditParts.push('forecast_id '+forecastId);
       if(predictionTickId)tickAuditParts.push('tick de origem ID '+predictionTickId);
+      if(nextTickIdentity)tickAuditParts.push('tick sucessor ID '+nextTickIdentity);
       if(Number.isFinite(purchaseEpoch)&&purchaseEpoch>0)tickAuditParts.push('compra '+formatSaoPauloDateTime(purchaseEpoch));
       const entryDetailEpoch=Number(details.entry_epoch);
       if(Number.isFinite(entryDetailEpoch)&&entryDetailEpoch>0)tickAuditParts.push('entrada real '+formatSaoPauloDateTime(entryDetailEpoch));
-      if(details.entry_matches_target===true)tickAuditParts.push('entrada no horário estimado');
-      else if(details.entry_matches_target===false)tickAuditParts.push('entrada diferente do horário estimado');
+      if(details.entry_matches_observed_next_tick===true)tickAuditParts.push('entrada no tick sucessor observado');
+      else if(details.entry_matches_observed_next_tick===false)tickAuditParts.push('entrada diferente do tick sucessor observado');
       const settledDetailEpoch=Number(details.settled_epoch);
       const expectedSettlementEpoch=Number(details.expected_settlement_epoch);
       if(Number.isFinite(settledDetailEpoch)&&settledDetailEpoch>0)tickAuditParts.push('encerramento real '+formatSaoPauloDateTime(settledDetailEpoch));
@@ -3950,9 +3952,7 @@
     if(!freshness.fresh)return reportTradeBlock(
       freshness.reason==='newer_tick_received'
         ?'sinal descartado: um tick mais recente já chegou antes da compra'
-        :freshness.reason==='invalid_target_epoch'
-          ?'sinal descartado: o horário-alvo estimado não corresponde ao intervalo real observado'
-          :'sinal descartado: janela insuficiente para enviar a compra antes do tick-alvo (faltam '+Math.max(0,Math.round(Number(freshness.remainingMs)||0))+' ms)',
+        :'sinal descartado: a idade conservadora do sinal ultrapassou o limite máximo de segurança ('+Math.round(Number(freshness.ageMs)||0)+' ms)',
       'stale-local-signal'
     );
     const forecastId=String(pred.forecastId||'');
@@ -4041,7 +4041,12 @@
     const targetWindow=liveSignalTargetWindow(pending);
     if(!targetWindow.fresh){
       releaseDerivTradeReservation();
-      addLog('Proposta descartada: a janela estimada para enviar o buy antes do próximo tick terminou ('+formatSaoPauloDateTime(pending.targetEpoch)+'). Nenhuma entrada atrasada será feita.','warn');
+      addLog(
+        targetWindow.reason==='newer_tick_received'
+          ?'Proposta descartada: um tick real mais recente já chegou. Nenhuma entrada atrasada será feita.'
+          :'Proposta descartada: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma entrada atrasada será feita.',
+        'warn'
+      );
       return;
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
@@ -4079,7 +4084,12 @@
       }
       releaseDerivTradeReservation();
       updateResetPLButton();
-      addLog('Compra cancelada antes do envio: a janela estimada do próximo tick terminou ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.','warn');
+      addLog(
+        finalTargetWindow.reason==='newer_tick_received'
+          ?'Compra cancelada antes do envio: um tick real mais recente chegou ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.'
+          :'Compra cancelada antes do envio: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma compra será enviada em um tick posterior.',
+        'warn'
+      );
       return;
     }
     if(!state.auto||state.paused||state.mode!=='demo'){
@@ -4090,7 +4100,7 @@
       addLog('Compra cancelada: o estado da automação DEMO mudou durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
       return;
     }
-    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy dentro da janela estimada do próximo tick (${formatSaoPauloDateTime(pending.targetEpoch)}) · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy enquanto o sinal ainda está atual, sem projetar o horário do próximo tick · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     if(!send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
@@ -4162,10 +4172,10 @@
     const actualStake=Number(buy.buy_price);
     const purchaseEpoch=positiveDerivEpoch(buy.purchase_time);
     const predictionEpoch=positiveDerivEpoch(pendingMeta.derivEpoch);
-    const targetEpoch=positiveDerivEpoch(pendingMeta.targetEpoch);
+    const nextTickEpoch=positiveDerivEpoch(pendingMeta.nextTickEpoch);
     const contractStartEpoch=positiveDerivEpoch(buy.start_time);
-    const targetLeadMs=targetEpoch!==null&&purchaseEpoch!==null
-      ?(targetEpoch-purchaseEpoch)*1000:null;
+    const nextTickLeadMs=nextTickEpoch!==null&&purchaseEpoch!==null
+      ?(nextTickEpoch-purchaseEpoch)*1000:null;
     const tickToPurchaseMs=purchaseEpoch!==null&&predictionEpoch!==null
       ?(purchaseEpoch-predictionEpoch)*1000:null;
     state.session.trades+=1;state.activeContract=contractId;
@@ -4175,10 +4185,14 @@
       contractId,
       transactionId:buy.transaction_id??null,
       predictionEpoch,
-      targetEpoch,
+      nextTickEpoch,
+      nextDerivTickId:pendingMeta.nextDerivTickId||null,
+      nextTickReceivedMonotonicMs:pendingMeta.nextTickReceivedMonotonicMs??null,
+      nextTickReceivedAt:pendingMeta.nextTickReceivedAt??null,
+      nextTickStatus:pendingMeta.nextTickStatus||'WAITING_FOR_ACTUAL_SUCCESSOR',
       contractStartEpoch,
       purchaseEpoch,
-      targetLeadMs,
+      nextTickLeadMs,
       tickToPurchaseMs,
       proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null&&predictionEpoch!==null&&positiveDerivEpoch(pendingMeta.proposalSpotEpoch)===predictionEpoch
     };
@@ -4190,17 +4204,19 @@
     }
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     const sourceLabel=predictionEpoch!==null?' · tick de origem '+formatSaoPauloDateTime(predictionEpoch):'';
-    const targetLabel=targetEpoch!==null?' · próximo tick estimado '+formatSaoPauloDateTime(targetEpoch):' · próximo tick sem estimativa';
+    const nextTickLabel=nextTickEpoch!==null
+      ?' · próximo tick observado '+formatSaoPauloDateTime(nextTickEpoch)
+      :' · sucessor real ainda não recebido';
     const forecastIdLabel=pendingMeta.forecastId?' · forecast_id '+String(pendingMeta.forecastId):' · forecast_id não disponível';
     const tickIdentityLabel=pendingMeta.derivTickId?' · tick de origem ID '+String(pendingMeta.derivTickId):'';
     const purchaseLabel=purchaseEpoch!==null?' · compra confirmada '+formatSaoPauloDateTime(purchaseEpoch):'';
-    const leadLabel=targetLeadMs!==null?' · compra registrada '+Math.round(targetLeadMs)+' ms antes do tick-alvo':'';
+    const leadLabel=nextTickLeadMs!==null?' · diferença compra→sucessor observado '+Math.round(nextTickLeadMs)+' ms':'';
     const startLabel=contractStartEpoch!==null?' · start_time Deriv '+formatSaoPauloDateTime(contractStartEpoch):'';
     addPurchaseLog(
-      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${targetLabel}${sourceLabel}${forecastIdLabel}${tickIdentityLabel}${purchaseLabel}${leadLabel}${startLabel}.`,
+      `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${nextTickLabel}${sourceLabel}${forecastIdLabel}${tickIdentityLabel}${purchaseLabel}${leadLabel}${startLabel}.`,
       'info',
       'local-buy:'+contractId,
-      targetEpoch!==null?targetEpoch:purchaseEpoch
+      nextTickEpoch!==null?nextTickEpoch:purchaseEpoch
     );
     if(purchaseEpoch===null){
       addLog('A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário ficará indisponível; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
@@ -4287,13 +4303,12 @@
 
     const settledMeta=state.activeContractMeta||{};
     const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
-    const targetEpoch=positiveDerivEpoch(settledMeta.targetEpoch);
-    const expectedSettlementEpoch=null; // A saída é confirmada exclusivamente por exit_spot_time; não há intervalo fixo garantido.
+    const nextTickEpoch=positiveDerivEpoch(settledMeta.nextTickEpoch);
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
     const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
     const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
-    const entryMatchesTarget=targetEpoch!==null&&entryEpoch!==null?entryEpoch===targetEpoch:null;
-    const settlementMatchesTarget=null; // Não inferir o horário de saída somando uma cadência fixa.
+    const entryMatchesObservedNextTick=nextTickEpoch!==null&&entryEpoch!==null
+      ?entryEpoch===nextTickEpoch:null;
     const displayEpoch=settledEpoch;
     const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
     const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
@@ -4314,27 +4329,27 @@
         outcome,
         symbol:settledMeta.symbol||state.symbol,
         prediction_epoch:predictionEpoch,
-        expected_target_epoch:targetEpoch,
+        observed_next_tick_epoch:nextTickEpoch,
+        next_tick_identity:settledMeta.nextDerivTickId||null,
+        next_tick_status:settledMeta.nextTickStatus||'WAITING_FOR_ACTUAL_SUCCESSOR',
         prediction_tick_id:settledMeta.derivTickId||null,
         tick_source:settledMeta.tickSource||null,
         purchase_epoch:purchaseEpoch,
         proposal_spot_epoch:positiveDerivEpoch(settledMeta.proposalSpotEpoch),
         proposal_matches_prediction:settledMeta.proposalMatchesPrediction===true,
         entry_epoch:entryEpoch,
-        entry_matches_target:entryMatchesTarget,
-        expected_settlement_epoch:expectedSettlementEpoch,
+        entry_matches_observed_next_tick:entryMatchesObservedNextTick,
         settled_epoch:settledEpoch,
-        settlement_matches_target:settlementMatchesTarget,
         timestamp_source:settledEpoch!==null?'deriv':'missing_deriv',
         tick_audit:{
           prediction_epoch:predictionEpoch,
-          expected_target_epoch:targetEpoch,
+          observed_next_tick_epoch:nextTickEpoch,
+          next_tick_identity:settledMeta.nextDerivTickId||null,
+          next_tick_status:settledMeta.nextTickStatus||'WAITING_FOR_ACTUAL_SUCCESSOR',
           purchase_epoch:purchaseEpoch,
           entry_epoch:entryEpoch,
-          entry_matches_target:entryMatchesTarget,
-          expected_settlement_epoch:expectedSettlementEpoch,
+          entry_matches_observed_next_tick:entryMatchesObservedNextTick,
           settled_epoch:settledEpoch,
-          settlement_matches_target:settlementMatchesTarget,
           tick_to_purchase_ms:tickToPurchaseMs,
           entry_to_settlement_ms:entryToSettlementMs,
           purchase_to_settlement_ms:purchaseToSettlementMs
@@ -4361,12 +4376,14 @@
       pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
-    }else if(targetEpoch===null||entryEpoch===null||settledEpoch===null||entryMatchesTarget===false){
-      const deltaFromEstimateMs=targetEpoch!==null&&entryEpoch!==null?(entryEpoch-targetEpoch)*1000:null;
-      const auditReason=targetEpoch===null||entryEpoch===null||settledEpoch===null
-        ?'A Deriv não informou todos os horários reais necessários (alvo estimado '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'indisponível')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'indisponível')+', saída '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'indisponível')+').'
-        :'A entrada real '+formatSaoPauloDateTime(entryEpoch)+' diferiu em '+Math.round(deltaFromEstimateMs/1000)+' s do alvo estimado '+formatSaoPauloDateTime(targetEpoch)+'. A saída real foi '+formatSaoPauloDateTime(settledEpoch)+'.';
-      addLog('AUDITORIA DE HORÁRIO · '+auditReason+' A comparação com o alvo é apenas diagnóstica; entry_spot_time e exit_spot_time da Deriv são os horários definitivos. A automação foi mantida.','warn');
+    }else if(entryEpoch===null||settledEpoch===null
+      ||(entryMatchesObservedNextTick===false&&nextTickEpoch!==null)){
+      const deltaFromObservedMs=nextTickEpoch!==null&&entryEpoch!==null
+        ?(entryEpoch-nextTickEpoch)*1000:null;
+      const auditReason=entryEpoch===null||settledEpoch===null
+        ?'A Deriv não informou todos os horários reais necessários (sucessor observado '+(nextTickEpoch!==null?formatSaoPauloDateTime(nextTickEpoch):'indisponível')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'indisponível')+', saída '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'indisponível')+').'
+        :'A entrada real '+formatSaoPauloDateTime(entryEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick sucessor efetivamente observado '+formatSaoPauloDateTime(nextTickEpoch)+'. A saída real foi '+formatSaoPauloDateTime(settledEpoch)+'.';
+      addLog('AUDITORIA DE HORÁRIO · '+auditReason+' A comparação usa somente ticks observados; entry_spot_time e exit_spot_time da Deriv são os horários definitivos. A automação foi mantida.','warn');
     }
   }
   async function handleContract(c){
