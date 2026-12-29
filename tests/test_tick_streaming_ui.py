@@ -68,7 +68,12 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
-        self.assertNotIn("if(!proposalMatchesPrediction)", proposal)
+        mismatch_audit = proposal[
+            proposal.index("if(!proposalMatchesPrediction)"):
+            proposal.index("const ask=")
+        ]
+        self.assertNotIn("return;", mismatch_audit)
+        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
 
     def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
         buy = self.html[
