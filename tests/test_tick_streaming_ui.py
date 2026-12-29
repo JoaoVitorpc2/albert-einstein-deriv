@@ -37,13 +37,13 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
 
-    def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
+    def test_execution_keeps_original_tick_identity_without_discarding_on_newer_ticks(self):
         on_tick = self.html[
             self.html.index("function onTick(tick){"):
             self.html.index("function onHistory(data){")
         ]
         freshness = self.html[
-            self.html.index("function isCurrentDerivTickSignal(signal){"):
+            self.html.index("function isValidLiveDerivSignal(signal){"):
             self.html.index("function maybeRequestTrade(pred){")
         ]
         request = self.html[
@@ -57,14 +57,15 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("if(intervalMs<=0)return", on_tick)
         self.assertIn("state.lastDerivEpoch=tickEpoch", on_tick)
         self.assertIn("receivedMonotonic", on_tick)
-        self.assertIn("sourceEpoch===state.lastDerivEpoch", freshness)
+        self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", freshness)
         self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
-        self.assertIn("ageMs<DERIV_TICK_INTERVAL_MS", freshness)
-        self.assertIn("!isCurrentDerivTickSignal(pred)", request)
+        self.assertNotIn("state.lastDerivEpoch", freshness)
+        self.assertIn("!isValidLiveDerivSignal(pred)", request)
         self.assertIn("state.tradedForecastIds.has(forecastId)", request)
-        self.assertIn("!isCurrentDerivTickSignal(pending)", proposal)
-        self.assertIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
+        self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
+        self.assertNotIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
         self.assertIn("positiveDerivEpoch(p.spot_time)", proposal)
+        self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
         self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
 
     def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
@@ -87,8 +88,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.openedContractIds.has(contractId)", buy)
         self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
         self.assertNotIn("buy.purchase_time??buy.start_time", buy)
-        self.assertIn("purchaseEpoch===predictionEpoch", buy)
-        self.assertIn("purchaseMatchesPrediction", buy)
+        self.assertIn("proposalMatchesPrediction:", buy)
+        self.assertIn("positiveDerivEpoch(pendingMeta.proposalSpotEpoch)===predictionEpoch", buy)
+        self.assertNotIn("purchaseEpoch===predictionEpoch", buy)
+        self.assertNotIn("purchaseEpoch!==predictionEpoch", buy)
+        self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
         self.assertIn("'local-buy:'+contractId", buy)
         self.assertIn("at:displayEpoch", settlement)
         self.assertIn("settled_epoch:settledEpoch", settlement)
@@ -152,7 +156,8 @@ class TickStreamingUiTests(unittest.TestCase):
         buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
-        self.assertIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
+        self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
+        self.assertIn("if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked)", proposal[durable_save:buy_send])
         self.assertIn("action_type:\"buy\"", statement)
         self.assertIn("statement:1", statement)
         self.assertIn("if(!data.statement||!Array.isArray(data.statement.transactions))", statement)
