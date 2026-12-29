@@ -606,12 +606,9 @@ def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
-DERIV_TICK_INTERVAL_MS = 2000.0
-
-
 def _is_valid_deriv_tick_interval(interval_ms: Any) -> bool:
-    """Só aceita a cadência exata de 2 segundos informada pelos epochs da Deriv."""
-    return _is_finite_number(interval_ms) and float(interval_ms) == DERIV_TICK_INTERVAL_MS
+    """Aceita qualquer intervalo positivo medido entre dois epochs reais da Deriv."""
+    return _is_finite_number(interval_ms) and float(interval_ms) > 0.0
 
 
 def _sigmoid(value: float) -> float:
@@ -2985,7 +2982,7 @@ class NeuralSession:
                 votes_required=int(ensemble["votes_required"]),
             )
             if not allow_forecast:
-                base_trade_reason = "Intervalo do tick diferente de 2.000 ms; previsão descartada."
+                base_trade_reason = "Intervalo real entre ticks indisponível ou inválido; previsão operacional descartada."
             elif not math_ok:
                 base_trade_reason = "Validador matemático bloqueou o sinal."
             elif self.tick_gaps:
@@ -5814,10 +5811,11 @@ def neural_tick(
                 # created_at fica reservado à cronologia da fonte, não à latência
                 # variável de processamento do servidor.
                 source_epoch = float(payload.deriv_epoch)
-                # A sessão prevê o próximo tick. O epoch de origem continua sendo
-                # o tick recebido; o alvo é uma estimativa baseada na cadência
-                # exata de 2.000 ms validada a partir dos epochs da Deriv.
-                expected_next_tick_epoch = int(source_epoch + DERIV_TICK_INTERVAL_MS / 1000.0)
+                # O próximo horário é apenas uma estimativa baseada no último
+                # intervalo observado entre epochs reais. A confirmação definitiva
+                # da entrada vem de entry_spot_time no fluxo do contrato.
+                observed_interval_seconds = float(cadence_interval_ms) / 1000.0
+                expected_next_tick_epoch = source_epoch + observed_interval_seconds
                 tick_clock["expected_next_tick_epoch"] = expected_next_tick_epoch
                 tick_clock["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
                 source_forecast["deriv_epoch"] = source_epoch
@@ -6012,7 +6010,7 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
             seq = payload.seq_start + offset
             try:
                 # Lotes não carregam o epoch individual de cada tick; não podem
-                # produzir previsões operacionais sem comprovar cadência de 2.000 ms.
+                # produzir previsões operacionais sem identidade e cronologia por tick.
                 tick_result = session.process_tick(
                     seq, int(digit), allow_forecast=False
                 )
