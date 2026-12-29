@@ -2245,10 +2245,19 @@
         const neuralQueueMs=tickClock.neural_queue_delay_ms===null||tickClock.neural_queue_delay_ms===undefined?null:Number(tickClock.neural_queue_delay_ms);
         const forecastReadyMs=tickClock.forecast_ready_lag_ms===null||tickClock.forecast_ready_lag_ms===undefined?null:Number(tickClock.forecast_ready_lag_ms);
         const localClockOffsetMs=tickClock.local_clock_offset_ms===null||tickClock.local_clock_offset_ms===undefined?null:Number(tickClock.local_clock_offset_ms);
+        const sourceReceivedMonotonic=Number(item.tick_received_monotonic_ms??item.audit?.tick_received_monotonic_ms);
+        const successorReceivedMonotonic=Number(item.audit?.next_tick_received_monotonic_ms);
+        const sourceMonotonicKind=String(item.tick_received_monotonic_source??item.audit?.tick_received_monotonic_source??'');
+        const successorMonotonicKind=String(item.audit?.next_tick_received_monotonic_source??'');
         if(tickAgeMs!==null&&Number.isFinite(tickAgeMs))tickClockNotes.push('idade do tick '+Math.round(tickAgeMs)+' ms');
         if(localClockOffsetMs!==null&&Number.isFinite(localClockOffsetMs))tickClockNotes.push('relógio Deriv−celular '+(localClockOffsetMs>=0?'+':'')+Math.round(localClockOffsetMs)+' ms');
         if(neuralQueueMs!==null&&Number.isFinite(neuralQueueMs))tickClockNotes.push('fila neural '+Math.round(neuralQueueMs)+' ms');
         if(forecastReadyMs!==null&&Number.isFinite(forecastReadyMs))tickClockNotes.push('previsão pronta '+Math.round(forecastReadyMs)+' ms');
+        if(sourceMonotonicKind&&sourceMonotonicKind===successorMonotonicKind
+          &&Number.isFinite(sourceReceivedMonotonic)&&Number.isFinite(successorReceivedMonotonic)
+          &&successorReceivedMonotonic>=sourceReceivedMonotonic){
+          tickClockNotes.push('sucessor recebido '+Math.round(successorReceivedMonotonic-sourceReceivedMonotonic)+' ms após a origem');
+        }
         const tickAgeNote=tickClockNotes.length?' · '+tickClockNotes.join(' · '):'';
         const liveSource=item.timestamp_source==='DERIV_LIVE_TICK';
         const sourceLabel=liveSource?'DERIV AO VIVO':'ORIGEM ANTIGA NÃO VERIFICADA';
