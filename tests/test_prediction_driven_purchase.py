@@ -271,7 +271,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async function handleProposal(data){",
             "function handleBuy(data){",
         )
-        self.assertIn("state.tickCount!==pending.marketTickCount", proposal)
+        self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
         self.assertNotIn("ageTicks>5", proposal)
 
     def test_professor_exposes_operation_level_prequential_learning(self):
