@@ -869,21 +869,48 @@ class DemoRunner:
 
         self.seq += 1
         api_started = time.perf_counter()
-        result = await self.api_post("/api/neural/tick", {
-            "client_id": self.session["client_id"],
-            "symbol": self.session["symbol"],
-            "seq": self.seq,
-            "digit": digit,
-            "runner_id": self.session["runner_id"],
-            "deriv_epoch": deriv_epoch,
-            "deriv_tick_id": tick_id,
-            "worker_received_at": received_at,
-            "tick_received_monotonic_ms": received_monotonic * 1000.0,
-            "tick_received_monotonic_source": "time.perf_counter",
-            "worker_tick_interval_ms": tick_interval_ms,
-            "worker_queue_wait_ms": queue_wait_ms,
-            "worker_arrival_interval_ms": arrival_interval_ms,
-        }, internal=True)
+        try:
+            result = await self.api_post("/api/neural/tick", {
+                "client_id": self.session["client_id"],
+                "symbol": self.session["symbol"],
+                "seq": self.seq,
+                "digit": digit,
+                "runner_id": self.session["runner_id"],
+                "deriv_epoch": deriv_epoch,
+                "deriv_tick_id": tick_id,
+                "worker_received_at": received_at,
+                "tick_received_monotonic_ms": received_monotonic * 1000.0,
+                "tick_received_monotonic_source": "time.perf_counter",
+                "worker_tick_interval_ms": tick_interval_ms,
+                "worker_queue_wait_ms": queue_wait_ms,
+                "worker_arrival_interval_ms": arrival_interval_ms,
+            }, internal=True)
+        except Exception as exc:
+            self._record_tick_audit(
+                seq=self.seq,
+                epoch=deriv_epoch,
+                tick_id=tick_id,
+                status="FALHA NO PROCESSAMENTO",
+                reason_code="neural_api_error",
+                reason="API neural não respondeu: " + str(exc)[:140],
+                interval_ms=tick_interval_ms,
+                active_contracts=len(self.active_contracts),
+                timing={
+                    "queue_wait_ms": round(queue_wait_ms, 2),
+                    "worker_arrival_interval_ms": arrival_interval_ms,
+                    "worker_to_server_ms": round(
+                        max(0.0, (time.time() - received_at) * 1000.0), 2
+                    ),
+                },
+            )
+            try:
+                await self.update(
+                    "CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING",
+                    error="Falha ao processar um tick no servidor neural.",
+                )
+            except Exception:
+                pass
+            raise
         if (
             result.get("cadence_valid") is not True
             or not isinstance(result.get("new_forecast"), dict)
