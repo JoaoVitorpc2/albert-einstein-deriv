@@ -192,7 +192,14 @@ class TickStreamingUiTests(unittest.TestCase):
         ]
         self.assertIn("proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null", buy)
         self.assertIn("if(purchaseEpoch===null)", buy)
-        self.assertNotIn("if(!state.activeContractMeta.proposalMatchesPrediction)", buy)
+        purchase_time_missing = buy[
+            buy.index("if(purchaseEpoch===null)"):
+            buy.index("subscribeActiveContract();")
+        ]
+        self.assertIn("pauseBot(reason)", purchase_time_missing)
+        self.assertIn("else if(!state.activeContractMeta.proposalMatchesPrediction)", purchase_time_missing)
+        self.assertIn("a automação permanece ativa", purchase_time_missing)
+        self.assertNotIn("pauseBot(reason)", purchase_time_missing[purchase_time_missing.index("else if(!state.activeContractMeta.proposalMatchesPrediction)"):])
         self.assertNotIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
 
     def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
