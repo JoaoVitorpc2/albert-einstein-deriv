@@ -2843,6 +2843,7 @@
           if(batchResult.persistence)state.persistenceStatus=batchResult.persistence;
           updateSavedForecastsFromTick(batchResult);
           state.lastPrediction=null;
+          updatePredictionUI(null,'Sincronizando ticks anteriores em lote; aguardando a previsão do tick mais recente.');
           const batchTelemetry=batchResult.tick_timing&&typeof batchResult.tick_timing==='object'
             ?batchResult.tick_timing:{};
           for(let index=0;index<batchTicks.length;index++){
