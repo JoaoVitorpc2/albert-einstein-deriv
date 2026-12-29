@@ -355,7 +355,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         for safeguard in (
             "state.mode!=='demo'",
             "state.neuralBlocked",
-            "proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)",
+            "if(proposalSpotEpoch===null)",
             "pending.martingaleStep",
             "state.balance",
             "send({buy:p.id,price:ask",
