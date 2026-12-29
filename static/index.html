@@ -3676,12 +3676,22 @@
       ||type==='PROPOSAL_UNCONFIRMED'||type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'
       ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
     )?'warn':'info';
+    const timing={...(details.timing&&typeof details.timing==='object'?details.timing:{})};
+    for(const key of ['proposal_latency_ms','buy_latency_ms','signal_age_ms','execution_window_ms','interval_ms']){
+      if(details[key]!==undefined)timing[key]=details[key];
+    }
+    const metadata=[];
+    if(details.decision)metadata.push('previsão '+details.decision);
+    if(details.active_contracts!==undefined)metadata.push('contratos abertos '+details.active_contracts);
+    if(details.pending_buys!==undefined)metadata.push('compras pendentes '+details.pending_buys);
+    if(details.error_code)metadata.push('código Deriv '+details.error_code);
+    const message=String(event.message||'Notificação de execução')+(metadata.length?' · '+metadata.join(' · '):'');
     addPurchaseLog(
-      String(event.message||'Notificação de execução'),
+      message,
       logType,
       event.event_id||null,
       Number(event.at)||null,
-      details.timing||null,
+      timing,
       type
     );
   }
@@ -3734,16 +3744,19 @@
       const parsed=telemetryValue(value);
       return parsed===null?'—':parsed.toFixed(1)+' ms';
     };
-    return 'Deriv '+format(data.deriv_tick_interval_ms)+
+    return 'Tick/Deriv '+format(data.deriv_tick_interval_ms??data.interval_ms)+
       ' · chegada '+format(data.worker_arrival_interval_ms)+
       ' · fila '+format(data.queue_wait_ms)+
       ' · worker→servidor '+format(data.worker_to_server_ms)+
-      ' · lock '+format(data.lock_wait_ms)+
       ' · neural '+format(data.model_ms)+
       ' · cálculo servidor '+format(data.server_compute_ms)+
       ' · banco '+format(data.persistence_ms)+
       ' · servidor '+format(data.server_total_ms)+
       ' · API '+format(data.api_round_trip_ms)+
+      ' · cotação '+format(data.proposal_latency_ms)+
+      ' · compra '+format(data.buy_latency_ms)+
+      ' · idade do sinal '+format(data.signal_age_ms)+
+      ' · janela '+format(data.execution_window_ms)+
       ' · worker '+format(data.worker_processing_ms);
   }
   function renderTickTelemetry(timing,seq){
