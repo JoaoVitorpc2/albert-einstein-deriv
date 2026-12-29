@@ -511,7 +511,7 @@
     mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
     subscriptionId:null, historyRequestId:null, tickStreamRequestId:null, tickStreamSubscriptionId:null, liveWarmupRequired:false, liveWarmupSeeding:false, lastLiveTickIdentity:null,
     balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
-    derivTimeSyncRequest:null, derivTimeSync:null, lastTickAgeNoticeAt:0,
+    derivTimeSyncRequest:null, derivTimeSync:null, derivTimeSyncSamples:[], lastTickAgeNoticeAt:0,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
@@ -3004,6 +3004,7 @@
       local_clock_offset_ms:Number.isFinite(serverNowMs)&&Number.isFinite(receivedAtWallMs)
         ?serverNowMs-receivedAtWallMs:null,
       clock_sync_rtt_ms:sync&&Number.isFinite(sync.rttMs)?sync.rttMs:null,
+      clock_sync_uncertainty_ms:sync&&Number.isFinite(sync.uncertaintyMs)?sync.uncertaintyMs:null,
       clock_source:sync?'DERIV_TIME_ENDPOINT':'UNSYNCED'
     };
   }
@@ -3154,7 +3155,7 @@
     clearConnectionTimers();
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastDerivEpoch=null;
-    state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.lastTickAgeNoticeAt=0;
+    state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
       state.manualDisconnect=false;
       state.reconnectAttempts=0;
@@ -3261,25 +3262,39 @@
           addLog('A resposta time da Deriv não trouxe um epoch inteiro válido; não foi aplicado ajuste de relógio.','warn');
           return;
         }
-        // The endpoint has whole-second precision. Approximate the server's
-        // response-generation instant at the RTT midpoint; retain RTT because
-        // this estimate is not millisecond-accurate.
+        // /time tem precisão de segundos. Corrigir pelo ponto médio do RTT
+        // e manter a incerteza de quantização (±500 ms) explícita.
         const sampleMonotonic=receivedMonotonic;
         const receivedWallMs=Date.now();
         const estimatedServerAtReceiptMs=(serverEpoch*1000)+(roundTripMs/2);
         const clockOffsetMs=estimatedServerAtReceiptMs-receivedWallMs;
-        state.derivTimeSync={
+        state.derivTimeSyncSamples.push({
           serverEpoch,
           serverEpochMs:estimatedServerAtReceiptMs,
           sampleMonotonic,
           rttMs:roundTripMs,
+          uncertaintyMs:500+(roundTripMs/2),
           localClockOffsetMs:clockOffsetMs
-        };
+        });
+        state.derivTimeSyncSamples=state.derivTimeSyncSamples.slice(-8);
+        // Menor RTT reduz a incerteza de transporte. O epoch do tick nunca é alterado.
+        state.derivTimeSync=state.derivTimeSyncSamples.reduce(
+          (best,sample)=>!best||sample.rttMs<best.rttMs?sample:best,null
+        );
         if(Math.abs(clockOffsetMs)>=5000){
           const sign=clockOffsetMs>0?'+':'';
           addLog('Relógio sincronizado com a Deriv: servidor − celular = '+sign+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. As previsões continuam usando o epoch do tick, exibido em Brasília.','warn');
         }else{
-          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. Horários das previsões em America/Sao_Paulo.');
+          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms; incerteza estimada ±'+Math.round(bestSample.uncertaintyMs)+' ms. Horários dos ticks continuam usando o epoch original da Deriv.');
+        }
+        // Coleta um pequeno lote de amostras por conexão e conserva a de menor RTT.
+        // /time tem precisão de segundos; isto melhora a estimativa, não cria precisão inexistente.
+        if(state.derivTimeSyncSamples.length<4){
+          setTimeout(()=>{
+            if(state.ws&&state.ws.readyState===WebSocket.OPEN&&!state.derivTimeSyncRequest){
+              requestDerivTimeSync();
+            }
+          },150);
         }
         return;
       }
@@ -4174,10 +4189,9 @@
       targetEpoch!==null?targetEpoch:purchaseEpoch
     );
     if(purchaseEpoch===null){
-      const reason='A Deriv confirmou o contrato '+contractId+' sem o purchase_time obrigatório da resposta oficial.';
-      addLog(reason+' A posição foi mantida em acompanhamento, mas a automação foi pausada para auditoria do horário real da compra.','warn');
-      pauseBot(reason);
-    }else if(!state.activeContractMeta.proposalMatchesPrediction){
+      addLog('A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário ficará indisponível; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
+    }
+    if(!state.activeContractMeta.proposalMatchesPrediction){
       addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
     subscribeActiveContract();
