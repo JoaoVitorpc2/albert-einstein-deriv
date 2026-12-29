@@ -6149,7 +6149,12 @@ def neural_tick(
 def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
     """Processa um lote ordenado de ticks numa única ida e volta HTTP."""
     request_started = time.perf_counter()
+    lock_started = request_started
+    lock_wait_ms = 0.0
+    model_ms = 0.0
+    persistence_ms = 0.0
     with NEURAL.lock:
+        lock_wait_ms = (time.perf_counter() - lock_started) * 1000.0
         session = NEURAL.get(payload.client_id, payload.symbol)
         result: dict[str, Any] | None = None
         batch_events: list[dict[str, Any]] = []
@@ -6158,9 +6163,11 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
             try:
                 # Lotes não carregam o epoch individual de cada tick; não podem
                 # produzir previsões operacionais sem identidade e cronologia por tick.
+                model_started = time.perf_counter()
                 tick_result = session.process_tick(
                     seq, int(digit), allow_forecast=False
                 )
+                model_ms += (time.perf_counter() - model_started) * 1000.0
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (ArithmeticError, OverflowError) as exc:
@@ -6180,6 +6187,7 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
 
             resolved_event = tick_result.get("resolved_forecast")
             created_event = tick_result.get("new_forecast")
+            persistence_started = time.perf_counter()
             NEURAL._write_prediction_events(
                 payload.client_id,
                 payload.symbol,
@@ -6187,6 +6195,7 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
                 created_event,
                 session=session,
             )
+            persistence_ms += (time.perf_counter() - persistence_started) * 1000.0
             if resolved_event:
                 batch_events.append({"kind": "resolved", "forecast": resolved_event})
             if created_event:
@@ -6201,7 +6210,19 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
         result["batch_size"] = len(payload.digits)
         result["batch_seq_start"] = payload.seq_start
         result["batch_events"] = batch_events
-        result["server_processing_ms"] = round((time.perf_counter() - request_started) * 1000.0, 2)
+        total_ms = (time.perf_counter() - request_started) * 1000.0
+        result["server_processing_ms"] = round(total_ms, 2)
+        result["model_processing_ms"] = round(model_ms, 2)
+        result["persistence_ms"] = round(persistence_ms, 2)
+        result["lock_wait_ms"] = round(lock_wait_ms, 2)
+        result["tick_timing"] = {
+            "lock_wait_ms": round(lock_wait_ms, 2),
+            "model_ms": round(model_ms, 2),
+            "server_compute_ms": round(lock_wait_ms + model_ms, 2),
+            "persistence_ms": round(persistence_ms, 2),
+            "server_total_ms": round(total_ms, 2),
+            "batch_size": len(payload.digits),
+        }
         if not result.get("duplicate") and not (
             persistence.get("prediction_history_saved") and persistence.get("model_state_saved")
         ):
