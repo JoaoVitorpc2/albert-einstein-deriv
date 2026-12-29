@@ -2832,6 +2832,7 @@
        (!Number.isSafeInteger(state.lastDerivEpoch)||historyEpoch>state.lastDerivEpoch)){
       state.lastDerivEpoch=historyEpoch;
     }
+    if(data.subscription?.id)state.subscriptionId=data.subscription.id;
     state.history=digits.slice(-1000);state.tickCount=state.history.length;
     state.priceHistory=prices.map(Number).filter(Number.isFinite).slice(-200);renderPriceChart();
     state.lastPrediction=null;state.learner.even=state.history.filter(d=>d%2===0).length;state.learner.odd=state.history.filter(d=>d%2!==0).length;
@@ -2856,8 +2857,8 @@
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;state.subscriptionId=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
     const sym=state.symbol;
-    send({ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:nextId()});
-    send({ticks:sym,subscribe:1,req_id:nextId()});
+    // Uma única assinatura oficial entrega o snapshot histórico e os ticks seguintes.
+    send({ticks_history:sym,count:1000,end:'latest',style:'ticks',subscribe:1,req_id:nextId()});
     if(state.mode==='demo'&&!state.balanceRequested){send({balance:1,subscribe:1,req_id:nextId()});state.balanceRequested=true;addLog('Subscrição de saldo em tempo real solicitada à Deriv.');}
   }
   function connectSocket(url,mode,isReconnect=false){
@@ -3501,6 +3502,7 @@
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
+    if(pred.eligible!==true)return reportTradeBlock('o motor neural não autorizou a execução deste sinal','server-eligibility');
     if(!isCurrentDerivTickSignal(pred))return reportTradeBlock('a previsão não pertence mais ao último tick Deriv válido de 2.000 ms ou já ultrapassou sua janela de 2 segundos','stale-source-tick');
     const forecastId=String(pred.forecastId||'');
     if(!forecastId)return reportTradeBlock('a previsão não possui forecast_id confirmado; compra bloqueada','forecast-id-missing');
@@ -3530,7 +3532,7 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,marketTickCount:state.tickCount,forecastId,proposalReqId,eligible:pred.eligible===true,derivEpoch:pred.derivEpoch,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
@@ -3547,6 +3549,10 @@
     if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
       releaseDerivTradeReservation();
       addLog('Compra cancelada: automação pausada ou motor neural sem sincronização.');return;
+    }
+    if(pending.eligible!==true){
+      releaseDerivTradeReservation();
+      addLog('Compra cancelada: o motor neural não autorizou este sinal para execução DEMO.','warn');return;
     }
     // A proposta pertence ao sinal original. Não substituímos PAR/ÍMPAR por
     // uma decisão posterior; só descartamos quando o sinal ficou muito antigo.
