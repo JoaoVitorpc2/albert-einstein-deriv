@@ -5162,7 +5162,7 @@ def _runner_get_authorized_row(db: _DatabaseAdapter, runner_id: str, control_tok
 
 @app.post("/api/runner/start")
 async def runner_start(payload: RunnerStartRequest) -> JSONResponse:
-    """Armazena um PAT criptografado e cria uma sessao DEMO pausada no servidor."""
+    """Armazena um PAT criptografado e inicia automaticamente a sessao DEMO."""
     db = _runner_db_required()
     fernet = _runner_encryption()
     _runner_internal_key()
@@ -5210,7 +5210,7 @@ async def runner_start(payload: RunnerStartRequest) -> JSONResponse:
                (runner_id, control_hash, token_ciphertext, app_id, account_id,
                 client_id, symbol, settings_json, desired_state, status,
                 created_at, updated_at, state_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PAUSED', 'CONNECTING', ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RUNNING', 'CONNECTING', ?, ?, ?)""",
             (
                 runner_id, control_hash, token_ciphertext, payload.app_id,
                 payload.account_id, payload.client_id, payload.symbol,
@@ -5226,10 +5226,10 @@ async def runner_start(payload: RunnerStartRequest) -> JSONResponse:
             "runner_id": runner_id,
             "control_token": control_token,
             "status": "CONNECTING",
-            "desired_state": "PAUSED",
+            "desired_state": "RUNNING",
             "account_id": payload.account_id,
             "symbol": payload.symbol,
-            "message": "Runner DEMO criado. Ele conecta para analisar, mas inicia pausado; ative o automatico no painel.",
+            "message": "Runner DEMO criado e automacao iniciada automaticamente.",
         },
         headers={"Cache-Control": "no-store"},
     )

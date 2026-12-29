@@ -100,13 +100,13 @@ O worker é um processo Render separado que mantém o WebSocket autenticado da D
 
 - O painel envia o PAT por HTTPS apenas ao iniciar o worker. O backend valida a lista de contas e aceita somente a conta identificada como DEMO; o PAT é armazenado criptografado com Fernet no PostgreSQL. A chave de criptografia e a chave interna worker/API são geradas pelo Render no grupo de segredos e compartilhadas com os dois serviços.
 - O endpoint WebSocket é validado estritamente como `wss://api.derivws.com/trading/v1/options/ws/demo?otp=...`. A URL `real` nunca é aceita pelo worker.
-- O worker começa conectado e **pausado**. O usuário deve ativar manualmente **Operar automaticamente na DEMO** no painel. **Parar bot** envia pausa; **Desconectar** solicita encerramento depois que um contrato aberto for liquidado.
+- A operação automática começa assim que uma conta DEMO é conectada e a conexão com a Deriv é confirmada. Não existe chave de ativação automática no painel. **Parar bot** continua disponível como pausa manual de emergência; **Desconectar** solicita encerramento depois que um contrato aberto for liquidado.
 - O worker mantém no PostgreSQL a sessão financeira (P/L, vitórias/derrotas, nível do martingale, contrato aberto e IDs já liquidados). O painel lê o status e os pesos do servidor periodicamente. A chave de controle retornada ao navegador é independente do PAT.
 - Se a confirmação de uma compra ficar incerta por queda de conexão, o worker entra em revisão manual e bloqueia novas compras. Não repete automaticamente uma ordem potencialmente já aceita.
 - O Worker é um serviço separado e exige plano de computação pago do Render. A configuração atual deste repositório mantém somente o serviço web no plano Free e não cria nem atualiza um Worker pago. Para executar o Worker no futuro, é necessário ativá-lo deliberadamente em um ambiente com cobrança autorizada; isso não faz parte da publicação Free.
 
 Endpoints adicionais:
-- `POST /api/runner/start`: valida a conta DEMO, protege o PAT e cria uma sessão pausada.
+- `POST /api/runner/start`: valida a conta DEMO, protege o PAT e cria uma sessão com operação automática ativada.
 - `POST /api/runner/control`: inicia, pausa ou solicita desconexão usando a chave privada de controle.
 - `POST /api/runner/status`: consulta estado, saldo, contrato aberto, última atualização e estado financeiro.
 - `POST /api/runner/internal/lease` e `/api/runner/internal/update`: interface autenticada usada somente pelo processo worker.
@@ -152,7 +152,7 @@ O processamento do modelo roda no servidor Render; o celular abre o painel no Ch
 4. Confirme o commit no GitHub. O Render deve iniciar um novo deploy automaticamente. Aguarde o status **Live**.
 5. Abra a URL `onrender.com` no Chrome do celular. No menu ⋮, use **Adicionar à tela inicial** ou **Instalar app**.
 6. Toque em **Conectar análise grátis**, escolha o ativo e aguarde o carregamento do histórico e da Máquina do Tempo.
-7. Para testar ordens, abra **Conectar conta demo**, informe App ID e PAT com permissão `trade`, carregue as contas e selecione uma conta DEMO. A opção de operação automática fica desativada até ser ligada manualmente.
+7. Para operar em DEMO, abra **Conectar conta demo**, informe App ID e PAT com permissão `trade`, carregue as contas e selecione uma conta DEMO. A operação automática inicia após a conexão e a sincronização dos ticks; use **Parar bot** somente para pausar manualmente.
 
 Se o GitHub mostrar conflito ou o Render não publicar, não apague o repositório. Confira os logs do deploy e confirme que `main.py` está na raiz e `index.html` dentro de `static/`.
 
