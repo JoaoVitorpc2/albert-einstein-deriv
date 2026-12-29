@@ -1300,14 +1300,9 @@ class DemoRunner:
                 return
             meta = legacy_meta
             self.active_contracts[contract_id] = meta
-        status = str(contract.get("status", "")).lower()
-        sold_flag = finite_number(contract.get("is_sold")) == 1.0
-        expired_flag = finite_number(contract.get("is_expired")) == 1.0
-        settled = (
-            sold_flag
-            or expired_flag
-            or status in {"won", "lost", "sold", "expired", "settled", "closed"}
-        )
+        status = str(contract.get("status") or "").strip().lower()
+        # New API: is_expired não basta; status precisa ser terminal.
+        settled = status in {"won", "lost", "sold", "cancelled"}
         if not settled:
             return
         state = self.session["state"]
@@ -1317,7 +1312,7 @@ class DemoRunner:
         ):
             return
         profit = finite_number(contract.get("profit"))
-        if profit is None:
+        if profit is None and status == "sold":
             buy_price = finite_number(contract.get("buy_price"))
             sell_price = finite_number(contract.get("sell_price"))
             if buy_price is not None and sell_price is not None:
@@ -1333,9 +1328,10 @@ class DemoRunner:
             or finite_number(meta.get("predictionEpoch"))
             or finite_number(meta.get("purchaseEpoch"))
         )
+        # Para contratos por tick, date_expiry não é aplicável; prefira o epoch
+        # real de saída e, em venda antecipada, o timestamp de venda.
         settled_epoch = (
             finite_number(contract.get("exit_spot_time"))
-            or finite_number(contract.get("date_expiry"))
             or finite_number(contract.get("sell_time"))
         )
         payload = {
