@@ -15,12 +15,15 @@ import server_runner
 
 class DerivOfficialApiIntegrityTests(unittest.TestCase):
     def test_only_official_options_account_type_can_identify_demo(self):
-        demo = {"account_type": "demo"}
-        real = {"account_type": "real", "is_demo": True, "is_virtual": True}
+        demo = {"account_type": "demo", "status": "active"}
+        inactive_demo = {"account_type": "demo", "status": "inactive"}
+        real = {"account_type": "real", "status": "active", "is_demo": True, "is_virtual": True}
         legacy_only = {"is_demo": True, "is_virtual": True, "isDemo": True}
 
         self.assertTrue(main._is_demo_account(demo))
         self.assertTrue(server_runner.is_demo_account(demo))
+        self.assertFalse(main._is_demo_account(inactive_demo))
+        self.assertFalse(server_runner.is_demo_account(inactive_demo))
         self.assertFalse(main._is_demo_account(real))
         self.assertFalse(server_runner.is_demo_account(real))
         self.assertFalse(main._is_demo_account(legacy_only))
