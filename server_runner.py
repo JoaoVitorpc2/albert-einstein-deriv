@@ -1142,7 +1142,7 @@ class DemoRunner:
                 "ENTRY_SKIPPED",
                 "Entrada não iniciada: confirmação de compra incerta ou execução desativada.",
                 seq=prediction_seq,
-                forecast_id=prediction.get("ForecastId") or prediction.get("forecastId"),
+                forecast_id=prediction.get("forecastId"),
                 reason_code="buy_uncertain_or_disabled",
                 event_at=prediction_epoch,
             )
@@ -1238,6 +1238,16 @@ class DemoRunner:
             await self._pause_on_server()
             return
         if len(self.active_contracts) + len(pending_requests) >= MAX_ACTIVE_CONTRACTS:
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: limite de contratos abertos e compras pendentes atingido na última verificação.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="open_contract_capacity",
+                active_contracts=len(self.active_contracts),
+                pending_buys=len(pending_requests),
+                event_at=prediction_epoch,
+            )
             return
 
         contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"
@@ -1379,7 +1389,7 @@ class DemoRunner:
                     "PROPOSAL_DELAYED",
                     "Cotação recebida tarde; compra cancelada para não executar em um tick posterior.",
                     seq=prediction_seq,
-                    forecast_id=meta.get("ForecastId") or meta.get("forecastId"),
+                    forecast_id=meta.get("forecastId"),
                     reason_code=late_reason,
                     proposal_spot_time=proposal_spot_time,
                     proposal_latency_ms=round(proposal_latency_ms, 2) if proposal_latency_ms is not None else None,
