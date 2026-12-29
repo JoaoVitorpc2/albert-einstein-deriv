@@ -570,6 +570,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("if not live_source_valid:", tick_route)
         self.assertIn('source_forecast["deriv_tick_id"] = source_tick_id', tick_route)
         self.assertIn('source_audit["tick_source"] = tick_source', tick_route)
+        self.assertIn('source_forecast["timestamp_source"] = \'DERIV_LIVE_TICK\'', tick_route)
+        self.assertIn('source_audit["timestamp_source"] = \'DERIV_LIVE_TICK\'', tick_route)
         self.assertIn("result[\"timestamp_source\"] = 'DERIV_LIVE_TICK'", tick_route)
 
     def test_backend_scores_operation_feedback_only_when_result_matches_the_same_saved_forecast_tick(self):
