@@ -486,10 +486,8 @@
   const MAX_MARTINGALE_MULTIPLIER = 10.00;
   const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
-  // A janela temporal é calculada pelo intervalo observado entre epochs reais.
+  // Limite de segurança para descartar previsões antigas sem inventar o epoch do próximo tick.
   const MAX_EXECUTABLE_TICK_AGE_MS = 10000;
-  // Envia a compra com margem antes do próximo tick-alvo; sinais sem janela suficiente são descartados.
-  const DERIV_BUY_ENTRY_GUARD_MS = 250;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
   const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
@@ -509,7 +507,7 @@
     runnerLiveSocket:null, runnerLiveReconnectTimer:null, runnerLiveSeq:0,
     lastRunnerEventSeq:0, lastRunnerEventRunnerId:null, seenRunnerEventIds:new Set(),
     mode:'off', symbol:'R_10', pipSize:2, history:[], priceHistory:[], lastDigit:null,
-    subscriptionId:null, historyRequestId:null, tickStreamRequestId:null, tickStreamSubscriptionId:null, liveWarmupRequired:false, liveWarmupSeeding:false, lastLiveTickIdentity:null,
+    subscriptionId:null, historyRequestId:null, tickStreamRequestId:null, tickStreamSubscriptionId:null, liveWarmupRequired:false, liveWarmupSeeding:false, lastLiveTickIdentity:null, lastLiveTickMeta:null,
     balance:null, currency:null, balanceRequested:false, balanceUpdatedAt:0, balanceSubscriptionId:null, lastPrediction:null,
     derivTimeSyncRequest:null, derivTimeSync:null, derivTimeSyncSamples:[], lastTickAgeNoticeAt:0,
     pendingProposal:null, activeContract:null, auto:false, paused:false,
@@ -1437,13 +1435,10 @@
       $('signalNote').textContent='Registro histórico restaurado'+historicalSeq+historicalId+'. Não é um sinal executável nem autoriza compra. O motor aguardará uma nova previsão de tick ao vivo.';
       return;
     }
-    const targetEpoch=positiveDerivEpoch(pred.targetEpoch);
-    const targetNote=targetEpoch
-      ?' Próximo tick estimado: '+formatSaoPauloDateTime(targetEpoch)+'. Estimativa baseada no intervalo anterior; o horário efetivo é confirmado pela Deriv.'
-      :' O horário-alvo do próximo tick ainda não foi confirmado.';
+    const successorNote=' O próximo tick só será exibido depois que a Deriv enviar o tick sucessor real; nenhum horário é projetado a partir do intervalo anterior.';
     $('signalNote').textContent=decision==='WAIT'
-      ?'Sem compra: o resultado atual da previsão é AGUARDAR. O motor recalcula a direção a cada novo tick.'+targetNote
-      :'A direção de compra segue exclusivamente esta previsão: PAR compra PAR; ÍMPAR compra ÍMPAR. O quorum 4/6 faz parte da própria previsão. Brier, EV, Máquina do Tempo e demais análises continuam ativos como diagnósticos, mas não vetam nem trocam o sinal. Proteções operacionais de conta DEMO, saldo, limites, sincronização e contrato aberto continuam ativas.'+targetNote;
+      ?'Sem compra: o resultado atual da previsão é AGUARDAR. O motor recalcula a direção a cada novo tick.'+successorNote
+      :'A direção de compra segue exclusivamente esta previsão: PAR compra PAR; ÍMPAR compra ÍMPAR. O quorum 4/6 faz parte da própria previsão. Brier, EV, Máquina do Tempo e demais análises continuam ativos como diagnósticos, mas não vetam nem trocam o sinal. Proteções operacionais de conta DEMO, saldo, limites, sincronização e contrato aberto continuam ativas.'+successorNote;
   }
 
   function showLatestSavedForecastInConsole(){
@@ -2176,8 +2171,6 @@
     }catch(_){return {items:[],total:0};}
   }
   function forecastSourceEpoch(item){
-    const target=Number(item?.expected_next_tick_epoch??item?.audit?.expected_next_tick_epoch);
-    if(Number.isFinite(target)&&target>0)return target;
     const source=Number(item?.deriv_epoch??item?.audit?.deriv_epoch);
     if(Number.isFinite(source)&&source>0)return source;
     const created=Number(item?.created_at);
@@ -2239,7 +2232,11 @@
         const sourceEpoch=Number(item.deriv_epoch??item.audit?.deriv_epoch);
         const sourceNote=Number.isFinite(sourceEpoch)&&sourceEpoch>0
           ?' · tick de origem '+formatSaoPauloDateTime(sourceEpoch):'';
-        const identityNote=' · forecast_id '+(forecastId||'—')+(sourceTickId?' · tick de origem ID '+sourceTickId:'')+sourceNote+' · horário-alvo estimado';
+        const observedNextEpoch=Number(item.next_tick_epoch??item.audit?.next_tick_epoch);
+        const successorNote=Number.isFinite(observedNextEpoch)&&observedNextEpoch>0
+          ?' · próximo tick observado '+formatSaoPauloDateTime(observedNextEpoch)
+          :' · sucessor real aguardando';
+        const identityNote=' · forecast_id '+(forecastId||'—')+(sourceTickId?' · tick de origem ID '+sourceTickId:'')+sourceNote+successorNote;
         const tickClock=item.tick_clock||item.audit?.tick_clock||{};
         const tickClockNotes=[];
         const tickAgeMs=tickClock.tick_age_ms===null||tickClock.tick_age_ms===undefined?null:Number(tickClock.tick_age_ms);
@@ -2748,11 +2745,14 @@
           deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
           deriv_tick_interval_ms:derivTickIntervalMs,
           tick_received_at:tickClock.tick_received_at??null,
+          tick_received_monotonic_ms:tickReceivedMonotonic,
+          tick_received_monotonic_source:'performance.now',
           deriv_server_time:tickClock.deriv_server_time??null,
           deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
           tick_age_ms:tickClock.tick_age_ms??null,
           local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
           clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
+          clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
           neural_queue_delay_ms:neuralQueueDelayMs
         });
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
@@ -2809,7 +2809,6 @@
           seq:Number(result.seq||state.neuralSeq),
           symbol,
           derivEpoch,
-          targetEpoch:positiveDerivEpoch(latestCreatedForecast?.expected_next_tick_epoch??latestCreatedForecast?.audit?.expected_next_tick_epoch),
           tickClock:forecastTickClock,
           derivTickId:result.deriv_tick_id||tickIdentity,
           tickSource:result.tick_source||tickSource,
@@ -2854,12 +2853,12 @@
           }
           staleSignalMessage=freshness.reason==='newer_tick_received'
             ?'Sinal descartado: um tick mais recente da Deriv já chegou antes de a previsão ficar pronta. A análise continua; aguardando o sinal do tick atual.'
-            :'Sinal descartado: a previsão ultrapassou a janela temporal calculada pelo intervalo observado. A análise continua; aguardando um novo sinal.';
+            :'Sinal descartado: a previsão ficou antiga segundo o relógio sincronizado e o limite máximo de segurança. A análise continua; aguardando um novo sinal.';
           if(state.auto&&state.mode==="demo"&&!state.paused){
             reportTradeBlock(
               freshness.reason==='newer_tick_received'
                 ?'sinal atrasado descartado porque um tick mais recente já chegou'
-                :'sinal atrasado descartado porque ultrapassou a janela temporal observada',
+                :'sinal descartado porque ultrapassou o limite máximo de idade da previsão',
               'stale-local-signal'
             );
           }
@@ -2997,6 +2996,8 @@
     const sync=state.derivTimeSync;
     return {
       tick_received_at:Number.isFinite(receivedAtWallMs)?receivedAtWallMs/1000:null,
+      tick_received_monotonic_ms:Number.isFinite(receivedMonotonic)?receivedMonotonic:null,
+      tick_received_monotonic_source:'performance.now',
       deriv_server_time:sync&&Number.isSafeInteger(sync.serverEpoch)?sync.serverEpoch:null,
       deriv_server_time_at_tick:Number.isFinite(serverNowMs)?serverNowMs/1000:null,
       tick_age_ms:Number.isFinite(serverNowMs)&&Number.isSafeInteger(tickEpoch)
@@ -3042,6 +3043,25 @@
     }
     const tickIdentity=state.symbol+':'+String(tickEpoch);
     if(tickIdentity===state.lastLiveTickIdentity)return;
+    const previousLiveTick=state.lastLiveTickMeta;
+    if(previousLiveTick&&previousLiveTick.symbol===state.symbol
+      &&previousLiveTick.identity===state.lastLiveTickIdentity
+      &&Number.isSafeInteger(previousLiveTick.epoch)&&previousLiveTick.epoch<tickEpoch){
+      const attachObservedSuccessor=meta=>{
+        if(!meta||typeof meta!=='object')return;
+        const originEpoch=positiveDerivEpoch(meta.derivEpoch??meta.predictionEpoch);
+        if(meta.symbol===state.symbol&&String(meta.derivTickId||'')===previousLiveTick.identity
+          &&originEpoch===previousLiveTick.epoch){
+          meta.nextTickEpoch=tickEpoch;
+          meta.nextDerivTickId=tickIdentity;
+          meta.nextTickReceivedMonotonicMs=receivedMonotonic;
+          meta.nextTickReceivedAt=receivedAtWallMs/1000;
+          meta.nextTickStatus='OBSERVED';
+        }
+      };
+      attachObservedSuccessor(state.pendingBuyMeta);
+      attachObservedSuccessor(state.activeContractMeta);
+    }
     let intervalMs=null;
     if(Number.isSafeInteger(state.lastDerivEpoch)){
       intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
@@ -3049,6 +3069,10 @@
     }
     state.lastDerivEpoch=tickEpoch;
     state.lastLiveTickIdentity=tickIdentity;
+    state.lastLiveTickMeta={
+      symbol:state.symbol,epoch:tickEpoch,identity:tickIdentity,
+      receivedMonotonic,receivedAt:receivedAtWallMs/1000,tickSource:'live_subscription'
+    };
     const quoteValue=Number(tick.quote);
     if(Number.isFinite(quoteValue)){state.priceHistory.push(quoteValue);if(state.priceHistory.length>200)state.priceHistory.shift();renderPriceChart();}
     state.history.push(digit);if(state.history.length>1200)state.history.shift();
@@ -3154,7 +3178,7 @@
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     clearConnectionTimers();
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
-    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastDerivEpoch=null;
+    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
       state.manualDisconnect=false;
@@ -3262,15 +3286,17 @@
           addLog('A resposta time da Deriv não trouxe um epoch inteiro válido; não foi aplicado ajuste de relógio.','warn');
           return;
         }
-        // /time tem precisão de segundos. Corrigir pelo ponto médio do RTT
-        // e manter a incerteza de quantização (±500 ms) explícita.
-        const sampleMonotonic=receivedMonotonic;
+        // A amostra é ancorada no ponto médio entre envio e recebimento.
+        // /time tem segundos inteiros: mantemos ±500 ms de quantização
+        // mais metade do RTT como incerteza explícita.
+        const sampleMonotonic=pending.sentMonotonic+(roundTripMs/2);
         const receivedWallMs=Date.now();
-        const estimatedServerAtReceiptMs=(serverEpoch*1000)+(roundTripMs/2);
-        const clockOffsetMs=estimatedServerAtReceiptMs-receivedWallMs;
+        const sampleWallMs=pending.sentWallMs+(roundTripMs/2);
+        const serverEpochMs=serverEpoch*1000;
+        const clockOffsetMs=serverEpochMs-sampleWallMs;
         state.derivTimeSyncSamples.push({
           serverEpoch,
-          serverEpochMs:estimatedServerAtReceiptMs,
+          serverEpochMs,
           sampleMonotonic,
           rttMs:roundTripMs,
           uncertaintyMs:500+(roundTripMs/2),
@@ -3281,6 +3307,7 @@
         state.derivTimeSync=state.derivTimeSyncSamples.reduce(
           (best,sample)=>!best||sample.rttMs<best.rttMs?sample:best,null
         );
+        const bestSample=state.derivTimeSync;
         if(Math.abs(clockOffsetMs)>=5000){
           const sign=clockOffsetMs>0?'+':'';
           addLog('Relógio sincronizado com a Deriv: servidor − celular = '+sign+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. As previsões continuam usando o epoch do tick, exibido em Brasília.','warn');
@@ -3882,37 +3909,24 @@
     }
     const elapsedMs=Math.max(0,performance.now()-receivedMonotonic);
     const rawSourceAge=Number(signal.tickClock?.tick_age_ms);
-    const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge):0;
+    const rawUncertainty=Number(signal.tickClock?.clock_sync_uncertainty_ms);
+    const uncertaintyMs=Number.isFinite(rawUncertainty)?Math.max(0,rawUncertainty):0;
+    // A idade usa o limite superior conservador, incluindo a quantização de /time.
+    const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge+uncertaintyMs):0;
     const ageMs=sourceAgeMs+elapsedMs;
-    const observedIntervalMs=Number(signal.derivTickIntervalMs);
-    const freshnessLimitMs=Math.min(observedIntervalMs,MAX_EXECUTABLE_TICK_AGE_MS);
+    const freshnessLimitMs=MAX_EXECUTABLE_TICK_AGE_MS;
     return {
-      fresh:Number.isFinite(freshnessLimitMs)&&freshnessLimitMs>0&&ageMs<freshnessLimitMs,
+      fresh:Number.isFinite(ageMs)&&ageMs<freshnessLimitMs,
       reason:ageMs<freshnessLimitMs?'fresh':'tick_age_exceeded',
       ageMs,
-      observedIntervalMs:freshnessLimitMs
+      maxAgeMs:freshnessLimitMs
     };
   }
 
+  // A janela depende da chegada efetiva de um tick mais recente e da idade
+  // medida do sinal; não há epoch-alvo calculado a partir da cadência anterior.
   function liveSignalTargetWindow(signal){
-    const freshness=liveSignalFreshness(signal);
-    if(!freshness.fresh)return freshness;
-    const sourceEpoch=positiveDerivEpoch(signal?.derivEpoch);
-    const targetEpoch=positiveDerivEpoch(signal?.targetEpoch);
-    const intervalMs=Number(signal?.derivTickIntervalMs);
-    const expectedTarget=sourceEpoch!==null&&Number.isFinite(intervalMs)&&intervalMs>0
-      ?sourceEpoch+(intervalMs/1000):null;
-    if(sourceEpoch===null||targetEpoch===null||targetEpoch!==expectedTarget){
-      return {...freshness,fresh:false,reason:'invalid_target_epoch',targetEpoch,remainingMs:null};
-    }
-    const remainingMs=Math.min(Number(freshness.observedIntervalMs)||0,MAX_EXECUTABLE_TICK_AGE_MS)-freshness.ageMs;
-    return {
-      ...freshness,
-      fresh:remainingMs>DERIV_BUY_ENTRY_GUARD_MS,
-      reason:remainingMs>DERIV_BUY_ENTRY_GUARD_MS?'fresh':'target_window_closing',
-      targetEpoch,
-      remainingMs
-    };
+    return liveSignalFreshness(signal);
   }
 
   function maybeRequestTrade(pred){
