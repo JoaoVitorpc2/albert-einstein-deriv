@@ -46,7 +46,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function queueNeuralTick(tick){",
         )
         dispatch = processor.index(
-            'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);'
+            'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);'
         )
         forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
         history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
