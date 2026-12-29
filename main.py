@@ -5814,7 +5814,15 @@ def neural_tick(
                 # created_at fica reservado à cronologia da fonte, não à latência
                 # variável de processamento do servidor.
                 source_epoch = float(payload.deriv_epoch)
+                # A sessão prevê o próximo tick. O epoch de origem continua sendo
+                # o tick recebido; o alvo é uma estimativa baseada na cadência
+                # exata de 2.000 ms validada a partir dos epochs da Deriv.
+                expected_next_tick_epoch = int(source_epoch + DERIV_TICK_INTERVAL_MS / 1000.0)
+                tick_clock["expected_next_tick_epoch"] = expected_next_tick_epoch
+                tick_clock["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
                 source_forecast["deriv_epoch"] = source_epoch
+                source_forecast["expected_next_tick_epoch"] = expected_next_tick_epoch
+                source_forecast["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
                 source_forecast["created_at"] = source_epoch
                 source_forecast["deriv_tick_id"] = source_tick_id
                 source_forecast["tick_source"] = tick_source
@@ -5823,6 +5831,8 @@ def neural_tick(
                 source_audit = source_forecast.get("audit")
                 if isinstance(source_audit, dict):
                     source_audit["deriv_epoch"] = source_epoch
+                    source_audit["expected_next_tick_epoch"] = expected_next_tick_epoch
+                    source_audit["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
                     source_audit["deriv_tick_id"] = source_tick_id
                     source_audit["tick_source"] = tick_source
                     source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
@@ -5891,6 +5901,8 @@ def neural_tick(
                 "decision_probability": ensemble.get("decision_probability"),
                 "forecast_id": forecast.get("forecast_id"),
                 "deriv_epoch": forecast.get("deriv_epoch", payload.deriv_epoch),
+                "expected_next_tick_epoch": forecast.get("expected_next_tick_epoch"),
+                "target_epoch_kind": forecast.get("target_epoch_kind"),
                 "created_at": forecast.get("created_at", payload.deriv_epoch),
                 "context_key": professor.get("context_key"),
                 "forecast_count": int(result.get("forecast_count", 0) or 0),
@@ -5950,6 +5962,8 @@ def neural_tick(
                     {
                         "forecast_id": forecast.get("forecast_id"),
                         "deriv_epoch": forecast.get("deriv_epoch", payload.deriv_epoch),
+                        "expected_next_tick_epoch": forecast.get("expected_next_tick_epoch"),
+                        "target_epoch_kind": forecast.get("target_epoch_kind"),
                         "deriv_tick_id": forecast.get("deriv_tick_id", source_tick_id),
                         "tick_source": forecast.get("tick_source", tick_source),
                         "created_at": forecast.get("created_at", payload.deriv_epoch),
