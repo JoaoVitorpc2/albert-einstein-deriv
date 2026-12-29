@@ -3791,10 +3791,14 @@
       return;
     }
     const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
-    if(proposalSpotEpoch===null||proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)){
+    if(proposalSpotEpoch===null){
       releaseDerivTradeReservation();
-      addLog('Proposta cancelada: spot_time da cotação Deriv ('+(proposalSpotEpoch===null?'ausente':proposalSpotEpoch)+') não corresponde ao epoch da previsão ('+String(pending.derivEpoch)+'). Nenhuma compra será enviada.','warn');
+      addLog('Proposta rejeitada: a resposta da Deriv não trouxe spot_time válido, campo obrigatório do contrato da API. Nenhuma compra será enviada.','warn');
       return;
+    }
+    const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch);
+    if(!proposalMatchesPrediction){
+      addLog('A proposta válida chegou com spot_time diferente do tick previsto. A compra seguirá pela direção da previsão; a divergência será registrada na auditoria.','warn');
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){releaseDerivTradeReservation();addLog('Proposta da Deriv incompleta; operação cancelada.','warn');return;}
@@ -3930,9 +3934,7 @@
       addLog(reason+' A posição foi mantida em acompanhamento, mas a automação foi pausada para auditoria do horário real da compra.','warn');
       pauseBot(reason);
     }else if(!state.activeContractMeta.proposalMatchesPrediction){
-      const reason='A cotação confirmada não corresponde ao epoch da previsão original.';
-      addLog(reason+' A compra já foi confirmada pela Deriv; o contrato continua acompanhado e a automação foi pausada para auditoria.','warn');
-      pauseBot(reason);
+      addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
     subscribeActiveContract();
   }
