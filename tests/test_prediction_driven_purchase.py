@@ -102,8 +102,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function reportTradeBlock(reason,key){",
             "async function handleProposal(data){",
         )
+        self.assertNotIn("motor neural ainda não está sincronizado", request)
         for reason in (
-            "motor neural ainda não está sincronizado",
             "fila financeira ainda está inicializando",
             "armazenamento da fila financeira indisponível",
             "resultado(s) financeiro(s) aguardam confirmação",
