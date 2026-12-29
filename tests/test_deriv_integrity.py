@@ -110,7 +110,12 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         self.assertNotIn("pending.eligible!==true", handle_proposal)
         self.assertIn("if(proposalSpotEpoch===null)", handle_proposal)
         self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", handle_proposal)
-        self.assertNotIn("if(!proposalMatchesPrediction)", handle_proposal)
+        mismatch_audit = handle_proposal[
+            handle_proposal.index("if(!proposalMatchesPrediction)"):
+            handle_proposal.index("const ask=")
+        ]
+        self.assertNotIn("return;", mismatch_audit)
+        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
 
 
 if __name__ == "__main__":
