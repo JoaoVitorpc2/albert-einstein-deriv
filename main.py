@@ -5817,10 +5817,10 @@ def neural_tick(
                 observed_interval_seconds = float(cadence_interval_ms) / 1000.0
                 expected_next_tick_epoch = source_epoch + observed_interval_seconds
                 tick_clock["expected_next_tick_epoch"] = expected_next_tick_epoch
-                tick_clock["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
+                tick_clock["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
                 source_forecast["deriv_epoch"] = source_epoch
                 source_forecast["expected_next_tick_epoch"] = expected_next_tick_epoch
-                source_forecast["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
+                source_forecast["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
                 source_forecast["created_at"] = source_epoch
                 source_forecast["deriv_tick_id"] = source_tick_id
                 source_forecast["tick_source"] = tick_source
@@ -5830,7 +5830,7 @@ def neural_tick(
                 if isinstance(source_audit, dict):
                     source_audit["deriv_epoch"] = source_epoch
                     source_audit["expected_next_tick_epoch"] = expected_next_tick_epoch
-                    source_audit["target_epoch_kind"] = "EXPECTED_NEXT_DERIV_TICK"
+                    source_audit["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
                     source_audit["deriv_tick_id"] = source_tick_id
                     source_audit["tick_source"] = tick_source
                     source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
