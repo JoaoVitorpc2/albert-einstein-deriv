@@ -586,6 +586,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         browser = source_block(UI, "function renderSavedForecasts(items,total,persistence){", "function persistBrierPolicy(){")
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("'ORIGEM ANTIGA NÃO VERIFICADA'", browser)
+        self.assertIn("const liveSource=item.timestamp_source==='DERIV_LIVE_TICK'", browser)
+        self.assertNotIn("item.tick_source||item.audit?.tick_source", browser)
         self.assertIn('"LEGACY_UNVERIFIED"', backend)
         self.assertIn('"DERIV_LIVE_TICK"', backend)
 
