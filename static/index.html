@@ -3747,7 +3747,7 @@
     const balance=Number(payload.balance);
     if(payload.balance!==null&&payload.balance!==undefined&&Number.isFinite(balance))state.balance=balance;
     state.currency=payload.currency||state.currency;
-    state.pauseReason=state.auto?'':(payload.last_error||statusLabel||'Execução pausada no worker.');
+    state.pauseReason=state.auto?'':(payload.last_error||String(payload.status||'').replaceAll('_',' ')||'Execução pausada no worker.');
     renderAutomationStatus();
     $('symbol').disabled=payload.status!=='STOPPED';
     document.querySelectorAll('.market-tab').forEach(button=>button.disabled=payload.status!=='STOPPED');
