@@ -2792,8 +2792,93 @@
       if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
       while(state.neuralPendingDigits.length){
         if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
-        // Uma chamada por tick: cada previsão chega ao painel assim que o motor
-        // termina aquele tick. Não agrupar até 30 ticks numa resposta atrasada.
+
+        // Se a fila acumulou ticks que já foram sucedidos por ticks reais mais novos,
+        // atualiza o contexto neural em lote sem criar sinais retroativos. O último
+        // tick continua passando pelo endpoint completo e é o único candidato a compra.
+        if(state.neuralPendingDigits.length>1){
+          const batchCount=Math.min(30,state.neuralPendingDigits.length-1);
+          const batchTicks=state.neuralPendingDigits.splice(0,batchCount);
+          const batchIsValid=batchTicks.every(item=>
+            item&&Number.isInteger(item.digit)&&item.digit>=0&&item.digit<=9
+            &&Number.isSafeInteger(item.epoch)
+            &&String(item.tickSource)==='live_subscription'
+            &&String(item.tickIdentity)===symbol+':'+String(item.epoch)
+          );
+          if(!batchIsValid){
+            state.neuralBlocked=true;
+            addLog('Lote neural interrompido: um dos ticks não possui identidade ao vivo válida. Entradas bloqueadas até a ressincronização.','warn');
+            return;
+          }
+          const batchSeqStart=state.neuralSeq+1;
+          const batchStarted=performance.now();
+          let batchResult;
+          try{
+            batchResult=await apiPost('/api/neural/tick_batch',{
+              client_id:state.neuralClientId,
+              symbol,
+              seq_start:batchSeqStart,
+              digits:batchTicks.map(item=>item.digit)
+            });
+          }catch(error){
+            batchTicks.reverse().forEach(item=>state.neuralPendingDigits.unshift(item));
+            throw error;
+          }
+          const batchRoundTripMs=Math.max(0,performance.now()-batchStarted);
+          if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
+          if(batchResult?.duplicate){
+            state.neuralBlocked=true;
+            state.neuralPendingDigits=[];
+            beginNeuralRecovery(new Error('Resposta duplicada ou fora de sequência no lote neural.'),generation,symbol);
+            return;
+          }
+          const batchLastSeq=Number(batchResult?.seq);
+          if(!Number.isSafeInteger(batchLastSeq)||batchLastSeq!==batchSeqStart+batchTicks.length-1){
+            state.neuralBlocked=true;
+            state.neuralPendingDigits=[];
+            beginNeuralRecovery(new Error('O servidor não confirmou a sequência completa do lote neural.'),generation,symbol);
+            return;
+          }
+          state.neuralSeq=batchLastSeq;
+          if(batchResult.persistence)state.persistenceStatus=batchResult.persistence;
+          updateSavedForecastsFromTick(batchResult);
+          state.lastPrediction=null;
+          const batchTelemetry=batchResult.tick_timing&&typeof batchResult.tick_timing==='object'
+            ?batchResult.tick_timing:{};
+          for(let index=0;index<batchTicks.length;index++){
+            const item=batchTicks[index];
+            const queueWaitMs=Number.isFinite(Number(item.receivedMonotonic))
+              ?Math.max(0,batchStarted-Number(item.receivedMonotonic)):null;
+            updateLocalTickAudit({
+              derivTickId:item.tickIdentity,
+              derivEpoch:item.epoch,
+              seq:batchSeqStart+index,
+              digit:item.digit,
+              derivTickIntervalMs:item.intervalMs,
+              tickClock:item.tickClock
+            },'CONTEXTO ATUALIZADO',
+            'tick antigo processado em lote para manter a sequência neural; nenhum sinal ou compra retroativa',
+            'info',
+            {timing:{
+              deriv_tick_interval_ms:item.intervalMs??null,
+              queue_wait_ms:queueWaitMs,
+              lock_wait_ms:batchTelemetry.lock_wait_ms??batchResult.lock_wait_ms??null,
+              model_ms:batchTelemetry.model_ms??batchResult.model_processing_ms??null,
+              server_compute_ms:batchTelemetry.server_compute_ms??null,
+              persistence_ms:batchTelemetry.persistence_ms??batchResult.persistence_ms??null,
+              server_total_ms:batchTelemetry.server_total_ms??batchResult.server_processing_ms??null,
+              api_round_trip_ms:batchRoundTripMs,
+              batch_size:batchTicks.length
+            }});
+          }
+          $('neuralLatency').textContent='Sincronização em lote: '+batchTicks.length+
+            ' tick(s) · servidor '+Number(batchResult.server_processing_ms||0).toFixed(1)+
+            ' ms · ida/volta '+batchRoundTripMs.toFixed(0)+' ms · fila restante '+
+            state.neuralPendingDigits.length;
+          continue;
+        }
+
+        // O tick mais recente recebe a previsão completa e pode ser executável.
         const tick=state.neuralPendingDigits.shift();
         const digit=tick&&typeof tick==="object"?tick.digit:null;
         const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
@@ -2917,6 +3002,18 @@
           eligible:Boolean(result.eligible_for_demo_trade)
         };
         const freshness=liveSignalCurrentness(candidatePrediction);
+        candidatePrediction.timing={
+          deriv_tick_interval_ms:derivTickIntervalMs,
+          queue_wait_ms:neuralQueueDelayMs,
+          lock_wait_ms:result.lock_wait_ms??result.tick_timing?.lock_wait_ms??null,
+          model_ms:result.model_processing_ms??result.tick_timing?.model_ms??null,
+          server_compute_ms:result.tick_timing?.server_compute_ms??null,
+          persistence_ms:result.persistence_ms??result.tick_timing?.persistence_ms??null,
+          server_total_ms:result.server_processing_ms??result.tick_timing?.server_total_ms??null,
+          api_round_trip_ms:roundTripMs,
+          signal_age_ms:freshness.ageMs,
+          execution_window_ms:freshness.maxAgeMs
+        };
         let staleSignalMessage=null;
         if(freshness.fresh){
           state.lastPrediction=candidatePrediction;
@@ -2926,7 +3023,11 @@
             updateLocalTickAudit(
               candidatePrediction,
               'NÃO OPERADO',
-              'automação DEMO não está ativa; análise mantida sem enviar proposta',
+              state.paused
+                ?'automação DEMO pausada: '+String(state.pauseReason||'motivo da pausa não registrado')+'; análise mantida sem enviar proposta'
+                :state.mode!=='demo'
+                  ?'modo DEMO não está ativo ('+String(state.mode||'desconectado')+'); análise mantida sem enviar proposta'
+                  :'automação DEMO desativada manualmente ou ainda não iniciada; análise mantida sem enviar proposta',
               'info'
             );
           }
@@ -4124,9 +4225,11 @@
     const rawSourceAge=Number(signal.tickClock?.tick_age_ms);
     const rawUncertainty=Number(signal.tickClock?.clock_sync_uncertainty_ms);
     const uncertaintyMs=Number.isFinite(rawUncertainty)?Math.max(0,rawUncertainty):0;
-    // A idade usa o limite superior conservador, incluindo a quantização de /time.
-    const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge+uncertaintyMs):0;
-    const ageMs=sourceAgeMs+elapsedMs;
+    // O epoch da Deriv tem precisão de segundos. A janela de execução usa
+    // exclusivamente o relógio monotônico desde a chegada real deste tick.
+    // A idade calculada pelo /time permanece disponível apenas como diagnóstico.
+    const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge+uncertaintyMs):null;
+    const ageMs=elapsedMs;
     const intervalMs=Number(signal.derivTickIntervalMs);
     const cadenceWindowMs=Number.isFinite(intervalMs)&&intervalMs>0
       ?intervalMs*EXECUTABLE_TICK_AGE_RATIO:0;
@@ -4136,6 +4239,7 @@
       fresh,
       reason:fresh?'fresh':freshnessLimitMs>0?'tick_execution_window_elapsed':'invalid_tick_interval',
       ageMs,
+      sourceTimestampAgeMs:sourceAgeMs,
       maxAgeMs:freshnessLimitMs,
       intervalMs
     };
