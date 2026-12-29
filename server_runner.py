@@ -1117,6 +1117,7 @@ class DemoRunner:
             await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
             return
 
+        buy_sent = False
         try:
             proposed = await self.connection.request({
                 "proposal": 1,
@@ -1164,6 +1165,7 @@ class DemoRunner:
                 await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
                 return
             # Só compra pelo ID da proposta que confirmou o spot_time do tick.
+            buy_sent = True
             purchased = await self.connection.request({
                 "buy": str(proposal_id),
                 "subscribe": 1,
@@ -1190,6 +1192,25 @@ class DemoRunner:
             )
             return
         except Exception as exc:
+            if not buy_sent:
+                # Falha/timeout da cotação não envia contrato: não classificar
+                # como compra incerta nem pausar por uma ordem inexistente.
+                pending_requests.pop(str(prediction_seq), None)
+                state["buyUncertain"] = any(
+                    bool(item.get("uncertain"))
+                    for item in pending_requests.values() if isinstance(item, dict)
+                )
+                self.record_event(
+                    "PROPOSAL_UNCONFIRMED",
+                    "A cotação não foi confirmada; nenhum buy foi enviado à Deriv.",
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    error=str(exc)[:180],
+                    timing=meta.get("timing"),
+                    event_at=prediction_epoch,
+                )
+                await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
+                return
             pending_meta = pending_requests.get(str(prediction_seq))
             if isinstance(pending_meta, dict):
                 pending_meta["uncertain"] = True
