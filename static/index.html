@@ -2782,6 +2782,14 @@
             latestCreatedForecast.execution_status='DISCARDED_LATE_SIGNAL';
             latestCreatedForecast.execution_reason=freshness.reason;
             state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast));
+            if(Array.isArray(result.batch_events)){
+              for(const event of result.batch_events){
+                if(event?.kind==='created'&&String(event.forecast?.forecast_id||'')===String(latestCreatedForecast.forecast_id)){
+                  event.forecast.execution_status='DISCARDED_LATE_SIGNAL';
+                  event.forecast.execution_reason=freshness.reason;
+                }
+              }
+            }
           }
           staleSignalMessage=freshness.reason==='newer_tick_received'
             ?'Sinal descartado: um tick mais recente da Deriv já chegou antes de a previsão ficar pronta. A análise continua; aguardando o sinal do tick atual.'
