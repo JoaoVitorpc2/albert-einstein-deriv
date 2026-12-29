@@ -1000,9 +1000,16 @@
     return Number.isFinite(parsed)&&parsed>0?parsed:null;
   }
   function isContractSettled(contract){
-    const status=String(contract.status||'').toLowerCase();
-    return isApiTrue(contract.is_sold)||isApiTrue(contract.is_expired)||
-      ['won','lost','sold','expired','settled','closed'].includes(status);
+    // New API: status é a fonte autoritativa do estado terminal.
+    // is_expired apenas informa que o vencimento ocorreu; não confirma liquidação.
+    const status=String(contract?.status||'').trim().toLowerCase();
+    return ['won','lost','sold','cancelled'].includes(status);
+  }
+  function finiteDerivMoney(value){
+    if(value===null||value===undefined||value==='')return null;
+    if(typeof value!=='number'&&typeof value!=='string')return null;
+    const parsed=Number(value);
+    return Number.isFinite(parsed)?parsed:null;
   }
   function freshLearner(){return {w:[0,0,0,0,0,0,0,0],n:0,correct:0,brier:0,even:0,odd:0,rolling:[],last100:[]};}
   function getLearner(symbol){
@@ -1136,9 +1143,18 @@
       const tickToPurchaseRaw=tickAudit.tick_to_purchase_ms;
       const entryToSettlementRaw=tickAudit.entry_to_settlement_ms;
       const purchaseToSettlementRaw=tickAudit.purchase_to_settlement_ms;
-      if(tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw)))tickAuditParts.push('previsão→compra '+Math.round(Number(tickToPurchaseRaw))+' ms');
-      if(purchaseToSettlementRaw!==null&&purchaseToSettlementRaw!==undefined&&Number.isFinite(Number(purchaseToSettlementRaw)))tickAuditParts.push('compra→liquidação '+Math.round(Number(purchaseToSettlementRaw))+' ms');
-      if(entryToSettlementRaw!==null&&entryToSettlementRaw!==undefined&&Number.isFinite(Number(entryToSettlementRaw)))tickAuditParts.push('entrada→liquidação '+Math.round(Number(entryToSettlementRaw))+' ms');
+      // Os epochs oficiais da Deriv são inteiros em segundos; não representam milissegundos exatos.
+      const formatDerivEpochDelta=value=>{
+        const parsed=Number(value);
+        if(!Number.isFinite(parsed))return null;
+        return parsed===0?'mesmo segundo (resolução Deriv: 1 s)':'≈'+(parsed/1000).toFixed(1)+' s (resolução Deriv: 1 s)';
+      };
+      const predictionPurchaseText=formatDerivEpochDelta(tickToPurchaseRaw);
+      const purchaseSettlementText=formatDerivEpochDelta(purchaseToSettlementRaw);
+      const entrySettlementText=formatDerivEpochDelta(entryToSettlementRaw);
+      if(predictionPurchaseText!==null)tickAuditParts.push('previsão→compra '+predictionPurchaseText);
+      if(purchaseSettlementText!==null)tickAuditParts.push('compra→liquidação '+purchaseSettlementText);
+      if(entrySettlementText!==null)tickAuditParts.push('entrada→liquidação '+entrySettlementText);
       const tickAuditHtml=tickAuditParts.length?`<small class="log-telemetry">Auditoria Deriv: ${escapeHtml(tickAuditParts.join(' · '))}</small>`:'';
       const at=Number(details.settled_epoch||item.at||item.created_at||0);
       const when=formatSaoPauloDateTime(at);
@@ -3684,6 +3700,7 @@
       ...pendingMeta,
       amount:Number.isFinite(actualStake)&&actualStake>0?actualStake:Number(pendingMeta.amount),
       contractId,
+      transactionId:buy.transaction_id??null,
       predictionEpoch,
       purchaseEpoch,
       tickToPurchaseMs
@@ -3722,7 +3739,7 @@
       symbol:source.symbol||state.symbol,
       amount:Number.isFinite(amount)&&amount>0?amount:null,
       entryEpoch:positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(source.entryEpoch),
-      settledEpoch:positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(source.settledEpoch)
+      settledEpoch:positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(source.settledEpoch)
     };
   }
   function buildDemoTradeOutcomePayload(meta,contractId,profit){
@@ -3750,30 +3767,21 @@
       addLog(state.lastFinancialError+' Contrato '+String(contractId)+'.','warn');
       return false;
     }
+    // Primeiro protege o resultado no armazenamento local durável. O envio ao
+    // Professor/servidor acontece em segundo plano pela fila idempotente já existente.
+    // Assim a interface não espera o cálculo prequential pesado para mostrar a liquidação.
     try{
-      const result=await apiPost('/api/neural/trade_result',payload);
-      if(!result||result.ok!==true)throw new Error('O servidor não confirmou o resultado financeiro.');
-      if(result.professor)renderProfessorEinstein(result.professor);
-      if(result.persistence)state.persistenceStatus=result.persistence;
-      state.lastFinancialError='';
-      return true;
-    }catch(serverError){
-      const serverMessage=String(serverError&&serverError.message||'Falha de comunicação com o servidor.');
-      const serverStatus=Number(serverError&&serverError.status)||0;
-      const serverReason=(serverStatus?'HTTP '+serverStatus+': ':'')+serverMessage;
-      addLog('O servidor não confirmou a liquidação ('+serverReason+'); tentando proteger o resultado na fila local.','warn');
-      // Contingência para falha de rede/servidor. O envio posterior é idempotente
-      // pelo identificador do contrato, inclusive quando a resposta anterior se perdeu.
-      let queued=false;
-      try{queued=await enqueueDemoTradeResult(payload);}catch(queueError){
-        state.lastFinancialError=serverReason+' A fila local também falhou: '+String(queueError&&queueError.message||queueError);
+      const queued=await enqueueDemoTradeResult(payload);
+      if(!queued){
+        state.lastFinancialError='Não foi possível salvar o resultado na fila financeira local ('+String(state.tradeOutboxStorage||'indisponível')+').';
+        addLog(state.lastFinancialError+' O resultado não foi marcado como concluído.','warn');
         return false;
       }
-      if(queued){
-        state.lastFinancialError='';
-        return true;
-      }
-      state.lastFinancialError=serverReason+' A fila local também recusou a gravação (armazenamento: '+String(state.tradeOutboxStorage||'desconhecido')+').';
+      state.lastFinancialError='';
+      addLog('Liquidação confirmada pela Deriv e protegida localmente; sincronização do Professor Einstein segue em segundo plano.');
+      return true;
+    }catch(queueError){
+      state.lastFinancialError='Falha ao proteger a liquidação localmente: '+String(queueError&&queueError.message||queueError);
       addLog(state.lastFinancialError,'warn');
       return false;
     }
@@ -3789,7 +3797,7 @@
     const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
     const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
-    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.date_expiry)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
+    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
     const displayEpoch=settledEpoch!==null?settledEpoch:Date.now()/1000;
     const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
     const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
@@ -3851,13 +3859,13 @@
     if(!isContractSettled(c))return;
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
-    let profit=Number(c.profit);
-    if(!Number.isFinite(profit)){
-      const buyPrice=Number(c.buy_price??state.activeContractMeta?.amount);
-      const sellPrice=Number(c.sell_price);
-      if(Number.isFinite(buyPrice)&&Number.isFinite(sellPrice))profit=sellPrice-buyPrice;
+    let profit=finiteDerivMoney(c.profit);
+    if(profit===null&&String(c.status||'').trim().toLowerCase()==='sold'){
+      const buyPrice=finiteDerivMoney(c.buy_price??state.activeContractMeta?.amount);
+      const sellPrice=finiteDerivMoney(c.sell_price);
+      if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
     }
-    if(!Number.isFinite(profit)){
+    if(profit===null){
       addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; aguardando atualização.`, 'warn');
       return;
     }

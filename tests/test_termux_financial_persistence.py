@@ -42,18 +42,27 @@ class TermuxFinancialPersistenceTests(unittest.TestCase):
                     if registry.db is not None:
                         registry.db.close()
 
-    def test_browser_sends_settlement_to_server_before_local_fallback(self):
+    def test_browser_persists_settlement_locally_before_background_server_sync(self):
         html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(
             encoding="utf-8"
         )
-        start = html.index("async function recordDemoTradeOutcome")
-        end = html.index("async function finalizeDemoContractSettlement", start)
-        function_source = html[start:end]
-        server_write = function_source.index("apiPost('/api/neural/trade_result'")
-        local_fallback = function_source.index("enqueueDemoTradeResult(payload)")
-        self.assertLess(server_write, local_fallback)
-        self.assertIn("catch(serverError)", function_source)
-        self.assertIn("result.ok!==true", function_source)
+        record_start = html.index("async function recordDemoTradeOutcome")
+        record_end = html.index("async function finalizeDemoContractSettlement", record_start)
+        record_source = html[record_start:record_end]
+        self.assertIn("await enqueueDemoTradeResult(payload)", record_source)
+        self.assertNotIn("apiPost('/api/neural/trade_result'", record_source)
+
+        enqueue_start = html.index("async function enqueueDemoTradeResult")
+        flush_start = html.index("async function flushTradeResultOutbox", enqueue_start)
+        enqueue_source = html[enqueue_start:flush_start]
+        self.assertLess(
+            enqueue_source.index("await saveTradeResultOutbox()"),
+            enqueue_source.index("scheduleTradeOutboxRetry(100)"),
+        )
+
+        flush_end = html.index("async function retryBlockedTradeResults", flush_start)
+        flush_source = html[flush_start:flush_end]
+        self.assertIn("apiPost('/api/neural/trade_result',entry.payload)", flush_source)
 
     def test_dashboard_recognizes_termux_persistent_storage(self):
         html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(
@@ -75,13 +84,14 @@ class TermuxFinancialPersistenceTests(unittest.TestCase):
         self.assertIn("source.symbol||state.symbol", source)
         self.assertIn("meta.direction||meta.type", source)
 
-    def test_failed_settlement_displays_server_and_local_storage_reasons(self):
+    def test_failed_settlement_displays_local_persistence_and_retry_reasons(self):
         html = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(
             encoding="utf-8"
         )
         self.assertIn("state.lastFinancialError", html)
-        self.assertIn("serverStatus?'HTTP '+serverStatus", html)
-        self.assertIn("fila local também recusou a gravação", html)
+        self.assertIn("Não foi possível salvar o resultado na fila financeira local", html)
+        self.assertIn("Falha ao proteger a liquidação localmente", html)
+        self.assertIn("IndexedDB e armazenamento local recusaram a gravação do resultado", html)
         self.assertIn("Liquidação ainda pendente:", html)
 
     def test_backend_includes_safe_database_error_in_settlement_response(self):

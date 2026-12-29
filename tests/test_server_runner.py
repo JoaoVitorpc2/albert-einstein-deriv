@@ -332,7 +332,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.api_post = fake_api_post
         await runner.handle_contract({
             "contract_id": 101,
-            "status": "open",
+            "status": "sold",
             "is_sold": 1,
             "profit": "0.31",
             "buy_price": "0.35",

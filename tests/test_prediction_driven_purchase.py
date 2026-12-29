@@ -364,6 +364,96 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("EV Gate", proposal)
         self.assertNotIn("evReference?.ready", proposal)
 
+    def test_browser_waits_for_new_api_terminal_status_before_recording_a_result(self):
+        settlement_gate = source_block(
+            UI,
+            "function isContractSettled(contract){",
+            "function finiteDerivMoney(value){",
+        )
+        self.assertIn("['won','lost','sold','cancelled'].includes(status)", settlement_gate)
+        # Ignore explanatory comments; verify the executable code does not inspect flags.
+        settlement_code = "\n".join(line.split("//", 1)[0] for line in settlement_gate.splitlines())
+        self.assertNotIn("is_expired", settlement_code)
+        self.assertNotIn("is_sold", settlement_code)
+        self.assertNotIn("'expired'", settlement_code)
+
+    def test_browser_requires_authoritative_profit_and_only_falls_back_for_sold_contracts(self):
+        settlement = source_block(
+            UI,
+            "async function handleContract(c){",
+            "function pauseBot(reason){",
+        )
+        self.assertIn("finiteDerivMoney(c.profit)", settlement)
+        self.assertIn("String(c.status||'').trim().toLowerCase()==='sold'", settlement)
+        self.assertIn("finiteDerivMoney(c.sell_price)", settlement)
+        self.assertIn("if(profit===null)", settlement)
+        self.assertNotIn("Number(c.profit)", settlement)
+        self.assertNotIn("Number(c.sell_price)", settlement)
+
+    def test_browser_persists_settlement_locally_before_background_professor_sync(self):
+        record = source_block(
+            UI,
+            "async function recordDemoTradeOutcome(meta,contractId,profit){",
+            "async function finalizeDemoContractSettlement",
+        )
+        self.assertIn("await enqueueDemoTradeResult(payload)", record)
+        self.assertNotIn("apiPost('/api/neural/trade_result'", record)
+        self.assertIn("sincronização do Professor Einstein segue em segundo plano", record)
+        self.assertLess(
+            record.index("await enqueueDemoTradeResult(payload)"),
+            record.index("return true"),
+        )
+        settlement = source_block(
+            UI,
+            "async function handleContract(c){",
+            "function pauseBot(reason){",
+        )
+        self.assertLess(
+            settlement.index("await recordDemoTradeOutcome"),
+            settlement.index("await finalizeDemoContractSettlement"),
+        )
+
+    def test_browser_audit_does_not_claim_millisecond_precision_from_epoch_seconds(self):
+        render = source_block(
+            UI,
+            "function renderTradeResults(incoming){",
+            "function escapeHtml(s){",
+        )
+        self.assertIn("resolução Deriv: 1 s", render)
+        self.assertNotIn("Math.round(Number(entryToSettlementRaw))+' ms'", render)
+        self.assertNotIn("Math.round(Number(purchaseToSettlementRaw))+' ms'", render)
+
+    def test_worker_uses_new_api_terminal_status_and_tick_exit_time(self):
+        settlement = source_block(
+            RUNNER,
+            "async def handle_contract(self, contract:",
+            "async def main()",
+        )
+        self.assertIn('status in {"won", "lost", "sold", "cancelled"}', settlement)
+        self.assertNotIn('contract.get("is_expired")', settlement)
+        self.assertNotIn('contract.get("is_sold")', settlement)
+        self.assertIn('if profit is None and status == "sold":', settlement)
+        self.assertNotIn('contract.get("date_expiry")', settlement)
+        self.assertIn('contract.get("exit_spot_time")', settlement)
+        self.assertIn('contract.get("sell_time")', settlement)
+
+    def test_browser_uses_official_buy_receipt_identity_and_per_contract_result_stream(self):
+        buy = source_block(
+            UI,
+            "function handleBuy(data){",
+            "function normalizeSettledContractMeta",
+        )
+        subscription = source_block(
+            UI,
+            "function subscribeActiveContract(){",
+            "function send(obj){",
+        )
+        self.assertIn("buy.transaction_id", buy)
+        self.assertIn("transactionId:buy.transaction_id??null", buy)
+        self.assertIn("proposal_open_contract:1", subscription)
+        self.assertIn("contract_id:Number(contractId)", subscription)
+        self.assertIn("subscribe:1", subscription)
+
     def test_cloud_worker_does_not_use_statistical_eligibility_or_ev_as_purchase_veto(self):
         tree = ast.parse(RUNNER)
         methods = [
