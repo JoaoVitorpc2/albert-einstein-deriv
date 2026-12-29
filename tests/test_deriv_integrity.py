@@ -1,0 +1,106 @@
+"""Regression tests for the official Deriv New API execution boundary."""
+from __future__ import annotations
+
+import inspect
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import main
+import server_runner
+
+
+class DerivOfficialApiIntegrityTests(unittest.TestCase):
+    def test_only_official_options_account_type_can_identify_demo(self):
+        demo = {"account_type": "demo"}
+        real = {"account_type": "real", "is_demo": True, "is_virtual": True}
+        legacy_only = {"is_demo": True, "is_virtual": True, "isDemo": True}
+
+        self.assertTrue(main._is_demo_account(demo))
+        self.assertTrue(server_runner.is_demo_account(demo))
+        self.assertFalse(main._is_demo_account(real))
+        self.assertFalse(server_runner.is_demo_account(real))
+        self.assertFalse(main._is_demo_account(legacy_only))
+        self.assertFalse(server_runner.is_demo_account(legacy_only))
+
+    def test_worker_requires_explicit_cadence_valid_engine_authorization(self):
+        authorized = {
+            "cadence_valid": True,
+            "eligible_for_demo_trade": True,
+        }
+        self.assertTrue(server_runner.deriv_trade_is_eligible(authorized))
+        self.assertFalse(server_runner.deriv_trade_is_eligible({
+            "cadence_valid": True,
+            "eligible_for_demo_trade": False,
+        }))
+        self.assertFalse(server_runner.deriv_trade_is_eligible({
+            "cadence_valid": False,
+            "eligible_for_demo_trade": True,
+        }))
+        self.assertFalse(server_runner.deriv_trade_is_eligible({
+            "eligible_for_demo_trade": True,
+        }))
+
+    def test_worker_does_not_enter_purchase_flow_when_engine_denies_trade(self):
+        import asyncio
+
+        async def run_case():
+            runner = object.__new__(server_runner.DemoRunner)
+            await runner.maybe_trade(
+                {
+                    "cadence_valid": True,
+                    "eligible_for_demo_trade": False,
+                    "new_forecast": {"forecast_id": "forecast-denied"},
+                },
+                {
+                    "seq": 1,
+                    "decision": "EVEN",
+                    "eligible": False,
+                },
+            )
+
+        asyncio.run(run_case())
+
+    def test_worker_uses_one_subscribed_ticks_history_request(self):
+        source = inspect.getsource(server_runner.DemoRunner.initialise_stream)
+        self.assertIn('"ticks_history": symbol', source)
+        self.assertIn('"subscribe": 1', source)
+        self.assertNotIn('self.connection.request({\n            "ticks": symbol', source)
+
+    def test_local_panel_uses_one_subscribed_ticks_history_request(self):
+        source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        start = source.index("  function requestFeed(){")
+        end = source.index("\n  function connectSocket", start)
+        request_feed = source[start:end]
+
+        self.assertIn("ticks_history:sym", request_feed)
+        self.assertIn("subscribe:1", request_feed)
+        self.assertNotIn("send({ticks:sym", request_feed)
+
+    def test_local_panel_retains_subscription_id_from_history_response(self):
+        source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        start = source.index("  function onHistory(data){")
+        end = source.index("\n  function requestFeed", start)
+        on_history = source[start:end]
+        self.assertIn("data.subscription?.id", on_history)
+        self.assertIn("state.subscriptionId=data.subscription.id", on_history)
+
+    def test_both_local_purchase_stages_require_engine_eligibility(self):
+        source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+        start = source.index("  function maybeRequestTrade(pred){")
+        end = source.index("\n  async function handleProposal", start)
+        maybe_request = source[start:end]
+        self.assertIn("pred.eligible!==true", maybe_request)
+
+        start = source.index("  async function handleProposal(data){")
+        end = source.index("\n  function handleBuy", start)
+        handle_proposal = source[start:end]
+        self.assertIn("pending.eligible!==true", handle_proposal)
+
+
+if __name__ == "__main__":
+    unittest.main()
