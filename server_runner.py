@@ -176,9 +176,15 @@ def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
 
 
 def is_demo_account(account: dict[str, Any]) -> bool:
-    """Trust only the New Options API account_type enum: demo | real."""
+    """Only active DEMO accounts from the New Options API are eligible for connection."""
     kind = account.get("account_type")
-    return isinstance(kind, str) and kind.strip().lower() == "demo"
+    account_status = account.get("status")
+    return (
+        isinstance(kind, str)
+        and kind.strip().lower() == "demo"
+        and isinstance(account_status, str)
+        and account_status.strip().lower() == "active"
+    )
 
 
 def account_records(body: Any) -> list[dict[str, Any]]:
