@@ -446,7 +446,7 @@
 
       <section class="card">
         <h2>Controle de operações</h2>
-        <div class="switchrow"><input type="checkbox" id="autoTrade"><div><strong>Operar automaticamente na DEMO</strong><span>O worker continua no servidor mesmo com o celular desligado. Começa pausado e exige ativação manual.</span></div></div>
+        <div class="notice" id="autoStatus" role="status" aria-live="polite">O bot começa a operar automaticamente assim que a conta DEMO for conectada e sincronizada.</div>
         <div class="buttons"><button class="stop" id="stopBot" disabled>Parar bot</button><button class="secondary" id="disconnect" disabled>Desconectar</button></div>
         <div class="metrics" style="margin-top:12px">
           <div class="metric"><b id="wins">0</b><small>Vitórias demo</small></div>
@@ -2631,10 +2631,11 @@
     if(!state.autoResumeAfterNeuralRecovery||state.paused||state.manualDisconnect)return false;
     if(state.neuralBlocked||state.neuralRecoveryRunning||state.neuralPendingDigits.length||state.pendingBuyMeta||state.activeContract||state.mode!=="demo"||!state.demoAuth||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
     state.auto=true;
-    $("autoTrade").checked=true;
+    state.pauseReason='';
     state.autoResumeAfterNeuralRecovery=false;
     requestScreenWakeLock();
     $("riskState").textContent="Automático DEMO ativo. Conexão e motor neural sincronizados novamente.";
+    renderAutomationStatus();
     addLog("Motor neural e fluxo DEMO sincronizados. Operação automática retomada.");
     return true;
   }
@@ -2648,8 +2649,8 @@
     state.neuralPendingDigits=[];
     if(autoWasActive&&!state.paused){
       state.auto=true;
-      $("autoTrade").checked=true;
       $("riskState").textContent="AUTOMÁTICO DEMO MANTIDO · recuperando o motor neural; novas entradas ficam bloqueadas até a sincronização.";
+      renderAutomationStatus("Automático DEMO ativo · recuperando sincronização neural; novas entradas aguardam o motor.");
     }
     if(state.pendingProposal){
       state.pendingProposal=null;
@@ -2698,10 +2699,10 @@
           $("neuralGuardian").textContent="Neural Math Guardian: OK · servidor acessível · histórico ressincronizado.";
           $("neuralGuardian").className="notice";
           if(!maybeResumeAutoAfterNeuralSync()){
-            if(!state.autoResumeAfterNeuralRecovery)$("autoTrade").checked=false;
+            renderAutomationStatus();
             addLog(state.autoResumeAfterNeuralRecovery
               ?"Motor neural sincronizado. A automação aguardará a reconexão do fluxo DEMO da Deriv."
-              :"Motor neural sincronizado. Operação automática permanece pausada até ativação do usuário.");
+              :"Motor neural sincronizado, mas a automação segue pausada por uma proteção ativa.");
           }
           return;
         }catch(e){
@@ -3151,16 +3152,33 @@
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.lastTickAgeNoticeAt=0;
-    if(!isReconnect){state.manualDisconnect=false;state.reconnectAttempts=0;state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;$('autoTrade').checked=false;}
+    if(!isReconnect){
+      state.manualDisconnect=false;
+      state.reconnectAttempts=0;
+      state.auto=mode==='demo';
+      state.paused=mode!=='demo';
+      state.pauseReason='';
+      state.autoResumeAfterNeuralRecovery=mode==='demo';
+      state.neuralRecoveryGeneration++;
+      state.neuralRecoveryRunning=false;
+    }
     status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
+    renderAutomationStatus(mode==='demo'?'Conta DEMO autorizada · conexão e sincronização em andamento.':null);
     state.balance=null;state.currency=null;state.balanceRequested=false;state.balanceUpdatedAt=0;state.balanceSubscriptionId=null;renderAccountBalance();
     const ws=new WebSocket(url);state.ws=ws;
     ws.onopen=()=>{
       if(state.ws!==ws)return;
       state.reconnectAttempts=0;state.lastTickAt=Date.now();
       setMode(mode);status(mode==='demo'?'Demo conectada':'Mercado conectado',true);
+      if(mode==='demo'&&!state.paused&&!state.manualDisconnect){
+        state.auto=true;
+        state.autoResumeAfterNeuralRecovery=true;
+        state.pauseReason='';
+        requestScreenWakeLock();
+      }
+      renderAutomationStatus(mode==='demo'?'Conta DEMO conectada · operação automática ativada; aguardando sincronização dos ticks.':null);
       $('stopBot').disabled=false;$('disconnect').disabled=false;
-      addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração.':'Conexão pública estabelecida.'));
+      addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração. Operação automática iniciada.':'Conexão pública estabelecida.'));
       startConnectionKeepalive(ws);
       requestDerivTimeSync();
       requestFeed();
@@ -3330,7 +3348,7 @@
       const closedMode=mode;
       if(closedMode==='demo'&&state.auto&&!state.paused){
         state.autoResumeAfterNeuralRecovery=true;
-        $('autoTrade').checked=true;
+        renderAutomationStatus("Automático DEMO preservado · reconectando à Deriv; entradas aguardam sincronização.");
         state.pendingProposal=null;
         $("riskState").textContent="AUTOMÁTICO DEMO MANTIDO · reconectando a Deriv; nenhuma nova entrada será enviada até a conexão e o histórico estarem prontos.";
         addLog('Fluxo DEMO da Deriv interrompido. O automático foi preservado; novas entradas aguardam reconexão e ressincronização.','warn');
@@ -3411,14 +3429,16 @@
         state.demoAuth={token,appId,accountId};
         state.demoAccountId=accountId;
         state.demoUrl=data.url;
-        state.auto=false;state.paused=false;
+        state.auto=true;state.paused=false;state.pauseReason='';
+        state.autoResumeAfterNeuralRecovery=true;
         await loadMartingaleState(accountId,state.symbol);
         $('apiToken').value='';
         $('demoBox').classList.add('hidden');
-        $('autoTrade').checked=false;$('symbol').disabled=false;
+        $('symbol').disabled=false;
         document.querySelectorAll('.market-tab').forEach(button=>button.disabled=false);
-        $('riskState').textContent='Conta DEMO conectada pelo navegador. Mantenha esta página aberta durante a sessão.';
-        addLog('Worker em nuvem não está habilitado neste serviço. Conexão DEMO aberta pelo navegador; mantenha a página ativa durante o teste.','warn');
+        $('riskState').textContent='Conta DEMO conectada. Operação automática será iniciada assim que o fluxo e o motor neural sincronizarem.';
+        renderAutomationStatus('Conectando à Deriv · o bot vai operar automaticamente quando a sincronização terminar.');
+        addLog('Worker em nuvem não está habilitado neste serviço. Conexão DEMO aberta pelo navegador; operação automática ativada. Mantenha a página ativa durante a sessão.','warn');
         connectSocket(data.url,'demo');
         return;
       }
@@ -3446,17 +3466,17 @@
       state.seenRunnerEventIds=new Set();
       try{localStorage.setItem(SERVER_RUNNER_KEY,JSON.stringify(state.cloudRunner));}
       catch(_){throw new Error('Não foi possível guardar a chave local de controle do worker. Nenhum PAT foi salvo no aparelho.');}
-      state.demoAccountId=accountId;state.mode='demo';state.auto=false;state.paused=true;
+      state.demoAccountId=accountId;state.mode='demo';state.auto=true;state.paused=false;state.pauseReason='';state.autoResumeAfterNeuralRecovery=true;
       state.demoAuth=null;state.demoUrl=null;state.activeContract=null;state.pendingProposal=null;
       state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
       if(state.ws){try{state.ws.close();}catch(_){}state.ws=null;}
       clearConnectionTimers();state.manualDisconnect=false;
       $('apiToken').value='';$('demoBox').classList.add('hidden');
-      $('autoTrade').checked=false;$('symbol').disabled=true;
+      $('symbol').disabled=true;
       document.querySelectorAll('.market-tab').forEach(button=>button.disabled=true);
       $('disconnect').disabled=false;$('stopBot').disabled=false;
       status('Worker DEMO conectando…',false);
-      $('riskState').textContent='Worker em nuvem criado e pausado. Ative o automático somente depois de confirmar que a conexão DEMO está estável.';
+      $('riskState').textContent='Worker DEMO criado com operação automática ativa. As entradas aguardam a confirmação da conexão e do fluxo de ticks.';
       addLog('Sessão DEMO transferida para o servidor. O celular pode ser fechado depois que o worker aparecer como conectado.');
       startServerRunnerPolling();
     }catch(e){addLog(e.message,'warn');}
@@ -3727,7 +3747,8 @@
     const balance=Number(payload.balance);
     if(payload.balance!==null&&payload.balance!==undefined&&Number.isFinite(balance))state.balance=balance;
     state.currency=payload.currency||state.currency;
-    $('autoTrade').checked=state.auto;
+    state.pauseReason=state.auto?'':(payload.last_error||statusLabel||'Execução pausada no worker.');
+    renderAutomationStatus();
     $('symbol').disabled=payload.status!=='STOPPED';
     document.querySelectorAll('.market-tab').forEach(button=>button.disabled=payload.status!=='STOPPED');
     $('disconnect').disabled=payload.status==='STOPPED';
@@ -4356,19 +4377,52 @@
       renderTradeOutboxStatus();
     }
   }
-  function pauseBot(reason){state.paused=true;state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;persistMartingaleState();updateResetPLButton();addLog("BOT PAUSADO POR PROTEÇÃO: "+reason,"warn");$('riskState').textContent="BOT PAUSADO POR PROTEÇÃO: "+reason;}
+  function renderAutomationStatus(message=null){
+    const element=$('autoStatus');
+    if(!element)return;
+    if(message){
+      element.textContent=message;
+      return;
+    }
+    if(state.mode==='demo'&&state.auto&&!state.paused){
+      element.textContent=state.neuralBlocked||state.neuralRecoveryRunning
+        ?'AUTOMÁTICO DEMO ATIVO · recuperando o motor neural; entradas ficam temporariamente protegidas.'
+        :'AUTOMÁTICO DEMO ATIVO · compras seguem as novas previsões válidas, sem precisar ativar nenhuma opção.';
+    }else if(state.mode==='demo'&&state.paused){
+      element.textContent='DEMO CONECTADA · bot pausado por proteção: '+String(state.pauseReason||'verifique o aviso de segurança acima.');
+    }else if(state.mode==='demo'){
+      element.textContent='DEMO CONECTANDO · a operação automática será ativada quando a conexão estiver pronta.';
+    }else{
+      element.textContent='A operação automática começa ao conectar uma conta DEMO. A análise pública não realiza compras.';
+    }
+  }
+  function pauseBot(reason){
+    state.paused=true;
+    state.auto=false;
+    state.pauseReason=String(reason||'Proteção operacional acionada.');
+    state.autoResumeAfterNeuralRecovery=false;
+    releaseScreenWakeLock();
+    state.pendingProposal=null;
+    persistMartingaleState();
+    updateResetPLButton();
+    addLog("BOT PAUSADO POR PROTEÇÃO: "+state.pauseReason,"warn");
+    $('riskState').textContent="BOT PAUSADO POR PROTEÇÃO: "+state.pauseReason;
+    renderAutomationStatus();
+  }
   function disconnectNow(){
     if(state.cloudRunner){
-      controlServerRunner('disconnect').then(()=>{state.auto=false;state.paused=true;$('autoTrade').checked=false;addLog('Desconexão solicitada ao worker. Se houver contrato aberto, ele será acompanhado até a liquidação.');pollServerRunner(true);}).catch(e=>addLog(e.message,'warn'));
+      controlServerRunner('disconnect').then(()=>{state.auto=false;state.paused=true;state.pauseReason='Desconexão solicitada.';renderAutomationStatus();addLog('Desconexão solicitada ao worker. Se houver contrato aberto, ele será acompanhado até a liquidação.');pollServerRunner(true);}).catch(e=>addLog(e.message,'warn'));
       return;
     }
     if(state.activeContract){addLog('Aguarde o contrato demo aberto ser encerrado antes de desconectar.','warn');return;}
     state.manualDisconnect=true;clearConnectionTimers();state.demoAuth=null;
     state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;state.autoResumeAfterNeuralRecovery=false;
-    state.auto=false;releaseScreenWakeLock();$('autoTrade').checked=false;
+    state.auto=false;
+    state.pauseReason='Desconectado manualmente.';
+    releaseScreenWakeLock();
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     setMode('off');status('Desconectado',false);$('disconnect').disabled=true;$('stopBot').disabled=true;
-    state.pendingProposal=null;state.activeContract=null;updateResetPLButton();
+    state.pendingProposal=null;state.activeContract=null;updateResetPLButton();renderAutomationStatus();
   }
   async function switchSymbol(){
     if(state.cloudRunner){$('symbol').value=state.symbol;addLog('Desconecte o worker antes de mudar o ativo. Cada sessão do servidor fica vinculada a um único ativo.','warn');return;}
@@ -4433,23 +4487,22 @@
   });
   window.addEventListener('focus',()=>scheduleTradeOutboxRetry(0));
   $('stopBot').addEventListener('click',()=>{
-    if(state.cloudRunner){controlServerRunner('pause').then(()=>{state.auto=false;state.paused=true;$('autoTrade').checked=false;addLog('Comando de pausa enviado ao worker. Contrato já aberto será acompanhado até o fim.');pollServerRunner(true);}).catch(e=>addLog(e.message,'warn'));return;}
-    state.auto=false;state.autoResumeAfterNeuralRecovery=false;state.paused=true;releaseScreenWakeLock();state.pendingProposal=null;$('autoTrade').checked=false;addLog('Bot pausado pelo usuário.');$('riskState').textContent='Bot pausado manualmente.';
-  });
-  $('autoTrade').addEventListener('change',(e)=>{
     if(state.cloudRunner){
-      const action=e.target.checked?'start':'pause';
-      controlServerRunner(action).then(data=>{state.auto=action==='start';state.paused=!state.auto;addLog(data.message||'Comando enviado ao worker.');pollServerRunner(true);}).catch(error=>{e.target.checked=!e.target.checked;addLog(error.message,'warn');});
+      controlServerRunner('pause').then(data=>{
+        state.auto=false;state.paused=true;state.pauseReason='Pausado manualmente.';
+        renderAutomationStatus();addLog('Comando de pausa enviado ao worker. Contrato já aberto será acompanhado até o fim.');pollServerRunner(true);
+      }).catch(e=>addLog(e.message,'warn'));
       return;
     }
-    if(e.target.checked){
-      if(state.mode!=='demo'){e.target.checked=false;addLog('Para operar, conecte primeiro uma conta demo.','warn');return;}
-      if(!state.tradeOutboxReady||state.tradeOutboxStorage==='unavailable'){e.target.checked=false;state.auto=false;addLog('A fila financeira ainda não tem armazenamento disponível. Resolva o armazenamento antes de ativar operações.','warn');return;}
-      if(state.pendingSettlement){e.target.checked=false;state.auto=false;addLog('Existe uma liquidação pendente de gravação. Salve o resultado antes de ativar novas operações.','warn');return;}
-      if(state.martingalePersistenceBlocked){e.target.checked=false;state.auto=false;addLog('O estado do martingale não está protegido no navegador. Corrija o armazenamento antes de ativar operações.','warn');return;}
-      if(state.neuralBlocked||state.neuralRecoveryRunning){state.paused=false;state.autoResumeAfterNeuralRecovery=!!state.demoAuth;state.auto=false;addLog('Ativação registrada. O bot só começará a operar depois da recuperação e sincronização do motor neural.','warn');return;}
-      state.paused=false;state.auto=true;requestScreenWakeLock();$('riskState').textContent=`Operação automática DEMO ativa: direção conforme previsão combinada, martingale ${MAX_MARTINGALE_LEVELS===0?'desativado':`${MARTINGALE_MULTIPLIER.toFixed(2)}x até ${MAX_MARTINGALE_LEVELS===Infinity?'sem limite':MAX_MARTINGALE_LEVELS+' nível(is)'}`}, limite de perda da sessão e trava por saldo.`;addLog('Operação automática DEMO ativada: as entradas seguem o sinal final dos agentes; a votação 4/6 é usada somente para formar a previsão.');
-    }else{state.auto=false;state.autoResumeAfterNeuralRecovery=false;releaseScreenWakeLock();addLog('Operação automática desativada.');}
+    state.auto=false;
+    state.autoResumeAfterNeuralRecovery=false;
+    state.paused=true;
+    state.pauseReason='Pausado manualmente.';
+    releaseScreenWakeLock();
+    state.pendingProposal=null;
+    renderAutomationStatus();
+    addLog('Bot pausado manualmente.');
+    $('riskState').textContent='Bot pausado manualmente.';
   });
   const marketNames={R_10:"Volatility 10 Index",R_25:"Volatility 25 Index",R_50:"Volatility 50 Index",R_75:"Volatility 75 Index",R_100:"Volatility 100 Index"};
   function updateMarketName(){
@@ -4482,13 +4535,12 @@
     const message="Zerar o P/L acumulado desta sessão?\n\nIsso NÃO altera o saldo da conta Deriv, nem apaga contratos, vitórias/derrotas, pesos, previsões ou a memória financeira do Professor Einstein. O nível atual do martingale também será mantido.\n\nA contagem do limite de perda baseado no P/L desta sessão começará do zero. O bot ficará pausado para você iniciar uma nova sessão manualmente.";
     if(!window.confirm(message))return;
     const wasAuto=state.auto;
-    state.auto=false;state.paused=true;state.autoResumeAfterNeuralRecovery=false;
-    releaseScreenWakeLock();$("autoTrade").checked=false;
     state.session.pl=0;
     persistMartingaleState();
     renderStats();
-    $("riskState").textContent="P/L da sessão zerado. O histórico financeiro e a conta Deriv permanecem intactos; revise o limite de perda antes de reativar o automático.";
-    addLog("P/L da sessão zerado manualmente. Saldo da Deriv e histórico do Professor Einstein preservados."+(wasAuto?" O automático foi pausado.":""));
+    $("riskState").textContent="P/L da sessão zerado. O histórico financeiro e a conta Deriv permanecem intactos; a operação automática continua no estado anterior.";
+    renderAutomationStatus();
+    addLog("P/L da sessão zerado manualmente. Saldo da Deriv e histórico do Professor Einstein preservados."+(wasAuto?" A operação automática foi mantida.":""));
     updateResetPLButton();
   }
   $("resetSessionPL").addEventListener("click",resetSessionProfit);
