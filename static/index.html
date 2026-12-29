@@ -2178,10 +2178,14 @@
         const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
         const when=formatSaoPauloDateTime(forecastSourceEpoch(item));
         const tickClock=item.tick_clock||item.audit?.tick_clock||{};
-        const tickAgeRaw=tickClock.tick_age_ms;
-        const tickAgeMs=tickAgeRaw===null||tickAgeRaw===undefined?null:Number(tickAgeRaw);
-        const tickAgeNote=tickAgeMs!==null&&Number.isFinite(tickAgeMs)
-          ?' · idade no servidor '+Math.round(tickAgeMs)+' ms':'';
+        const tickClockNotes=[];
+        const tickAgeMs=tickClock.tick_age_ms===null||tickClock.tick_age_ms===undefined?null:Number(tickClock.tick_age_ms);
+        const neuralQueueMs=tickClock.neural_queue_delay_ms===null||tickClock.neural_queue_delay_ms===undefined?null:Number(tickClock.neural_queue_delay_ms);
+        const forecastReadyMs=tickClock.forecast_ready_lag_ms===null||tickClock.forecast_ready_lag_ms===undefined?null:Number(tickClock.forecast_ready_lag_ms);
+        if(tickAgeMs!==null&&Number.isFinite(tickAgeMs))tickClockNotes.push('idade do tick '+Math.round(tickAgeMs)+' ms');
+        if(neuralQueueMs!==null&&Number.isFinite(neuralQueueMs))tickClockNotes.push('fila neural '+Math.round(neuralQueueMs)+' ms');
+        if(forecastReadyMs!==null&&Number.isFinite(forecastReadyMs))tickClockNotes.push('previsão pronta '+Math.round(forecastReadyMs)+' ms');
+        const tickAgeNote=tickClockNotes.length?' · '+tickClockNotes.join(' · '):'';
         const liveSource=item.timestamp_source==='DERIV_LIVE_TICK';
         const sourceLabel=liveSource?'DERIV AO VIVO':'ORIGEM ANTIGA NÃO VERIFICADA';
         let result='PENDENTE',klass='muted';
@@ -2657,6 +2661,7 @@
         const derivTickIntervalMs=tick&&Number.isFinite(tick.intervalMs)?tick.intervalMs:null;
         const tickReceivedMonotonic=tick&&Number.isFinite(tick.receivedMonotonic)?Number(tick.receivedMonotonic):null;
         const tickClock=tick&&tick.tickClock&&typeof tick.tickClock==='object'?tick.tickClock:{};
+        const neuralQueueDelayMs=tickReceivedMonotonic!==null?Math.max(0,performance.now()-tickReceivedMonotonic):null;
         const tickIdentity=String(tick?.tickIdentity||'');
         const tickSource=String(tick?.tickSource||'');
         if(!Number.isInteger(digit)||digit<0||digit>9)continue;
@@ -2676,7 +2681,8 @@
           deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
           tick_age_ms:tickClock.tick_age_ms??null,
           local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
-          clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null
+          clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
+          neural_queue_delay_ms:neuralQueueDelayMs
         });
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
@@ -2714,11 +2720,18 @@
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         state.neuralResult=result;
         const latestCreatedForecast=result.new_forecast||null;
+        const forecastReadyLagMs=tickReceivedMonotonic!==null?Math.max(0,performance.now()-tickReceivedMonotonic):null;
+        const forecastTickClock={
+          ...(result.tick_clock||tickClock),
+          neural_queue_delay_ms:neuralQueueDelayMs,
+          forecast_ready_lag_ms:forecastReadyLagMs
+        };
+        if(latestCreatedForecast&&typeof latestCreatedForecast==='object')latestCreatedForecast.tick_clock=forecastTickClock;
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           symbol,
           derivEpoch,
-          tickClock:result.tick_clock||tickClock,
+          tickClock:forecastTickClock,
           derivTickId:result.deriv_tick_id||tickIdentity,
           tickSource:result.tick_source||tickSource,
           derivTickIntervalMs,
