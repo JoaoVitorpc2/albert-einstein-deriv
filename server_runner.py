@@ -1072,6 +1072,8 @@ class DemoRunner:
             "votesFor": votes_for,
             "predictionSeq": prediction_seq,
             "predictionEpoch": prediction_epoch,
+            "derivTickId": result.get("deriv_tick_id"),
+            "tickIntervalMs": result.get("cadence_interval_ms"),
             "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
         }
 
@@ -1275,7 +1277,8 @@ class DemoRunner:
         contract_id = str(buy["contract_id"])
         actual_stake = finite_number(buy.get("buy_price"))
         payout = finite_number(buy.get("payout"))
-        purchase_epoch = finite_number(buy.get("purchase_time")) or finite_number(buy.get("start_time")) or prediction_epoch
+        purchase_epoch = finite_number(buy.get("purchase_time"))
+        contract_start_epoch = finite_number(buy.get("start_time"))
         buy_subscription = purchased.get("subscription")
         buy_subscription_id = (
             str(buy_subscription.get("id"))
@@ -1285,6 +1288,7 @@ class DemoRunner:
         meta["askPrice"] = actual_stake if actual_stake is not None else amount
         meta["payout"] = payout
         meta["purchaseEpoch"] = purchase_epoch
+        meta["contractStartEpoch"] = contract_start_epoch
         if buy_subscription_id:
             meta["subscriptionId"] = buy_subscription_id
         pending_requests.pop(str(prediction_seq), None)
@@ -1308,6 +1312,9 @@ class DemoRunner:
             votes_for=votes_for,
             prediction_epoch=prediction_epoch,
             purchase_epoch=purchase_epoch,
+            proposal_spot_epoch=meta.get("proposalSpotEpoch"),
+            contract_start_epoch=contract_start_epoch,
+            deriv_tick_id=meta.get("derivTickId"),
             event_at=purchase_epoch,
             timing=meta.get("timing"),
         )
@@ -1397,11 +1404,9 @@ class DemoRunner:
             await self._pause_on_server()
             return
         direction = str(meta.get("direction") or ("EVEN" if meta.get("type") == "DIGITEVEN" else "ODD"))
-        entry_epoch = (
-            finite_number(contract.get("entry_spot_time"))
-            or finite_number(meta.get("predictionEpoch"))
-            or finite_number(meta.get("purchaseEpoch"))
-        )
+        # Nunca substituir o horário efetivo de entrada por previsão/compra.
+        # Se a Deriv não enviar entry_spot_time, registrar ausência para auditoria.
+        entry_epoch = finite_number(contract.get("entry_spot_time"))
         # Para contratos por tick, date_expiry não é aplicável; prefira o epoch
         # real de saída e, em venda antecipada, o timestamp de venda.
         settled_epoch = (
@@ -1421,6 +1426,11 @@ class DemoRunner:
             "ask_price": meta.get("askPrice"),
             "payout": meta.get("payout"),
             "votes_for": meta.get("votesFor"),
+            "prediction_epoch": meta.get("predictionEpoch"),
+            "purchase_epoch": meta.get("purchaseEpoch"),
+            "proposal_spot_epoch": meta.get("proposalSpotEpoch"),
+            "deriv_tick_id": meta.get("derivTickId"),
+            "tick_source": "worker_live_subscription",
             "entry_epoch": entry_epoch,
             "settled_epoch": settled_epoch,
         }
