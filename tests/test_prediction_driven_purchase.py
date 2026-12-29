@@ -371,9 +371,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function finiteDerivMoney(value){",
         )
         self.assertIn("['won','lost','sold','cancelled'].includes(status)", settlement_gate)
-        self.assertNotIn("is_expired", settlement_gate)
-        self.assertNotIn("is_sold", settlement_gate)
-        self.assertNotIn("'expired'", settlement_gate)
+        # Ignore explanatory comments; verify the executable code does not inspect flags.
+        settlement_code = "\n".join(line.split("//", 1)[0] for line in settlement_gate.splitlines())
+        self.assertNotIn("is_expired", settlement_code)
+        self.assertNotIn("is_sold", settlement_code)
+        self.assertNotIn("'expired'", settlement_code)
 
     def test_browser_requires_authoritative_profit_and_only_falls_back_for_sold_contracts(self):
         settlement = source_block(
