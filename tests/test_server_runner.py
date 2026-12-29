@@ -136,9 +136,14 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         runner.api_post = fake_api_post
         await runner.maybe_trade(
-            {"cadence_valid": True, "new_forecast": {"forecast_id": "forecast-12"}},
+            {
+                "cadence_valid": True,
+                "eligible_for_demo_trade": True,
+                "new_forecast": {"forecast_id": "forecast-12"},
+            },
             {
                 "seq": 12,
+                "eligible": True,
                 "derivEpoch": 1700000000,
                 "decision": "EVEN",
                 "receiveCounter": 44,
@@ -197,9 +202,14 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         runner.api_post = fake_api_post
         await runner.maybe_trade(
-            {"cadence_valid": True, "new_forecast": {"forecast_id": "forecast-stale"}},
+            {
+                "cadence_valid": True,
+                "eligible_for_demo_trade": True,
+                "new_forecast": {"forecast_id": "forecast-stale"},
+            },
             {
                 "seq": 12,
+                "eligible": True,
                 "derivEpoch": 1700000000,
                 "decision": "ODD",
                 "receiveCounter": 44,
@@ -411,10 +421,11 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertEqual(restored["eventSeq"], 4)
         self.assertEqual(len(restored["events"]), 1)
 
-    def test_demo_detection_does_not_accept_real_account(self):
-        self.assertTrue(is_demo_account({"account_type": "demo"}))
-        self.assertTrue(is_demo_account({"is_virtual": True}))
-        self.assertFalse(is_demo_account({"account_type": "real"}))
+    def test_demo_detection_requires_official_active_demo_fields(self):
+        self.assertTrue(is_demo_account({"account_type": "demo", "status": "active"}))
+        self.assertFalse(is_demo_account({"account_type": "demo", "status": "inactive"}))
+        self.assertFalse(is_demo_account({"is_virtual": True}))
+        self.assertFalse(is_demo_account({"account_type": "real", "status": "active"}))
         self.assertFalse(is_demo_account({"account_id": "CR123456"}))
 
 

@@ -526,17 +526,14 @@ def _account_records(body: Any) -> list[dict[str, Any]]:
 
 
 def _is_demo_account(account: dict[str, Any]) -> bool:
-    account_type = str(
-        account.get("account_type")
-        or account.get("type")
-        or account.get("accountType")
-        or ""
-    ).strip().lower()
+    """Only active DEMO accounts from the New Options API are eligible for connection."""
+    account_type = account.get("account_type")
+    account_status = account.get("status")
     return (
-        account_type == "demo"
-        or account.get("is_demo") is True
-        or account.get("is_virtual") is True
-        or account.get("isDemo") is True
+        isinstance(account_type, str)
+        and account_type.strip().lower() == "demo"
+        and isinstance(account_status, str)
+        and account_status.strip().lower() == "active"
     )
 
 
