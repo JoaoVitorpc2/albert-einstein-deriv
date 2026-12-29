@@ -5768,11 +5768,13 @@ def neural_tick(
                 source_forecast["created_at"] = source_epoch
                 source_forecast["deriv_tick_id"] = source_tick_id
                 source_forecast["tick_source"] = tick_source
+                source_forecast["timestamp_source"] = 'DERIV_LIVE_TICK'
                 source_audit = source_forecast.get("audit")
                 if isinstance(source_audit, dict):
                     source_audit["deriv_epoch"] = source_epoch
                     source_audit["deriv_tick_id"] = source_tick_id
                     source_audit["tick_source"] = tick_source
+                    source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ArithmeticError, OverflowError) as exc:
