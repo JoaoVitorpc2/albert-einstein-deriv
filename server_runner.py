@@ -493,6 +493,40 @@ class DemoRunner:
         state["events"] = events[-200:]
         return event
 
+    def _record_tick_audit(
+        self,
+        *,
+        seq: int,
+        epoch: int | float | None,
+        tick_id: str | None,
+        status: str,
+        reason_code: str,
+        reason: str,
+        decision: str | None = None,
+        forecast_id: str | None = None,
+        interval_ms: float | None = None,
+        active_contracts: int | None = None,
+        pending_buys: int | None = None,
+        timing: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Registra o destino de cada tick recebido sem alterar a política de entrada."""
+        return self.record_event(
+            "TICK_AUDIT",
+            f"Tick #{seq} · {status} · {reason}",
+            seq=int(seq),
+            tick_epoch=epoch,
+            deriv_tick_id=tick_id,
+            status=status,
+            reason_code=reason_code,
+            decision=decision,
+            forecast_id=forecast_id,
+            interval_ms=interval_ms,
+            active_contracts=active_contracts,
+            pending_buys=pending_buys,
+            timing=timing if isinstance(timing, dict) else None,
+            event_at=epoch,
+        )
+
     async def connect_and_run(self) -> None:
         reconnect_delay = 2.0
         while not self.shutdown_requested:
@@ -855,11 +889,33 @@ class DemoRunner:
             or not isinstance(result.get("new_forecast"), dict)
             or not result["new_forecast"].get("forecast_id")
         ):
-            # O backend já resolveu a previsão anterior com este tick real.
-            # Este tick irregular não gera sinal visível, telemetria de previsão ou compra.
+            # O tick continua sendo registrado mesmo quando a cadência ou o
+            # contexto neural não autorizam uma previsão operacional.
             worker_state = self.session.setdefault("state", self.state_defaults())
             worker_state["lastPrediction"] = None
-            await self.update("RUNNING")
+            reason = str(
+                result.get("trade_block_reason")
+                or "O backend não criou uma previsão executável para este tick."
+            )[:180]
+            cadence_ok = result.get("cadence_valid") is True
+            self._record_tick_audit(
+                seq=self.seq,
+                epoch=deriv_epoch,
+                tick_id=tick_id,
+                status="NÃO OPERADO",
+                reason_code="forecast_not_created" if cadence_ok else "invalid_tick_cadence",
+                reason=reason,
+                interval_ms=tick_interval_ms,
+                active_contracts=len(self.active_contracts),
+                pending_buys=len(worker_state.get("pendingBuyRequests", {}))
+                    if isinstance(worker_state.get("pendingBuyRequests"), dict) else 0,
+                timing={
+                    "queue_wait_ms": round(queue_wait_ms, 2),
+                    "worker_arrival_interval_ms": arrival_interval_ms,
+                    "worker_processing_ms": round((time.perf_counter() - received_monotonic) * 1000.0, 2),
+                },
+            )
+            await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
             return
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
@@ -939,28 +995,76 @@ class DemoRunner:
         # O detalhe de latência de cada previsão segue pelo canal WebSocket ao painel.
         pending_buy_requests = state.get("pendingBuyRequests", {})
         pending_buy_count = len(pending_buy_requests) if isinstance(pending_buy_requests, dict) else 0
-        if (
+        entry_reason_code = ""
+        entry_reason = ""
+        dispatch_allowed = (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
             and deriv_trade_is_eligible(result)
             and not state.get("buyUncertain")
-        ):
-            if (
-                len(self.trade_tasks) < MAX_PENDING_TRADE_TASKS
-                and len(self.active_contracts) + pending_buy_count < MAX_ACTIVE_CONTRACTS
-            ):
-                task = asyncio.create_task(self.maybe_trade(result, prediction))
-                self.trade_tasks[self.seq] = task
-                task.add_done_callback(self._observe_trade_task)
-            else:
+            and bool(self.settings().get("enabled", True))
+        )
+        if self.desired_state != "RUNNING":
+            entry_reason_code = "automation_paused"
+            entry_reason = "Automação pausada; o tick foi analisado, mas nenhuma proposta foi enviada."
+        elif state.get("buyUncertain"):
+            entry_reason_code = "buy_confirmation_uncertain"
+            entry_reason = "Existe uma compra sem confirmação; revisão da conta necessária antes de novas entradas."
+        elif not bool(self.settings().get("enabled", True)):
+            entry_reason_code = "worker_trading_disabled"
+            entry_reason = "Execução do worker desativada nas configurações."
+        elif decision not in ("EVEN", "ODD") or not deriv_trade_is_eligible(result):
+            entry_reason_code = "signal_not_eligible"
+            entry_reason = str(result.get("trade_block_reason") or f"Previsão {decision}; somente PAR/ÍMPAR elegível gera proposta.")[:180]
+        elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:
+            entry_reason_code = "pending_proposal_capacity"
+            entry_reason = "Fila de propostas pendentes atingiu o limite de segurança."
+        elif len(self.active_contracts) + pending_buy_count >= MAX_ACTIVE_CONTRACTS:
+            entry_reason_code = "open_contract_capacity"
+            entry_reason = "Limite de contratos abertos e compras pendentes atingido."
+        if dispatch_allowed and not entry_reason_code:
+            self._record_tick_audit(
+                seq=self.seq,
+                epoch=deriv_epoch,
+                tick_id=tick_id,
+                status="ENTRADA ELEGÍVEL",
+                reason_code="proposal_task_started",
+                reason="Previsão elegível; verificação da janela do tick e cotação iniciadas.",
+                decision=decision,
+                forecast_id=forecast_id,
+                interval_ms=tick_interval_ms,
+                active_contracts=len(self.active_contracts),
+                pending_buys=pending_buy_count,
+                timing=telemetry,
+            )
+            task = asyncio.create_task(self.maybe_trade(result, prediction))
+            self.trade_tasks[self.seq] = task
+            task.add_done_callback(self._observe_trade_task)
+        else:
+            self._record_tick_audit(
+                seq=self.seq,
+                epoch=deriv_epoch,
+                tick_id=tick_id,
+                status="NÃO OPERADO",
+                reason_code=entry_reason_code or "entry_not_dispatched",
+                reason=entry_reason or "A entrada não passou pelos controles de execução.",
+                decision=decision,
+                forecast_id=forecast_id,
+                interval_ms=tick_interval_ms,
+                active_contracts=len(self.active_contracts),
+                pending_buys=pending_buy_count,
+                timing=telemetry,
+            )
+            if entry_reason_code in {"pending_proposal_capacity", "open_contract_capacity"}:
                 self.record_event(
                     "ENTRY_SKIPPED",
-                    "Fila de entradas ou contratos atingiu o limite de segurança; este tick não será negociado atrasado.",
+                    f"Entrada não enviada no tick #{self.seq}: {entry_reason}",
                     seq=self.seq,
                     forecast_id=forecast_id,
-                    event_at=deriv_epoch,
+                    reason_code=entry_reason_code,
                     active_contracts=len(self.active_contracts),
                     pending_buys=pending_buy_count,
+                    event_at=deriv_epoch,
                 )
         # A análise dos ticks continua serial; as compras e liquidações têm
         # tarefas independentes vinculadas ao forecast/tick de origem.
@@ -986,6 +1090,7 @@ class DemoRunner:
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
         """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
+        prediction_epoch = finite_number(prediction.get("derivEpoch"))
         if (
             not deriv_trade_is_eligible(result)
             or prediction.get("eligible") is not True
@@ -993,6 +1098,14 @@ class DemoRunner:
             or prediction_seq <= 0
             or prediction.get("decision") not in ("EVEN", "ODD")
         ):
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: previsão deixou de ser elegível antes da proposta.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="prediction_not_eligible",
+                event_at=prediction_epoch,
+            )
             return
         if (
             self.seq != prediction_seq
@@ -1000,18 +1113,65 @@ class DemoRunner:
                 != self.latest_received_tick_counter
             or self.desired_state != "RUNNING"
         ):
+            reason_code = (
+                "tick_superseded_before_proposal" if self.seq != prediction_seq
+                or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
+                    != self.latest_received_tick_counter
+                else "automation_paused_before_proposal"
+            )
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: " + (
+                    "um tick mais recente chegou antes da cotação."
+                    if reason_code == "tick_superseded_before_proposal"
+                    else "a automação deixou de estar RUNNING."
+                ),
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code=reason_code,
+                current_seq=self.seq,
+                receive_counter=int(prediction.get("receiveCounter", 0) or 0),
+                latest_receive_counter=self.latest_received_tick_counter,
+                event_at=prediction_epoch,
+            )
             return
 
         state = self.session["state"]
         if state.get("buyUncertain") or not bool(self.settings().get("enabled", True)):
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: confirmação de compra incerta ou execução desativada.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("ForecastId") or prediction.get("forecastId"),
+                reason_code="buy_uncertain_or_disabled",
+                event_at=prediction_epoch,
+            )
             return
         pending_requests = state.setdefault("pendingBuyRequests", {})
         if not isinstance(pending_requests, dict):
             pending_requests = {}
             state["pendingBuyRequests"] = pending_requests
         if prediction_seq <= int(state.get("lastTradeSeq", -100000)):
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: a sequência deste tick já foi processada.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="duplicate_trade_sequence",
+                event_at=prediction_epoch,
+            )
             return
         if len(self.active_contracts) + len(pending_requests) >= MAX_ACTIVE_CONTRACTS:
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: limite de contratos abertos e compras pendentes atingido.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="open_contract_capacity",
+                active_contracts=len(self.active_contracts),
+                pending_buys=len(pending_requests),
+                event_at=prediction_epoch,
+            )
             return
 
         stake_base = finite_number(self.settings().get("stake"))
@@ -1054,8 +1214,26 @@ class DemoRunner:
             await self._pause_on_server()
             return
         if self.balance is None:
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: aguardando saldo confirmado pela Deriv.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="balance_pending",
+                event_at=prediction_epoch,
+            )
             return
         if amount > self.balance:
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada bloqueada: saldo DEMO insuficiente para a próxima stake.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="insufficient_balance",
+                required_stake=amount,
+                available_balance=self.balance,
+                event_at=prediction_epoch,
+            )
             await self.update("PAUSED", error="Saldo DEMO insuficiente para a próxima stake.")
             await self._pause_on_server()
             return
@@ -1105,30 +1283,45 @@ class DemoRunner:
             prediction.get("receiveCounter", self.latest_received_tick_counter)
         )
 
-        def signal_is_current() -> bool:
+        def signal_currentness() -> tuple[bool, str, float | None, float | None]:
             received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
             interval_ms_value = finite_number(prediction.get("tickIntervalMs"))
             if received_monotonic_value is None or interval_ms_value is None or interval_ms_value <= 0:
-                return False
+                return False, "invalid_tick_clock", None, None
             signal_age_ms = max(0.0, (time.perf_counter() - received_monotonic_value) * 1000.0)
             execution_window_ms = min(
                 MAX_EXECUTABLE_TICK_AGE_MS,
                 interval_ms_value * EXECUTABLE_TICK_AGE_RATIO,
             )
-            return (
-                self.desired_state == "RUNNING"
-                and self.seq == prediction_seq
-                and expected_receive_counter == self.latest_received_tick_counter
-                and signal_age_ms < execution_window_ms
-            )
+            if self.desired_state != "RUNNING":
+                return False, "automation_paused", signal_age_ms, execution_window_ms
+            if self.seq != prediction_seq or expected_receive_counter != self.latest_received_tick_counter:
+                return False, "tick_superseded_before_proposal", signal_age_ms, execution_window_ms
+            if signal_age_ms >= execution_window_ms:
+                return False, "tick_expired_before_proposal", signal_age_ms, execution_window_ms
+            return True, "current", signal_age_ms, execution_window_ms
 
-        if not signal_is_current():
+        def signal_is_current() -> bool:
+            return signal_currentness()[0]
+
+        initial_current, initial_reason, initial_age_ms, execution_window_ms = signal_currentness()
+        if not initial_current:
             pending_requests.pop(str(prediction_seq), None)
+            explanation = (
+                "um tick mais recente chegou antes da proposta"
+                if initial_reason == "tick_superseded_before_proposal"
+                else "a janela segura do tick expirou antes da proposta"
+                if initial_reason == "tick_expired_before_proposal"
+                else "o relógio do tick ou o estado da automação ficou inválido"
+            )
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Sinal descartado antes da cotação: chegou um tick mais recente ou expirou a janela segura do tick de origem.",
+                "Sinal descartado antes da cotação: " + explanation + ".",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                reason_code=initial_reason,
+                signal_age_ms=initial_age_ms,
+                execution_window_ms=execution_window_ms,
                 timing=meta.get("timing"),
                 event_at=prediction_epoch,
             )
@@ -1136,6 +1329,10 @@ class DemoRunner:
             return
 
         buy_sent = False
+        phase = "proposal"
+        proposal_started_monotonic = time.perf_counter()
+        proposal_latency_ms: float | None = None
+        buy_started_monotonic: float | None = None
         try:
             proposed = await self.connection.request({
                 "proposal": 1,
@@ -1151,6 +1348,8 @@ class DemoRunner:
             proposal_id = proposal.get("id") if isinstance(proposal, dict) else None
             proposal_spot_time = finite_number(proposal.get("spot_time")) if isinstance(proposal, dict) else None
             ask_price = finite_number(proposal.get("ask_price")) if isinstance(proposal, dict) else None
+            proposal_latency_ms = (time.perf_counter() - proposal_started_monotonic) * 1000.0
+            meta["proposalLatencyMs"] = round(proposal_latency_ms, 2)
             if not proposal_id or proposal_spot_time is None or ask_price is None or ask_price <= 0:
                 raise RunnerError("A Deriv retornou proposta sem id, spot_time ou ask_price válido.")
             meta["proposalId"] = str(proposal_id)
@@ -1164,25 +1363,36 @@ class DemoRunner:
                     "Proposta descartada: spot_time não corresponde ao tick que originou a previsão.",
                     seq=prediction_seq,
                     forecast_id=meta.get("forecastId"),
+                    reason_code="proposal_spot_time_mismatch",
                     proposal_spot_time=proposal_spot_time,
                     prediction_epoch=prediction_epoch,
+                    proposal_latency_ms=round(proposal_latency_ms, 2) if proposal_latency_ms is not None else None,
+                    timing=meta.get("timing"),
                     event_at=prediction_epoch,
                 )
                 await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
                 return
-            if not signal_is_current():
+            current_after_proposal, late_reason, age_after_proposal_ms, execution_window_ms = signal_currentness()
+            if not current_after_proposal:
                 pending_requests.pop(str(prediction_seq), None)
                 self.record_event(
-                    "ENTRY_SKIPPED",
-                    "Proposta recebida após um tick mais recente ou depois da janela segura; compra não enviada.",
+                    "PROPOSAL_DELAYED",
+                    "Cotação recebida tarde; compra cancelada para não executar em um tick posterior.",
                     seq=prediction_seq,
-                    forecast_id=meta.get("forecastId"),
+                    forecast_id=meta.get("ForecastId") or meta.get("forecastId"),
+                    reason_code=late_reason,
                     proposal_spot_time=proposal_spot_time,
+                    proposal_latency_ms=round(proposal_latency_ms, 2) if proposal_latency_ms is not None else None,
+                    signal_age_ms=age_after_proposal_ms,
+                    execution_window_ms=execution_window_ms,
+                    timing=meta.get("timing"),
                     event_at=prediction_epoch,
                 )
                 await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
                 return
             # Só compra pelo ID da proposta que confirmou o spot_time do tick.
+            phase = "buy"
+            buy_started_monotonic = time.perf_counter()
             buy_sent = True
             purchased = await self.connection.request({
                 "buy": str(proposal_id),
@@ -1195,18 +1405,38 @@ class DemoRunner:
                 bool(item.get("uncertain"))
                 for item in pending_requests.values() if isinstance(item, dict)
             )
-            self.record_event(
-                "ENTRY_REJECTED",
-                "A Deriv recusou a proposta/compra: " + exc.message,
-                seq=prediction_seq,
-                forecast_id=meta.get("forecastId"),
-                error_code=exc.code,
-                timing=meta.get("timing"),
-                event_at=prediction_epoch,
-            )
+            if phase == "proposal":
+                self.record_event(
+                    "PROPOSAL_REJECTED",
+                    "A Deriv recusou a solicitação de cotação: " + exc.message,
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    reason_code="deriv_proposal_rejected",
+                    error_code=exc.code,
+                    proposal_latency_ms=(
+                        round((time.perf_counter() - proposal_started_monotonic) * 1000.0, 2)
+                    ),
+                    timing=meta.get("timing"),
+                    event_at=prediction_epoch,
+                )
+            else:
+                self.record_event(
+                    "ENTRY_REJECTED",
+                    "A Deriv recusou a compra: " + exc.message,
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    reason_code="deriv_buy_rejected",
+                    error_code=exc.code,
+                    buy_latency_ms=(
+                        round((time.perf_counter() - buy_started_monotonic) * 1000.0, 2)
+                        if buy_started_monotonic is not None else None
+                    ),
+                    timing=meta.get("timing"),
+                    event_at=prediction_epoch,
+                )
             await self.update(
                 "CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING",
-                error="A Deriv recusou uma entrada.",
+                error="A Deriv recusou uma etapa da entrada.",
             )
             return
         except Exception as exc:
@@ -1218,12 +1448,16 @@ class DemoRunner:
                     bool(item.get("uncertain"))
                     for item in pending_requests.values() if isinstance(item, dict)
                 )
+                proposal_latency_ms = (time.perf_counter() - proposal_started_monotonic) * 1000.0
+                proposal_event_type = "PROPOSAL_DELAYED" if isinstance(exc, TimeoutError) else "PROPOSAL_UNCONFIRMED"
                 self.record_event(
-                    "PROPOSAL_UNCONFIRMED",
+                    proposal_event_type,
                     "A cotação não foi confirmada; nenhum buy foi enviado à Deriv.",
                     seq=prediction_seq,
                     forecast_id=meta.get("forecastId"),
+                    reason_code="proposal_timeout" if isinstance(exc, TimeoutError) else "proposal_transport_error",
                     error=str(exc)[:180],
+                    proposal_latency_ms=round(proposal_latency_ms, 2),
                     timing=meta.get("timing"),
                     event_at=prediction_epoch,
                 )
@@ -1235,10 +1469,15 @@ class DemoRunner:
             state["buyUncertain"] = True
             self.record_event(
                 "ENTRY_UNCONFIRMED",
-                "A confirmação da proposta/compra ficou incerta; nenhuma ordem será repetida automaticamente.",
+                "A confirmação da compra ficou incerta; nenhuma ordem será repetida automaticamente.",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                reason_code="buy_confirmation_timeout_or_transport",
                 error=str(exc)[:180],
+                buy_latency_ms=(
+                    round((time.perf_counter() - buy_started_monotonic) * 1000.0, 2)
+                    if buy_started_monotonic is not None else None
+                ),
                 timing=meta.get("timing"),
                 event_at=prediction_epoch,
             )
@@ -1279,7 +1518,12 @@ class DemoRunner:
                 "A confirmação da compra ficou incerta; a automação foi pausada para impedir uma compra duplicada.",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                reason_code="buy_confirmation_uncertain",
                 error=str(exc)[:180],
+                buy_latency_ms=(
+                    round((time.perf_counter() - buy_started_monotonic) * 1000.0, 2)
+                    if buy_started_monotonic is not None else None
+                ),
                 timing=meta.get("timing"),
                 event_at=prediction_epoch,
             )
@@ -1343,6 +1587,11 @@ class DemoRunner:
             "TRADE_OPENED",
             f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}.",
             seq=prediction_seq,
+            proposal_latency_ms=meta.get("proposalLatencyMs"),
+            buy_latency_ms=(
+                round((time.perf_counter() - buy_started_monotonic) * 1000.0, 2)
+                if buy_started_monotonic is not None else None
+            ),
             forecast_id=meta.get("forecastId"),
             contract_id=contract_id,
             direction=meta.get("direction"),
