@@ -1075,13 +1075,13 @@ class DemoRunner:
             "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
         }
 
-        # Registra a tentativa antes da chamada externa. Se o worker cair no
-        # meio do ACK, a reinicialização exige revisão e nunca repete um buy incerto.
+        # Reserva a identidade antes de consultar a proposta; qualquer resposta
+        # tardia permanece vinculada a este forecast e nunca é reaproveitada.
         state["lastTradeSeq"] = prediction_seq
         pending_requests[str(prediction_seq)] = dict(meta)
         self.record_event(
-            "ENTRY_SUBMITTED",
-            f"Compra enviada à Deriv: {contract_type} · stake máxima {amount:.2f}.",
+            "PROPOSAL_SUBMITTED",
+            f"Cotação solicitada à Deriv: {contract_type} · stake {amount:.2f}.",
             seq=prediction_seq,
             forecast_id=meta.get("forecastId"),
             direction=meta.get("direction"),
@@ -1091,49 +1091,123 @@ class DemoRunner:
             event_at=prediction_epoch,
         )
         await self.update("BUYING")
-        # A persistência do estado pode demorar. Se um tick mais novo chegou
-        # durante esse I/O, a ordem antiga não pode ser enviada atrasada.
-        if (
-            self.desired_state != "RUNNING"
-            or self.seq != prediction_seq
-            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
-                != self.latest_received_tick_counter
-        ):
+        expected_receive_counter = int(
+            prediction.get("receiveCounter", self.latest_received_tick_counter)
+        )
+
+        def signal_is_current() -> bool:
+            return (
+                self.desired_state == "RUNNING"
+                and self.seq == prediction_seq
+                and expected_receive_counter == self.latest_received_tick_counter
+            )
+
+        if not signal_is_current():
+            pending_requests.pop(str(prediction_seq), None)
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Sinal descartado antes da cotação: um tick mais recente já chegou.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                timing=meta.get("timing"),
+                event_at=prediction_epoch,
+            )
+            await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
+            return
+
+        try:
+            proposed = await self.connection.request({
+                "proposal": 1,
+                "amount": amount,
+                "basis": "stake",
+                "contract_type": contract_type,
+                "currency": currency,
+                "duration": 1,
+                "duration_unit": "t",
+                "underlying_symbol": self.session["symbol"],
+            }, timeout=8.0)
+            proposal = proposed.get("proposal")
+            proposal_id = proposal.get("id") if isinstance(proposal, dict) else None
+            proposal_spot_time = finite_number(proposal.get("spot_time")) if isinstance(proposal, dict) else None
+            ask_price = finite_number(proposal.get("ask_price")) if isinstance(proposal, dict) else None
+            if not proposal_id or proposal_spot_time is None or ask_price is None or ask_price <= 0:
+                raise RunnerError("A Deriv retornou proposta sem id, spot_time ou ask_price válido.")
+            meta["proposalId"] = str(proposal_id)
+            meta["proposalSpotEpoch"] = proposal_spot_time
+            meta["askPrice"] = ask_price
+            meta["payout"] = finite_number(proposal.get("payout"))
+            if int(proposal_spot_time) != int(prediction_epoch or 0):
+                pending_requests.pop(str(prediction_seq), None)
+                self.record_event(
+                    "ENTRY_SKIPPED",
+                    "Proposta descartada: spot_time não corresponde ao tick que originou a previsão.",
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    proposal_spot_time=proposal_spot_time,
+                    prediction_epoch=prediction_epoch,
+                    event_at=prediction_epoch,
+                )
+                await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
+                return
+            if not signal_is_current():
+                pending_requests.pop(str(prediction_seq), None)
+                self.record_event(
+                    "ENTRY_SKIPPED",
+                    "Proposta recebida após um tick mais recente; compra não enviada.",
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    proposal_spot_time=proposal_spot_time,
+                    event_at=prediction_epoch,
+                )
+                await self.update("CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING")
+                return
+            # Só compra pelo ID da proposta que confirmou o spot_time do tick.
+            purchased = await self.connection.request({
+                "buy": str(proposal_id),
+                "subscribe": 1,
+                "price": ask_price,
+            }, timeout=8.0)
+        except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
                 bool(item.get("uncertain"))
                 for item in pending_requests.values() if isinstance(item, dict)
             )
             self.record_event(
-                "ENTRY_SKIPPED",
-                "Entrada descartada: o sinal deixou de pertencer ao tick atual antes do envio à Deriv.",
+                "ENTRY_REJECTED",
+                "A Deriv recusou a proposta/compra: " + exc.message,
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
+                error_code=exc.code,
                 timing=meta.get("timing"),
                 event_at=prediction_epoch,
             )
-            status_after_skip = (
-                "CONTRACT_OPEN" if self.has_open_contracts()
-                else "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
+            await self.update(
+                "CONTRACT_OPEN" if self.has_open_contracts() else "RUNNING",
+                error="A Deriv recusou uma entrada.",
             )
-            await self.update(status_after_skip)
             return
-
-        try:
-            purchased = await self.connection.request({
-                "buy": "1",
-                "subscribe": 1,
-                "parameters": {
-                    "amount": amount,
-                    "basis": "stake",
-                    "contract_type": contract_type,
-                    "currency": currency,
-                    "duration": 1,
-                    "duration_unit": "t",
-                    "underlying_symbol": self.session["symbol"],
-                },
-                "price": amount,
-            }, timeout=10.0)
+        except Exception as exc:
+            pending_meta = pending_requests.get(str(prediction_seq))
+            if isinstance(pending_meta, dict):
+                pending_meta["uncertain"] = True
+            state["buyUncertain"] = True
+            self.record_event(
+                "ENTRY_UNCONFIRMED",
+                "A confirmação da proposta/compra ficou incerta; nenhuma ordem será repetida automaticamente.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                error=str(exc)[:180],
+                timing=meta.get("timing"),
+                event_at=prediction_epoch,
+            )
+            await self.update(
+                "MANUAL_REVIEW",
+                error="A confirmação de compra ficou incerta. Consulte a Statement da Deriv antes de retomar.",
+                desired_state="PAUSED",
+            )
+            self.desired_state = "PAUSED"
+            return
         except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
