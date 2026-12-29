@@ -290,6 +290,8 @@ class NeuralTickRequest(NeuralBase):
     deriv_tick_interval_ms: float | None = None
     # Browser clock diagnostics sampled against the official Deriv time endpoint.
     tick_received_at: float | None = Field(default=None, ge=0)
+    tick_received_monotonic_ms: float | None = Field(default=None, ge=0)
+    tick_received_monotonic_source: str | None = Field(default=None, max_length=40)
     deriv_server_time: int | None = Field(default=None, ge=0)
     deriv_server_time_at_tick: float | None = Field(default=None, ge=0)
     tick_age_ms: float | None = None
@@ -4077,7 +4079,8 @@ class NeuralRegistry:
                 )
             if resolved:
                 self.db.execute(
-                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?, resolved_seq=?
+                    """UPDATE forecasts SET status=?, actual_digit=?, actual_parity=?, hit=?, brier=?, resolved_at=?, resolved_seq=?,
+                              audit_json=COALESCE(?, audit_json)
                        WHERE forecast_id=? AND client_id=? AND symbol=? AND status='PENDING'""",
                     (
                         str(resolved.get("status", "EVALUATED")),
@@ -4087,6 +4090,10 @@ class NeuralRegistry:
                         float(resolved["brier"]),
                         float(resolved["resolved_at"]),
                         int(resolved.get("target_seq", int(resolved.get("seq", 0)) + 1)),
+                        (
+                            json.dumps(resolved.get("audit"), separators=(",", ":"), allow_nan=False)
+                            if isinstance(resolved.get("audit"), dict) else None
+                        ),
                         str(resolved["forecast_id"]), client_id, symbol,
                     ),
                 )
@@ -4199,8 +4206,17 @@ class NeuralRegistry:
                 deriv_tick_id = (audit.get("deriv_tick_id") if isinstance(audit, dict) else None) or telemetry_tick_id_by_id.get(str(row[0]))
                 timestamp_source = "DERIV_LIVE_TICK" if tick_source in {"live_subscription", "worker_live_subscription"} and deriv_epoch is not None and bool(deriv_tick_id) else "LEGACY_UNVERIFIED"
                 forecasts.append({
-                    "forecast_id": row[0], "seq": row[1], "created_at": row[2],
+                    "forecast_id": row[0], "symbol": symbol, "seq": row[1], "created_at": row[2],
                     "deriv_epoch": deriv_epoch,
+                    "tick_received_monotonic_ms": (
+                        audit.get("tick_received_monotonic_ms") if isinstance(audit, dict) else None
+                    ),
+                    "tick_received_monotonic_source": (
+                        audit.get("tick_received_monotonic_source") if isinstance(audit, dict) else None
+                    ),
+                    "next_tick_epoch": audit.get("next_tick_epoch") if isinstance(audit, dict) else None,
+                    "next_tick_identity": audit.get("next_tick_identity") if isinstance(audit, dict) else None,
+                    "next_tick_status": audit.get("next_tick_status") if isinstance(audit, dict) else None,
                     "deriv_tick_id": deriv_tick_id,
                     "tick_source": tick_source,
                     "timestamp_source": timestamp_source,
@@ -4399,6 +4415,7 @@ class NeuralRegistry:
                 source_tick_identity_status = "LEGACY_SOURCE_UNVERIFIED"
                 proposal_epoch_status = "PROPOSAL_SPOT_UNVERIFIED"
                 purchase_epoch_status = "PURCHASE_EPOCH_UNVERIFIED"
+                successor_tick_audit: dict[str, Any] = {}
                 if forecast_id:
                     forecast_row = self.db.execute(
                         """SELECT prediction, p_even, p_odd, audit_json, created_at
@@ -4414,6 +4431,20 @@ class NeuralRegistry:
                         stored_epoch = float(stored_audit.get("deriv_epoch")) if isinstance(stored_audit, dict) and _is_finite_number(stored_audit.get("deriv_epoch")) else None
                         stored_tick_id = stored_audit.get("deriv_tick_id") if isinstance(stored_audit, dict) else None
                         stored_tick_source = stored_audit.get("tick_source") if isinstance(stored_audit, dict) else None
+                        if isinstance(stored_audit, dict):
+                            successor_tick_audit = {
+                                "symbol": str(stored_audit.get("symbol") or symbol),
+                                "forecast_id": str(forecast_id),
+                                "source_epoch": stored_epoch,
+                                "source_tick_identity": str(stored_tick_id or ""),
+                                "next_tick_epoch": stored_audit.get("next_tick_epoch"),
+                                "next_tick_identity": stored_audit.get("next_tick_identity"),
+                                "next_tick_source": stored_audit.get("next_tick_source"),
+                                "next_tick_relation": stored_audit.get("next_tick_relation"),
+                                "next_tick_status": stored_audit.get("next_tick_status", "WAITING_FOR_ACTUAL_SUCCESSOR"),
+                                "next_tick_received_monotonic_ms": stored_audit.get("next_tick_received_monotonic_ms"),
+                                "next_tick_received_monotonic_source": stored_audit.get("next_tick_received_monotonic_source"),
+                            }
                         source_tick_identity_status = (
                             "LIVE_TICK_IDENTITY_CONFIRMED"
                             if prediction_epoch is not None and _is_finite_number(prediction_epoch)
@@ -4499,6 +4530,7 @@ class NeuralRegistry:
                     trade["deriv_tick_id"] = str(deriv_tick_id) if deriv_tick_id else None
                     trade["tick_source"] = str(tick_source) if tick_source else None
                     trade["source_tick_identity_status"] = source_tick_identity_status
+                    trade["successor_tick_audit"] = successor_tick_audit
                     trade["operation_prequential"] = {
                         **(
                             trade.get("operation_prequential", {})
@@ -4514,6 +4546,7 @@ class NeuralRegistry:
                         "deriv_tick_id": str(deriv_tick_id) if deriv_tick_id else None,
                         "tick_source": str(tick_source) if tick_source else None,
                         "source_tick_identity_status": source_tick_identity_status,
+                        "successor_tick_audit": successor_tick_audit,
                         "context_key": authoritative_context,
                     }
                     result["operation_prequential"] = trade["operation_prequential"]
@@ -5778,7 +5811,20 @@ def neural_tick(
         raise HTTPException(status_code=422, detail='Tick rejeitado: a origem não corresponde a uma assinatura ao vivo identificada da Deriv.')
 
     tick_clock = {
-        "tick_received_at": float(payload.tick_received_at) if _is_finite_number(payload.tick_received_at) else None,
+        "symbol": payload.symbol,
+        "tick_received_at": (
+            float(payload.tick_received_at) if _is_finite_number(payload.tick_received_at)
+            else float(payload.worker_received_at) if _is_finite_number(payload.worker_received_at)
+            else None
+        ),
+        "tick_received_monotonic_ms": (
+            float(payload.tick_received_monotonic_ms)
+            if _is_finite_number(payload.tick_received_monotonic_ms) else None
+        ),
+        "tick_received_monotonic_source": (
+            str(payload.tick_received_monotonic_source)[:40]
+            if payload.tick_received_monotonic_source else None
+        ),
         "deriv_server_time": int(payload.deriv_server_time) if isinstance(payload.deriv_server_time, int) and payload.deriv_server_time > 0 else None,
         "deriv_server_time_at_tick": float(payload.deriv_server_time_at_tick) if _is_finite_number(payload.deriv_server_time_at_tick) else None,
         "tick_age_ms": float(payload.tick_age_ms) if _is_finite_number(payload.tick_age_ms) else None,
@@ -5806,39 +5852,90 @@ def neural_tick(
         )
         model_started = time.perf_counter()
         try:
+            previous_pending_forecast = (
+                copy.deepcopy(session.ensemble_pending)
+                if isinstance(session.ensemble_pending, dict) else None
+            )
             result = session.process_tick(
                 payload.seq, payload.digit, allow_forecast=cadence_valid
             )
+
+            # A previsão anterior só recebe o tick sucessor quando esse tick
+            # realmente chega pela assinatura ao vivo e resolve a sequência exata.
+            resolved_forecast = result.get("resolved_forecast")
+            if (
+                isinstance(resolved_forecast, dict)
+                and isinstance(previous_pending_forecast, dict)
+                and str(resolved_forecast.get("forecast_id") or "")
+                    == str(previous_pending_forecast.get("forecast_id") or "")
+                and int(resolved_forecast.get("target_seq", 0) or 0) == int(payload.seq)
+                and int(resolved_forecast.get("seq", 0) or 0) + 1 == int(payload.seq)
+                and payload.deriv_epoch is not None
+            ):
+                successor_audit = {
+                    "next_tick_symbol": payload.symbol,
+                    "next_tick_epoch": float(payload.deriv_epoch),
+                    "next_tick_identity": source_tick_id,
+                    "next_tick_source": tick_source,
+                    "next_tick_received_at": tick_clock.get("tick_received_at"),
+                    "next_tick_received_monotonic_ms": tick_clock.get("tick_received_monotonic_ms"),
+                    "next_tick_received_monotonic_source": tick_clock.get("tick_received_monotonic_source"),
+                    "next_tick_relation": "IMMEDIATE_SUCCESSOR_SEQUENCE",
+                    "next_tick_status": "OBSERVED",
+                }
+                resolved_forecast.update(successor_audit)
+                resolved_audit = (
+                    dict(resolved_forecast.get("audit"))
+                    if isinstance(resolved_forecast.get("audit"), dict) else {}
+                )
+                resolved_audit.update(successor_audit)
+                resolved_forecast["audit"] = resolved_audit
+
             source_forecast = result.get("new_forecast")
             if cadence_valid and isinstance(source_forecast, dict):
-                # A tela e o arquivo usam o epoch do tick publicado pela Deriv.
-                # created_at fica reservado à cronologia da fonte, não à latência
-                # variável de processamento do servidor.
+                # O epoch de origem é sempre o valor oficial recebido da Deriv.
+                # O horário do sucessor permanece ausente até o próximo tick real.
                 source_epoch = float(payload.deriv_epoch)
-                # O próximo horário é apenas uma estimativa baseada no último
-                # intervalo observado entre epochs reais. A confirmação definitiva
-                # da entrada vem de entry_spot_time no fluxo do contrato.
-                observed_interval_seconds = float(cadence_interval_ms) / 1000.0
-                expected_next_tick_epoch = source_epoch + observed_interval_seconds
-                tick_clock["expected_next_tick_epoch"] = expected_next_tick_epoch
-                tick_clock["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
-                source_forecast["deriv_epoch"] = source_epoch
-                source_forecast["expected_next_tick_epoch"] = expected_next_tick_epoch
-                source_forecast["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
-                source_forecast["created_at"] = source_epoch
-                source_forecast["deriv_tick_id"] = source_tick_id
-                source_forecast["tick_source"] = tick_source
-                source_forecast["timestamp_source"] = 'DERIV_LIVE_TICK'
-                source_forecast["tick_clock"] = tick_clock
-                source_audit = source_forecast.get("audit")
-                if isinstance(source_audit, dict):
-                    source_audit["deriv_epoch"] = source_epoch
-                    source_audit["expected_next_tick_epoch"] = expected_next_tick_epoch
-                    source_audit["target_epoch_kind"] = "ESTIMATED_NEXT_TICK_FROM_PREVIOUS_INTERVAL"
-                    source_audit["deriv_tick_id"] = source_tick_id
-                    source_audit["tick_source"] = tick_source
-                    source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
-                    source_audit["tick_clock"] = tick_clock
+                origin_audit = {
+                    "symbol": payload.symbol,
+                    "forecast_id": source_forecast.get("forecast_id"),
+                    "deriv_epoch": source_epoch,
+                    "deriv_tick_id": source_tick_id,
+                    "tick_source": tick_source,
+                    "timestamp_source": "DERIV_LIVE_TICK",
+                    "tick_received_at": tick_clock.get("tick_received_at"),
+                    "tick_received_monotonic_ms": tick_clock.get("tick_received_monotonic_ms"),
+                    "tick_received_monotonic_source": tick_clock.get("tick_received_monotonic_source"),
+                    "next_tick_epoch": None,
+                    "next_tick_identity": None,
+                    "next_tick_status": "WAITING_FOR_ACTUAL_SUCCESSOR",
+                }
+                tick_clock["forecast_id"] = source_forecast.get("forecast_id")
+                tick_clock["tick_identity"] = source_tick_id
+                tick_clock["next_tick_status"] = "WAITING_FOR_ACTUAL_SUCCESSOR"
+                source_forecast.update({
+                    **origin_audit,
+                    "created_at": source_epoch,
+                    "tick_clock": dict(tick_clock),
+                })
+                source_audit = (
+                    dict(source_forecast.get("audit"))
+                    if isinstance(source_forecast.get("audit"), dict) else {}
+                )
+                source_audit.update(origin_audit)
+                source_audit["tick_clock"] = dict(tick_clock)
+                source_forecast["audit"] = source_audit
+
+                # O estado pendente precisa carregar a mesma identidade para que
+                # o feedback receba o sucessor exato sem depender da interface.
+                pending = session.ensemble_pending
+                if (
+                    isinstance(pending, dict)
+                    and str(pending.get("forecast_id") or "")
+                        == str(source_forecast.get("forecast_id") or "")
+                ):
+                    pending.update(origin_audit)
+                    pending["audit"] = copy.deepcopy(source_audit)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ArithmeticError, OverflowError) as exc:
@@ -5889,6 +5986,8 @@ def neural_tick(
                     if _is_finite_number(cadence_interval_ms) else None
                 ),
                 "clock_sync_uncertainty_ms": tick_clock.get("clock_sync_uncertainty_ms"),
+                "tick_received_monotonic_ms": tick_clock.get("tick_received_monotonic_ms"),
+                "tick_received_monotonic_source": tick_clock.get("tick_received_monotonic_source"),
                 "queue_wait_ms": payload.worker_queue_wait_ms,
                 "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
             }
@@ -5907,8 +6006,10 @@ def neural_tick(
                 "decision_probability": ensemble.get("decision_probability"),
                 "forecast_id": forecast.get("forecast_id"),
                 "deriv_epoch": forecast.get("deriv_epoch", payload.deriv_epoch),
-                "expected_next_tick_epoch": forecast.get("expected_next_tick_epoch"),
-                "target_epoch_kind": forecast.get("target_epoch_kind"),
+                "deriv_tick_id": forecast.get("deriv_tick_id", source_tick_id),
+                "tick_received_monotonic_ms": forecast.get("tick_received_monotonic_ms"),
+                "next_tick_epoch": forecast.get("next_tick_epoch"),
+                "next_tick_status": forecast.get("next_tick_status"),
                 "created_at": forecast.get("created_at", payload.deriv_epoch),
                 "context_key": professor.get("context_key"),
                 "forecast_count": int(result.get("forecast_count", 0) or 0),
@@ -5972,9 +6073,11 @@ def neural_tick(
                     {
                         "forecast_id": forecast.get("forecast_id"),
                         "deriv_epoch": forecast.get("deriv_epoch", payload.deriv_epoch),
-                        "expected_next_tick_epoch": forecast.get("expected_next_tick_epoch"),
-                        "target_epoch_kind": forecast.get("target_epoch_kind"),
                         "deriv_tick_id": forecast.get("deriv_tick_id", source_tick_id),
+                        "tick_received_monotonic_ms": forecast.get("tick_received_monotonic_ms"),
+                        "tick_received_monotonic_source": forecast.get("tick_received_monotonic_source"),
+                        "next_tick_epoch": forecast.get("next_tick_epoch"),
+                        "next_tick_status": forecast.get("next_tick_status"),
                         "tick_source": forecast.get("tick_source", tick_source),
                         "created_at": forecast.get("created_at", payload.deriv_epoch),
                         "tick_clock": forecast.get("tick_clock", tick_clock),
