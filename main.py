@@ -295,6 +295,7 @@ class NeuralTickRequest(NeuralBase):
     tick_age_ms: float | None = None
     local_clock_offset_ms: float | None = None
     clock_sync_rtt_ms: float | None = Field(default=None, ge=0)
+    neural_queue_delay_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
 
@@ -5770,6 +5771,7 @@ def neural_tick(
         "tick_age_ms": float(payload.tick_age_ms) if _is_finite_number(payload.tick_age_ms) else None,
         "local_clock_offset_ms": float(payload.local_clock_offset_ms) if _is_finite_number(payload.local_clock_offset_ms) else None,
         "clock_sync_rtt_ms": float(payload.clock_sync_rtt_ms) if _is_finite_number(payload.clock_sync_rtt_ms) else None,
+        "neural_queue_delay_ms": float(payload.neural_queue_delay_ms) if _is_finite_number(payload.neural_queue_delay_ms) else None,
         "clock_source": "DERIV_TIME_ENDPOINT" if payload.deriv_server_time is not None else "UNSYNCED",
     }
     request_started = time.perf_counter()
