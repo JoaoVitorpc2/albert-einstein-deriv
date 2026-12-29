@@ -3787,8 +3787,18 @@
     persistMartingaleState();
   }
   async function handleProposal(data){
-    const p=data.proposal;if(!p||!state.pendingProposal)return;
-    const pending=state.pendingProposal;state.pendingProposal=null;
+    const p=data?.proposal;
+    if(!p)return;
+    const pending=state.pendingProposal;
+    if(!pending)return;
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    if(responseReqId===undefined||String(responseReqId)!==String(pending.proposalReqId)){
+      // Never bind a delayed proposal response to a newer forecast.
+      // Keep the current pending proposal intact until its matching req_id returns.
+      addLog('Proposta ignorada: req_id não corresponde ao sinal pendente. Nenhuma compra foi vinculada a esta resposta.','warn');
+      return;
+    }
+    state.pendingProposal=null;
     updateResetPLButton();
     if(!state.auto||state.paused||state.mode!=='demo'){
       releaseDerivTradeReservation();
