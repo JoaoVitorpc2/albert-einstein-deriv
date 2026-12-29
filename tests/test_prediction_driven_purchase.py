@@ -33,7 +33,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function queueNeuralTick(tick){",
         )
         self.assertIn(
-            'if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);',
+            'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);',
             processor,
         )
         self.assertNotIn("&&result.eligible_for_demo_trade", processor)
@@ -354,13 +354,14 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             self.assertIn(safeguard, request)
         for safeguard in (
             "state.mode!=='demo'",
-            "state.neuralBlocked",
+            "state.paused",
             "if(proposalSpotEpoch===null)",
             "pending.martingaleStep",
             "state.balance",
             "send({buy:p.id,price:ask",
         ):
             self.assertIn(safeguard, proposal)
+        self.assertNotIn("state.neuralBlocked", proposal)
         self.assertNotIn("EV Gate", proposal)
         self.assertNotIn("evReference?.ready", proposal)
 
