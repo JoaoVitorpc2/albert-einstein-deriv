@@ -486,7 +486,8 @@
   const MAX_MARTINGALE_MULTIPLIER = 10.00;
   const DEFAULT_MAX_MARTINGALE_LEVELS = 5;
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
-  const DERIV_TICK_INTERVAL_MS = 2000;
+  // A janela temporal é calculada pelo intervalo observado entre epochs reais.
+  const MAX_EXECUTABLE_TICK_AGE_MS = 10000;
   // Envia a compra com margem antes do próximo tick-alvo; sinais sem janela suficiente são descartados.
   const DERIV_BUY_ENTRY_GUARD_MS = 250;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
@@ -2565,7 +2566,9 @@
     const matchesSourceTick=tx=>{
       const at=positiveDerivEpoch(tx?.transaction_time??tx?.purchase_time);
       const deltaMs=at!==null&&predictionEpoch!==null?(at-predictionEpoch)*1000:null;
-      return deltaMs!==null&&deltaMs>=0&&deltaMs<DERIV_TICK_INTERVAL_MS;
+      const sourceWindowMs=Number(pending.derivTickIntervalMs);
+      return deltaMs!==null&&deltaMs>=0&&Number.isFinite(sourceWindowMs)
+        &&sourceWindowMs>0&&deltaMs<sourceWindowMs;
     };
     const sameApp=tx=>String(tx?.app_id??"")===expectedAppId;
     const sameAmount=tx=>{
@@ -2765,11 +2768,11 @@
           // deste tick foi descartada no backend e não pode chegar ao painel nem à compra.
           const rejectedInterval=Number(result.cadence_interval_ms);
           const intervalLabel=Number.isFinite(rejectedInterval)?rejectedInterval.toFixed(0)+' ms':'sem epoch/intervalo válido';
-          $('neuralLatency').textContent='Tick #'+seq+' descartado · intervalo Deriv '+intervalLabel+' · exigido exatamente 2.000 ms.';
+          $('neuralLatency').textContent='Tick #'+seq+' sem janela temporal válida · intervalo observado '+intervalLabel+'.';
           const cadenceNow=Date.now();
           if(cadenceNow-state.lastCadenceNoticeAt>=10000){
             state.lastCadenceNoticeAt=cadenceNow;
-            addLog('Previsão descartada no tick #'+seq+': intervalo Deriv '+intervalLabel+'; a regra exige exatamente 2.000 ms. Nenhuma compra é enviada para esse tick.','warn');
+            addLog('Previsão operacional descartada no tick #'+seq+': intervalo real entre ticks inválido ou indisponível ('+intervalLabel+'). Nenhuma compra será deslocada para outro tick.','warn');
           }
           state.neuralResult=null;
           state.lastPrediction=null;
@@ -2851,12 +2854,12 @@
           }
           staleSignalMessage=freshness.reason==='newer_tick_received'
             ?'Sinal descartado: um tick mais recente da Deriv já chegou antes de a previsão ficar pronta. A análise continua; aguardando o sinal do tick atual.'
-            :'Sinal descartado: a previsão ficou mais antiga que a janela de 2.000 ms do tick de origem. A análise continua; aguardando um novo sinal.';
+            :'Sinal descartado: a previsão ultrapassou a janela temporal calculada pelo intervalo observado. A análise continua; aguardando um novo sinal.';
           if(state.auto&&state.mode==="demo"&&!state.paused){
             reportTradeBlock(
               freshness.reason==='newer_tick_received'
                 ?'sinal atrasado descartado porque um tick mais recente já chegou'
-                :'sinal atrasado descartado porque ultrapassou 2.000 ms',
+                :'sinal atrasado descartado porque ultrapassou a janela temporal observada',
               'stale-local-signal'
             );
           }
@@ -3258,14 +3261,16 @@
           addLog('A resposta time da Deriv não trouxe um epoch inteiro válido; não foi aplicado ajuste de relógio.','warn');
           return;
         }
-        // The Deriv time response represents server time at its receipt; sample
-        // the phone wall clock at that same instant to avoid a half-RTT bias.
+        // The endpoint has whole-second precision. Approximate the server's
+        // response-generation instant at the RTT midpoint; retain RTT because
+        // this estimate is not millisecond-accurate.
         const sampleMonotonic=receivedMonotonic;
         const receivedWallMs=Date.now();
-        const clockOffsetMs=(serverEpoch*1000)-receivedWallMs;
+        const estimatedServerAtReceiptMs=(serverEpoch*1000)+(roundTripMs/2);
+        const clockOffsetMs=estimatedServerAtReceiptMs-receivedWallMs;
         state.derivTimeSync={
           serverEpoch,
-          serverEpochMs:serverEpoch*1000,
+          serverEpochMs:estimatedServerAtReceiptMs,
           sampleMonotonic,
           rttMs:roundTripMs,
           localClockOffsetMs:clockOffsetMs
@@ -3848,7 +3853,7 @@
       &&signal?.symbol===state.symbol
       &&signal?.derivTickId===state.symbol+':'+String(sourceEpoch)
       &&Number.isSafeInteger(sourceEpoch)&&sourceEpoch>0
-      &&intervalMs===DERIV_TICK_INTERVAL_MS;
+      &&Number.isFinite(intervalMs)&&intervalMs>0;
   }
 
   function liveSignalFreshness(signal){
@@ -3864,10 +3869,13 @@
     const rawSourceAge=Number(signal.tickClock?.tick_age_ms);
     const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge):0;
     const ageMs=sourceAgeMs+elapsedMs;
+    const observedIntervalMs=Number(signal.derivTickIntervalMs);
+    const freshnessLimitMs=Math.min(observedIntervalMs,MAX_EXECUTABLE_TICK_AGE_MS);
     return {
-      fresh:ageMs<DERIV_TICK_INTERVAL_MS,
-      reason:ageMs<DERIV_TICK_INTERVAL_MS?'fresh':'tick_age_exceeded',
-      ageMs
+      fresh:Number.isFinite(freshnessLimitMs)&&freshnessLimitMs>0&&ageMs<freshnessLimitMs,
+      reason:ageMs<freshnessLimitMs?'fresh':'tick_age_exceeded',
+      ageMs,
+      observedIntervalMs:freshnessLimitMs
     };
   }
 
@@ -3876,12 +3884,13 @@
     if(!freshness.fresh)return freshness;
     const sourceEpoch=positiveDerivEpoch(signal?.derivEpoch);
     const targetEpoch=positiveDerivEpoch(signal?.targetEpoch);
-    const expectedTarget=sourceEpoch!==null
-      ?sourceEpoch+(DERIV_TICK_INTERVAL_MS/1000):null;
+    const intervalMs=Number(signal?.derivTickIntervalMs);
+    const expectedTarget=sourceEpoch!==null&&Number.isFinite(intervalMs)&&intervalMs>0
+      ?sourceEpoch+(intervalMs/1000):null;
     if(sourceEpoch===null||targetEpoch===null||targetEpoch!==expectedTarget){
       return {...freshness,fresh:false,reason:'invalid_target_epoch',targetEpoch,remainingMs:null};
     }
-    const remainingMs=DERIV_TICK_INTERVAL_MS-freshness.ageMs;
+    const remainingMs=Math.min(Number(freshness.observedIntervalMs)||0,MAX_EXECUTABLE_TICK_AGE_MS)-freshness.ageMs;
     return {
       ...freshness,
       fresh:remainingMs>DERIV_BUY_ENTRY_GUARD_MS,
@@ -3907,13 +3916,13 @@
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
     if(pred.tickSource!=='live_subscription'||pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch))return reportTradeBlock('a previsão não veio da assinatura de ticks ao vivo desta conexão','non-live-source-tick');
-    if(!isValidLiveDerivSignal(pred))return reportTradeBlock('a previsão não contém identidade ao vivo ou cadência Deriv válida de 2.000 ms','invalid-source-tick');
+    if(!isValidLiveDerivSignal(pred))return reportTradeBlock('a previsão não contém identidade ao vivo e intervalo real válido entre ticks','invalid-source-tick');
     const freshness=liveSignalTargetWindow(pred);
     if(!freshness.fresh)return reportTradeBlock(
       freshness.reason==='newer_tick_received'
         ?'sinal descartado: um tick mais recente já chegou antes da compra'
         :freshness.reason==='invalid_target_epoch'
-          ?'sinal descartado: o horário-alvo não corresponde ao próximo tick de 2.000 ms'
+          ?'sinal descartado: o horário-alvo estimado não corresponde ao intervalo real observado'
           :'sinal descartado: janela insuficiente para enviar a compra antes do tick-alvo (faltam '+Math.max(0,Math.round(Number(freshness.remainingMs)||0))+' ms)',
       'stale-local-signal'
     );
@@ -4251,12 +4260,12 @@
     const settledMeta=state.activeContractMeta||{};
     const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
     const targetEpoch=positiveDerivEpoch(settledMeta.targetEpoch);
-    const expectedSettlementEpoch=targetEpoch!==null?targetEpoch+(DERIV_TICK_INTERVAL_MS/1000):null;
+    const expectedSettlementEpoch=null; // A saída é confirmada exclusivamente por exit_spot_time; não há intervalo fixo garantido.
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
     const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
     const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
     const entryMatchesTarget=targetEpoch!==null&&entryEpoch!==null?entryEpoch===targetEpoch:null;
-    const settlementMatchesTarget=expectedSettlementEpoch!==null&&settledEpoch!==null?settledEpoch===expectedSettlementEpoch:null;
+    const settlementMatchesTarget=null; // Não inferir o horário de saída somando uma cadência fixa.
     const displayEpoch=settledEpoch;
     const tickToPurchaseRaw=settledMeta.tickToPurchaseMs;
     const tickToPurchaseMs=tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined&&Number.isFinite(Number(tickToPurchaseRaw))?Number(tickToPurchaseRaw)
@@ -4324,12 +4333,12 @@
       pauseBot(`Limite de perda da sessão atingido (${state.session.pl.toFixed(2)}). O martingale foi atualizado, mas a próxima entrada foi bloqueada pela proteção de perda.`);
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
-    }else if(targetEpoch===null||entryMatchesTarget!==true||settlementMatchesTarget!==true){
-      const explicitMismatch=entryMatchesTarget===false||settlementMatchesTarget===false;
-      const auditReason=explicitMismatch
-        ?'A auditoria Deriv registrou diferença entre o horário-alvo e os horários reais (alvo '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'ausente')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'não informada')+', encerramento '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'não informado')+').'
-        :'A Deriv não forneceu todos os epochs necessários para confirmar o alinhamento exato (alvo '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'ausente')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'não informada')+', encerramento '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'não informado')+').';
-      addLog('AUDITORIA DE HORÁRIO · '+auditReason+' O contrato já foi liquidado e a proteção de compra por tick continua ativa; a automação foi mantida.','warn');
+    }else if(targetEpoch===null||entryEpoch===null||settledEpoch===null||entryMatchesTarget===false){
+      const deltaFromEstimateMs=targetEpoch!==null&&entryEpoch!==null?(entryEpoch-targetEpoch)*1000:null;
+      const auditReason=targetEpoch===null||entryEpoch===null||settledEpoch===null
+        ?'A Deriv não informou todos os horários reais necessários (alvo estimado '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'indisponível')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'indisponível')+', saída '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'indisponível')+').'
+        :'A entrada real '+formatSaoPauloDateTime(entryEpoch)+' diferiu em '+Math.round(deltaFromEstimateMs/1000)+' s do alvo estimado '+formatSaoPauloDateTime(targetEpoch)+'. A saída real foi '+formatSaoPauloDateTime(settledEpoch)+'.';
+      addLog('AUDITORIA DE HORÁRIO · '+auditReason+' A comparação com o alvo é apenas diagnóstica; entry_spot_time e exit_spot_time da Deriv são os horários definitivos. A automação foi mantida.','warn');
     }
   }
   async function handleContract(c){
