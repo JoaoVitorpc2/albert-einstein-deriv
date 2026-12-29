@@ -3646,10 +3646,52 @@
     if(!message||!state.cloudRunner||String(message.runner_id||'')!==String(state.cloudRunner.runnerId))return;
     const seq=Number(message.seq);
     if(!Number.isFinite(seq)||seq<=state.runnerLiveSeq)return;
+    const symbol=String(message.symbol||state.symbol);
+    const successorEpoch=positiveDerivEpoch(message.deriv_epoch);
+    const successorIdentity=String(message.deriv_tick_id||(
+      successorEpoch!==null?symbol+':'+String(successorEpoch):''
+    ));
+    const previousPrediction=state.lastPrediction;
+    if(previousPrediction&&previousPrediction.forecastId
+      &&previousPrediction.symbol===symbol
+      &&Number(previousPrediction.seq)+1===seq
+      &&positiveDerivEpoch(previousPrediction.derivEpoch)!==null
+      &&successorEpoch!==null
+      &&successorEpoch>Number(previousPrediction.derivEpoch)
+      &&successorIdentity){
+      const previousIndex=state.savedForecasts.findIndex(
+        item=>String(item.forecast_id||'')===String(previousPrediction.forecastId)
+      );
+      if(previousIndex>=0){
+        const previous=state.savedForecasts[previousIndex];
+        const nextAudit={
+          ...(previous.audit&&typeof previous.audit==='object'?previous.audit:{}),
+          next_tick_symbol:symbol,
+          next_tick_epoch:successorEpoch,
+          next_tick_identity:successorIdentity,
+          next_tick_source:'worker_live_subscription',
+          next_tick_received_monotonic_ms:message.tick_received_monotonic_ms??null,
+          next_tick_received_monotonic_source:message.timing?.tick_received_monotonic_source||'time.perf_counter',
+          next_tick_relation:'IMMEDIATE_SUCCESSOR_SEQUENCE',
+          next_tick_status:'OBSERVED'
+        };
+        state.savedForecasts[previousIndex]={
+          ...previous,
+          next_tick_epoch:successorEpoch,
+          next_tick_identity:successorIdentity,
+          next_tick_status:'OBSERVED',
+          audit:nextAudit
+        };
+      }
+    }
     state.runnerLiveSeq=seq;
     state.neuralSeq=Math.max(state.neuralSeq,seq);
     state.lastPrediction={
       seq,
+      symbol,
+      derivEpoch:successorEpoch,
+      derivTickId:successorIdentity,
+      tickSource:'worker_live_subscription',
       pEven:Number(message.p_even),
       pOdd:Number(message.p_odd),
       decision:String(message.decision||'WAIT'),
@@ -3665,9 +3707,17 @@
     if(message.forecast_id){
       const liveForecast={
         forecast_id:String(message.forecast_id),
+        symbol,
         seq,
         created_at:Number(message.created_at||message.deriv_epoch||0),
         deriv_epoch:Number(message.deriv_epoch||message.created_at||0),
+        deriv_tick_id:successorIdentity,
+        tick_source:'worker_live_subscription',
+        tick_received_monotonic_ms:message.tick_received_monotonic_ms??null,
+        tick_received_monotonic_source:message.timing?.tick_received_monotonic_source||'time.perf_counter',
+        next_tick_epoch:null,
+        next_tick_identity:null,
+        next_tick_status:'WAITING_FOR_ACTUAL_SUCCESSOR',
         p_even:Number(message.p_even),
         p_odd:Number(message.p_odd),
         prediction:String(message.decision||'WAIT'),
