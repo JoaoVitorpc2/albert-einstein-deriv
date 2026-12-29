@@ -2762,7 +2762,7 @@
         };
         // Dispara a proposta imediatamente após receber a previsão do servidor,
         // antes de renderizar painéis e históricos que não participam da execução.
-        if(state.auto&&state.mode==="demo"&&!state.paused&&!state.neuralBlocked)maybeRequestTrade(state.lastPrediction);
+        if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);
         updateSavedForecastsFromTick(result);
         renderNeuralStats(result);renderNeuralModules(result);updatePredictionUI(state.lastPrediction);
       }
@@ -3734,7 +3734,6 @@
   }
 
   function maybeRequestTrade(pred){
-    if(state.neuralBlocked)return reportTradeBlock('motor neural ainda não está sincronizado','neural');
     if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
     if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
     if(state.tradeOutboxStorage==='unavailable')return reportTradeBlock('armazenamento da fila financeira indisponível','outbox-unavailable');
