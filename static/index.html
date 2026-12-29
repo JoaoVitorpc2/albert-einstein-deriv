@@ -3917,6 +3917,11 @@
       addLog('Proposta descartada: a identidade original do tick ou a cadência da fonte não pôde ser confirmada.','warn');
       return;
     }
+    if(String(pending.derivTickId)!==String(state.lastLiveTickIdentity||'')){
+      releaseDerivTradeReservation();
+      addLog('Proposta descartada: a Deriv já publicou um tick mais recente. O sinal anterior não será comprado; aguardando a previsão do tick atual.','warn');
+      return;
+    }
     const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
     if(proposalSpotEpoch===null){
       releaseDerivTradeReservation();
