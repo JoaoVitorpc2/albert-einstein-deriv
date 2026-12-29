@@ -196,10 +196,9 @@ class TickStreamingUiTests(unittest.TestCase):
         ]
         self.assertIn("proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null", buy)
         self.assertIn("if(purchaseEpoch===null)", buy)
-        purchase_time_missing = buy[
-            buy.index("if(purchaseEpoch===null)"):
-            buy.index("subscribeActiveContract();")
-        ]
+        purchase_time_missing_start = buy.index("if(purchaseEpoch===null)")
+        purchase_time_missing_end = buy.index("subscribeActiveContract();", purchase_time_missing_start)
+        purchase_time_missing = buy[purchase_time_missing_start:purchase_time_missing_end]
         self.assertIn("pauseBot(reason)", purchase_time_missing)
         self.assertIn("else if(!state.activeContractMeta.proposalMatchesPrediction)", purchase_time_missing)
         self.assertIn("a automação permanece ativa", purchase_time_missing)
