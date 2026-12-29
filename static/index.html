@@ -2803,8 +2803,10 @@
         }
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
-        const result=await apiPost("/api/neural/tick",{
-          client_id:state.neuralClientId,symbol,seq,digit,
+        let result;
+        try{
+          result=await apiPost("/api/neural/tick",{
+            client_id:state.neuralClientId,symbol,seq,digit,
           deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
           deriv_tick_interval_ms:derivTickIntervalMs,
           tick_received_at:tickClock.tick_received_at??null,
@@ -2815,9 +2817,18 @@
           tick_age_ms:tickClock.tick_age_ms??null,
           local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
           clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
-          clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
-          neural_queue_delay_ms:neuralQueueDelayMs
-        });
+            clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
+            neural_queue_delay_ms:neuralQueueDelayMs
+          });
+        }catch(error){
+          updateLocalTickAudit(
+            {derivTickId:tickIdentity,derivEpoch,seq,digit,derivTickIntervalMs,tickClock},
+            'FALHA NO PROCESSAMENTO',
+            'API neural não respondeu: '+String(error&&error.message||error),
+            'warn'
+          );
+          throw error;
+        }
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
           state.neuralBlocked=true;
@@ -2876,6 +2887,7 @@
         }
         const candidatePrediction={
           seq:Number(result.seq||state.neuralSeq),
+          digit,
           symbol,
           derivEpoch,
           tickClock:forecastTickClock,
@@ -4359,6 +4371,11 @@
     }
     if(!buy?.contract_id){
       if(pendingBuy){
+        updateLocalTickAudit(
+          pendingBuy,'COMPRA SEM CONFIRMAÇÃO',
+          'resposta da Deriv não trouxe contract_id; aguardando conciliação',
+          'warn'
+        );
         pendingBuy.uncertain=true;
         pendingBuy.statementReqId=null;
         persistMartingaleState();
