@@ -1406,13 +1406,39 @@
     const votesEven=Number(pred.votesEven||0);
     const votesOdd=Number(pred.votesOdd||0);
     const votesNeutral=Number(pred.votesNeutral||0);
-    $('signalLabel').textContent=decision==='WAIT'?'AGUARDANDO CONSENSO DOS AGENTES':'PREVISÃO DOS AGENTES PARA O PRÓXIMO TICK';
+    $('signalLabel').textContent=pred.historical===true
+      ?'ÚLTIMA PREVISÃO SALVA · HISTÓRICO'
+      :decision==='WAIT'?'AGUARDANDO CONSENSO DOS AGENTES':'PREVISÃO DOS AGENTES PARA O PRÓXIMO TICK';
     $('signalMain').textContent=side;
     $('signalMain').className='signal-main '+(decision==='EVEN'?'even':decision==='ODD'?'odd':'wait');
     $('confidence').textContent=`Previsão: PAR ${votesEven}/6 · ÍMPAR ${votesOdd}/6 · neutros ${votesNeutral} | Prob. combinada diagnóstica: PAR ${evenPct.replace('.',',')}% / ÍMPAR ${oddPct.replace('.',',')}%`;
+    if(pred.historical===true){
+      const historicalId=pred.forecastId?' · forecast_id '+String(pred.forecastId):'';
+      const historicalSeq=Number(pred.seq)>0?' · tick '+Number(pred.seq):'';
+      $('signalNote').textContent='Registro histórico restaurado'+historicalSeq+historicalId+'. Não é um sinal executável nem autoriza compra. O motor aguardará uma nova previsão de tick ao vivo.';
+      return;
+    }
     $('signalNote').textContent=decision==='WAIT'
       ?'Sem compra: o resultado atual da previsão é AGUARDAR. O motor recalcula a direção a cada novo tick.'
       :'A direção de compra segue exclusivamente esta previsão: PAR compra PAR; ÍMPAR compra ÍMPAR. O quorum 4/6 faz parte da própria previsão. Brier, EV, Máquina do Tempo e demais análises continuam ativos como diagnósticos, mas não vetam nem trocam o sinal. Proteções operacionais de conta DEMO, saldo, limites, sincronização e contrato aberto continuam ativas.';
+  }
+
+  function showLatestSavedForecastInConsole(){
+    const item=state.savedForecasts.find(row=>row&&row.execution_status!=='DISCARDED_LATE_SIGNAL'
+      &&['EVEN','ODD','WAIT'].includes(String(row.prediction||row.decision||'')));
+    if(!item)return false;
+    const pEven=Number(item.p_even);
+    if(!Number.isFinite(pEven)||pEven<0||pEven>1)return false;
+    const audit=item.audit&&typeof item.audit==='object'?item.audit:{};
+    const votesEven=Number(item.votes_even??audit.votes_even??0);
+    const votesOdd=Number(item.votes_odd??audit.votes_odd??0);
+    const votesNeutral=Number(item.votes_neutral??audit.votes_neutral??Math.max(0,6-votesEven-votesOdd));
+    updatePredictionUI({
+      pEven,decision:String(item.prediction||item.decision||'WAIT'),
+      votesEven,votesOdd,votesNeutral,
+      forecastId:String(item.forecast_id||''),seq:Number(item.seq||0),historical:true
+    });
+    return true;
   }
 
   function correlationTone(value, percent=false){
@@ -2279,14 +2305,15 @@
         samples:Number(last.forecast_count||0),
         pDecision:last.ensemble.decision_probability===null||last.ensemble.decision_probability===undefined?null:Number(last.ensemble.decision_probability),
         evReference:snapshot.intelligence?.ev_reference||null,
-        eligible:Boolean(last.eligible_for_demo_trade)
+        eligible:false,
+        historical:true
       };
     }else if(!preserveNewerLivePrediction)state.lastPrediction=null;
     renderNeuralStats(state.neuralResult);
     renderNeuralModules({... (last||snapshot), professor:snapshot.professor||last?.professor, intelligence:snapshot.intelligence||last?.intelligence});
     renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
     if(state.lastPrediction)updatePredictionUI(state.lastPrediction);
-    else{
+    else if(!showLatestSavedForecastInConsole()){
       $('signalLabel').textContent='Histórico neural restaurado';
       $('signalMain').textContent='AGUARDANDO';$('signalMain').className='signal-main wait';
       $('confidence').textContent='—';$('signalNote').textContent='As previsões anteriores foram recuperadas. Aguardando novos ticks ao conectar à Deriv.';
@@ -2426,10 +2453,12 @@
       renderTimeMachine(result.time_machine);
       renderEinsteinCouncil(result.council,result.ensemble);
       renderSavedForecasts(state.savedForecasts,state.forecastTotal,state.persistenceStatus);
-      $("signalLabel").textContent="Histórico neural restaurado";
-      $("signalMain").textContent="AGUARDANDO";$("signalMain").className="signal-main wait";
-      $("confidence").textContent="—";
-      $("signalNote").textContent="Contexto sincronizado. Aguardando o próximo tick para produzir uma nova previsão.";
+      if(!showLatestSavedForecastInConsole()){
+        $("signalLabel").textContent="Histórico neural restaurado";
+        $("signalMain").textContent="AGUARDANDO";$("signalMain").className="signal-main wait";
+        $("confidence").textContent="—";
+        $("signalNote").textContent="Contexto sincronizado. Aguardando o próximo tick para produzir uma nova previsão.";
+      }
       addLog(result.resumed
         ?"Estado neural restaurado: "+(result.forecast_total||0)+" previsões preservadas; Máquina do Tempo auditou "+(result.time_machine?.test_forecasts||0)+" previsões fora da amostra."
         :"Albert Einstein treinou os agentes com "+result.history_size+" ticks históricos; replay concluído em "+Number(result.training_ms||performance.now()-replayStarted).toFixed(0)+" ms.");
