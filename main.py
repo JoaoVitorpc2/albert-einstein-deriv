@@ -4385,6 +4385,7 @@ class NeuralRegistry:
                 authoritative_votes = None
                 forecast_snapshot_status = "FORECAST_SNAPSHOT_UNAVAILABLE"
                 source_tick_identity_status = "LEGACY_SOURCE_UNVERIFIED"
+                proposal_epoch_status = "PROPOSAL_SPOT_UNVERIFIED"
                 purchase_epoch_status = "PURCHASE_EPOCH_UNVERIFIED"
                 if forecast_id:
                     forecast_row = self.db.execute(
