@@ -2807,16 +2807,16 @@
         try{
           result=await apiPost("/api/neural/tick",{
             client_id:state.neuralClientId,symbol,seq,digit,
-          deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
-          deriv_tick_interval_ms:derivTickIntervalMs,
-          tick_received_at:tickClock.tick_received_at??null,
-          tick_received_monotonic_ms:tickReceivedMonotonic,
-          tick_received_monotonic_source:'performance.now',
-          deriv_server_time:tickClock.deriv_server_time??null,
-          deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
-          tick_age_ms:tickClock.tick_age_ms??null,
-          local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
-          clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
+            deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
+            deriv_tick_interval_ms:derivTickIntervalMs,
+            tick_received_at:tickClock.tick_received_at??null,
+            tick_received_monotonic_ms:tickReceivedMonotonic,
+            tick_received_monotonic_source:'performance.now',
+            deriv_server_time:tickClock.deriv_server_time??null,
+            deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
+            tick_age_ms:tickClock.tick_age_ms??null,
+            local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
+            clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
             clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
             neural_queue_delay_ms:neuralQueueDelayMs
           });
@@ -3682,6 +3682,7 @@
     }
     const metadata=[];
     if(details.decision)metadata.push('previsão '+details.decision);
+    if(details.reason_code)metadata.push('motivo '+details.reason_code);
     if(details.active_contracts!==undefined)metadata.push('contratos abertos '+details.active_contracts);
     if(details.pending_buys!==undefined)metadata.push('compras pendentes '+details.pending_buys);
     if(details.error_code)metadata.push('código Deriv '+details.error_code);
@@ -3691,7 +3692,7 @@
       logType,
       event.event_id||null,
       Number(event.at)||null,
-      timing,
+      Object.keys(timing).length?timing:null,
       type
     );
   }
