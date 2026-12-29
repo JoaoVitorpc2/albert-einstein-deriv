@@ -141,8 +141,18 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+# Eventos de compra e diagnóstico por tick ficam no mesmo diário sequenciado.
+# Os resultados liquidados continuam sendo consultados separadamente.
 RUNNER_PURCHASE_EVENT_TYPES = {
-    "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "TRADE_OPENED",
+    "TICK_AUDIT",
+    "ENTRY_SKIPPED",
+    "PROPOSAL_SUBMITTED",
+    "PROPOSAL_DELAYED",
+    "PROPOSAL_REJECTED",
+    "PROPOSAL_UNCONFIRMED",
+    "ENTRY_REJECTED",
+    "ENTRY_UNCONFIRMED",
+    "TRADE_OPENED",
 }
 RUNNER_RESULT_EVENT_TYPES = {"TRADE_SETTLED"}
 _runner_stream_lock = threading.Lock()
