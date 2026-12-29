@@ -4325,9 +4325,11 @@
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
     }else if(targetEpoch===null||entryMatchesTarget!==true||settlementMatchesTarget!==true){
-      const reason='A Deriv encerrou o contrato fora do alvo esperado (tick-alvo '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'ausente')+', entrada real '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'ausente')+', saída real '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'ausente')+'). A automação foi pausada para não repetir uma entrada desalinhada.';
-      addLog(reason,'warn');
-      pauseBot(reason);
+      const explicitMismatch=entryMatchesTarget===false||settlementMatchesTarget===false;
+      const auditReason=explicitMismatch
+        ?'A auditoria Deriv registrou diferença entre o horário-alvo e os horários reais (alvo '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'ausente')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'não informada')+', encerramento '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'não informado')+').'
+        :'A Deriv não forneceu todos os epochs necessários para confirmar o alinhamento exato (alvo '+(targetEpoch!==null?formatSaoPauloDateTime(targetEpoch):'ausente')+', entrada '+(entryEpoch!==null?formatSaoPauloDateTime(entryEpoch):'não informada')+', encerramento '+(settledEpoch!==null?formatSaoPauloDateTime(settledEpoch):'não informado')+').';
+      addLog('AUDITORIA DE HORÁRIO · '+auditReason+' O contrato já foi liquidado e a proteção de compra por tick continua ativa; a automação foi mantida.','warn');
     }
   }
   async function handleContract(c){
