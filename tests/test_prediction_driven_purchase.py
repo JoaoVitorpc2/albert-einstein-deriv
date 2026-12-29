@@ -37,7 +37,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             processor,
         )
         self.assertNotIn("&&result.eligible_for_demo_trade", processor)
-        self.assertIn("updatePredictionUI(state.lastPrediction)", processor)
+        self.assertIn("updatePredictionUI(state.lastPrediction,staleSignalMessage)", processor)
 
     def test_trade_request_is_dispatched_before_heavy_panel_rendering(self):
         processor = source_block(
@@ -48,7 +48,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         dispatch = processor.index(
             'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);'
         )
-        forecast_render = processor.index("updatePredictionUI(state.lastPrediction)")
+        forecast_render = processor.index("updatePredictionUI(state.lastPrediction,staleSignalMessage)")
         history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
@@ -323,7 +323,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         display = source_block(
             UI,
-            "function updatePredictionUI(pred){",
+            "function updatePredictionUI(pred,waitingMessage=null){",
             "function correlationTone(value, percent=false){",
         )
         self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
@@ -646,6 +646,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("if(freshness.fresh)", processor)
         self.assertIn("DISCARDED_LATE_SIGNAL", processor)
         self.assertIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", processor)
+        self.assertIn("event.forecast.execution_status='DISCARDED_LATE_SIGNAL'", processor)
+        self.assertIn("event.forecast.execution_reason=freshness.reason", processor)
         self.assertIn("updateSavedForecastsFromTick(result)", processor)
         fresh_branch = processor[
             processor.index("if(freshness.fresh)"):
