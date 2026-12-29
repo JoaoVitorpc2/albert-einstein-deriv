@@ -33,7 +33,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.neuralResult=null", self.queue_processor)
         self.assertIn("tickIdentity,tickSource:'live_subscription'", self.html)
         self.assertIn("tickSource!=='live_subscription'", self.queue_processor)
-        self.assertIn("state.lastDerivEpoch=historyEpoch", self.html)
+        self.assertIn("const historyEpoch=Number(times[times.length-1])", self.html)
+        self.assertIn("state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
 
     def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
