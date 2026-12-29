@@ -78,8 +78,8 @@ DECISION_POLICY_VERSION = 6
 TRADE_POLICY_VERSION = 9
 ENSEMBLE_POLICY_VERSION = 2
 ROLLING_SIZE = 250
-# Evidência prequential recuperada do arquivo de previsões do mesmo cliente/ativo.
-EV_EVIDENCE_LIMIT = 10_000
+# Evidência prequential recente para diagnósticos; o arquivo completo permanece intacto.
+EV_EVIDENCE_LIMIT = 5_000
 EV_REFERENCE_NEIGHBORS = 5_000
 EV_REFERENCE_MINIMUM_SAMPLES = 100
 EV_REFERENCE_REFRESH_EVERY = 5
@@ -1375,11 +1375,19 @@ class NeuralSession:
         if any(not isinstance(d, int) or isinstance(d, bool) or not 0 <= d <= 9 for d in clean_digits):
             raise ValueError("Historico inicial contem digito invalido.")
 
-        # A Máquina do Tempo usa uma sessao sombra independente. Em uma sessao
-        # nova, seu treino historico e adotado; em uma sessao ja aprendida, ele
-        # funciona como auditoria independente e nao sobrescreve os pesos atuais.
+        # Em uma sessão já treinada, a Máquina do Tempo já possui relatório
+        # persistido. Reexecutar 600 ticks-sombra em toda reconexão só atrasa a
+        # recuperação e não melhora os pesos ativos; reutilize o relatório salvo.
         replay_started = time.perf_counter()
-        tm = self._run_time_machine(clean_digits, adopt=not had_previous_state)
+        cached_tm = self.time_machine_report
+        if had_previous_state and isinstance(cached_tm, dict):
+            tm = dict(cached_tm)
+            tm["replay_skipped_on_restore"] = True
+            tm["reused_cached_report"] = True
+        else:
+            tm = self._run_time_machine(clean_digits, adopt=not had_previous_state)
+            tm["replay_skipped_on_restore"] = False
+            tm["reused_cached_report"] = False
         tm["validates_active_model"] = bool(
             not had_previous_state and tm.get("adopted_as_initial_training")
         )
@@ -3566,6 +3574,10 @@ class NeuralRegistry:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_client_symbol_time "
             "ON forecasts(client_id, symbol, created_at DESC)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_forecasts_symbol_client_time "
+            "ON forecasts(symbol, client_id, created_at DESC)"
         )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_forecasts_ev_history "
