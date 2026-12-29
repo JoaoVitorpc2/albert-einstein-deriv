@@ -2173,7 +2173,7 @@
         const side=item.prediction==='EVEN'?'PAR':item.prediction==='ODD'?'ÍMPAR':'SEM PREVISÃO';
         const probability=(Math.max(Number(item.p_even)||0,Number(item.p_odd)||0)*100).toFixed(1).replace('.',',')+'%';
         const when=formatSaoPauloDateTime(forecastSourceEpoch(item));
-        const liveSource=item.timestamp_source==='DERIV_LIVE_TICK'||['live_subscription','worker_live_subscription'].includes(String(item.tick_source||item.audit?.tick_source||''));
+        const liveSource=item.timestamp_source==='DERIV_LIVE_TICK';
         const sourceLabel=liveSource?'DERIV AO VIVO':'ORIGEM ANTIGA NÃO VERIFICADA';
         let result='PENDENTE',klass='muted';
         if(item.status==='EVALUATED'){
