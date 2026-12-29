@@ -2824,7 +2824,7 @@
           evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
-        const freshness=liveSignalFreshness(candidatePrediction);
+        const freshness=liveSignalTargetWindow(candidatePrediction);
         let staleSignalMessage=null;
         if(freshness.fresh){
           state.lastPrediction=candidatePrediction;
@@ -3924,7 +3924,7 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,targetEpoch:pred.targetEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,derivEpoch:pred.derivEpoch,targetEpoch:pred.targetEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
