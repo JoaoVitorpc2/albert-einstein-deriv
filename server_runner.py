@@ -156,6 +156,15 @@ def finite_number(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+def deriv_trade_is_eligible(result: Any) -> bool:
+    """Only an explicit, cadence-valid engine authorization may launch a DEMO order."""
+    return (
+        isinstance(result, dict)
+        and result.get("cadence_valid") is True
+        and result.get("eligible_for_demo_trade") is True
+    )
+
+
 def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
     value = finite_number(quote)
     precision = finite_number(pip_size)
@@ -167,18 +176,9 @@ def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
 
 
 def is_demo_account(account: dict[str, Any]) -> bool:
-    kind = str(
-        account.get("account_type")
-        or account.get("type")
-        or account.get("accountType")
-        or ""
-    ).strip().lower()
-    return (
-        kind == "demo"
-        or account.get("is_demo") is True
-        or account.get("is_virtual") is True
-        or account.get("isDemo") is True
-    )
+    """Trust only the New Options API account_type enum: demo | real."""
+    kind = account.get("account_type")
+    return isinstance(kind, str) and kind.strip().lower() == "demo"
 
 
 def account_records(body: Any) -> list[dict[str, Any]]:
@@ -558,6 +558,7 @@ class DemoRunner:
             "count": 1000,
             "end": "latest",
             "style": "ticks",
+            "subscribe": 1,
         }, timeout=25.0)
         history = history_response.get("history", {})
         prices = history.get("prices", []) if isinstance(history, dict) else []
@@ -593,12 +594,8 @@ class DemoRunner:
         })
         self.last_tick_at = time.time()
         await self.update("PAUSED" if self.desired_state != "RUNNING" else "RUNNING")
-        tick_subscription = await self.connection.request({
-            "ticks": symbol,
-            "subscribe": 1,
-        })
-        if tick_subscription.get("tick"):
-            self.connection.deferred.append(tick_subscription)
+        # ticks_history com subscribe=1 já entrega o histórico e mantém o stream
+        # contínuo na mesma assinatura, sem janela entre duas requisições.
         balance_response = await self.connection.request({"balance": 1, "subscribe": 1})
         self._accept_balance(balance_response.get("balance"))
         saved_state = self.session.get("state", {})
@@ -931,6 +928,7 @@ class DemoRunner:
         if (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
+            and deriv_trade_is_eligible(result)
             and not state.get("buyUncertain")
         ):
             if (
@@ -975,7 +973,8 @@ class DemoRunner:
         """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
         if (
-            result.get("cadence_valid") is not True
+            not deriv_trade_is_eligible(result)
+            or prediction.get("eligible") is not True
             or not isinstance(result.get("new_forecast"), dict)
             or prediction_seq <= 0
             or prediction.get("decision") not in ("EVEN", "ODD")
@@ -998,7 +997,7 @@ class DemoRunner:
             state["pendingBuyRequests"] = pending_requests
         if prediction_seq <= int(state.get("lastTradeSeq", -100000)):
             return
-        if len(self.active_contracts) + len(pending_requests) > MAX_ACTIVE_CONTRACTS:
+        if len(self.active_contracts) + len(pending_requests) >= MAX_ACTIVE_CONTRACTS:
             return
 
         stake_base = finite_number(self.settings().get("stake"))
