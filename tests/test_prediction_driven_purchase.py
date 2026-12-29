@@ -509,5 +509,85 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("expected_value_reference(", (ROOT / "einstein_intelligence.py").read_text(encoding="utf-8"))
 
 
+    def test_browser_requests_history_once_then_opens_a_separate_live_ticks_subscription(self):
+        request_feed = source_block(UI, "function requestFeed(){", "function connectSocket(url,mode,isReconnect=false){")
+        live_subscription = source_block(UI, "function startLiveTickSubscription(){", "function onTick(tick){")
+        history = source_block(UI, "function onHistory(data){", "function requestFeed(){")
+        self.assertIn("ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:historyReqId", request_feed)
+        self.assertNotIn("ticks_history:sym,count:1000,end:'latest',style:'ticks',subscribe:1", request_feed)
+        self.assertIn("ticks:state.symbol,subscribe:1", live_subscription)
+        self.assertIn("responseReqId", history)
+        self.assertIn("seedNeuralHistory(state.history.slice())", history)
+        self.assertIn("startLiveTickSubscription()", history)
+        self.assertNotIn("queueNeuralTick", history)
+
+    def test_browser_live_ticks_are_identity_bound_and_historical_ticks_never_enter_trade_queue(self):
+        on_tick = source_block(UI, "function onTick(tick){", "function onHistory(data){")
+        socket = source_block(UI, "ws.onmessage=(event)=>{", "ws.onerror=()=>")
+        queue = source_block(UI, "function processPendingNeuralDigits(){", "function queueNeuralTick(tick){")
+        self.assertIn("const tickIdentity=state.symbol+':'+String(tickEpoch)", on_tick)
+        self.assertIn("tickSource:'live_subscription'", on_tick)
+        self.assertIn("LIVE_WARMUP_TICKS", on_tick)
+        self.assertIn("state.tickStreamSubscriptionId", socket)
+        self.assertIn("echoedCurrentSymbol", socket)
+        self.assertIn("tickSource!=='live_subscription'", queue)
+        self.assertIn("deriv_tick_id:tickIdentity", queue)
+        self.assertIn("deriv_tick_source:tickSource", queue)
+
+    def test_browser_trade_and_proposal_must_keep_the_same_live_tick_identity(self):
+        current_signal = source_block(UI, "function isCurrentDerivTickSignal(signal){", "function maybeRequestTrade(pred){")
+        request = source_block(UI, "function maybeRequestTrade(pred){", "async function handleProposal(data){")
+        proposal = source_block(UI, "async function handleProposal(data){", "function handleBuy(data){")
+        self.assertIn("signal?.tickSource==='live_subscription'", current_signal)
+        self.assertIn("signal?.derivTickId===state.lastLiveTickIdentity", current_signal)
+        self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
+        self.assertIn("pending.derivTickId!==state.lastLiveTickIdentity", proposal)
+        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
+
+    def test_browser_requires_exact_official_purchase_time_to_match_prediction_epoch(self):
+        buy = source_block(UI, "function handleBuy(data){", "function normalizeSettledContractMeta")
+        self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
+        self.assertNotIn("buy.purchase_time??buy.start_time", buy)
+        self.assertIn("purchaseEpoch===predictionEpoch", buy)
+        self.assertIn("if(!state.activeContractMeta.purchaseMatchesPrediction)", buy)
+
+    def test_settlement_payload_preserves_prediction_purchase_epoch_and_live_tick_id(self):
+        payload = source_block(UI, "function buildDemoTradeOutcomePayload", "async function recordDemoTradeOutcome")
+        settlement = source_block(UI, "async function finalizeDemoContractSettlement", "async function handleContract")
+        self.assertIn("prediction_epoch:positiveDerivEpoch(meta.predictionEpoch??meta.derivEpoch)", payload)
+        self.assertIn("purchase_epoch:positiveDerivEpoch(meta.purchaseEpoch)", payload)
+        self.assertIn("deriv_tick_id:meta.derivTickId", payload)
+        self.assertIn("tick_source:meta.tickSource", payload)
+        self.assertIn("prediction_tick_id:settledMeta.derivTickId", settlement)
+        self.assertIn("purchase_matches_prediction:settledMeta.purchaseMatchesPrediction===true", settlement)
+        self.assertIn("settledEpoch!==null?'deriv':'local_received'", settlement)
+
+    def test_backend_rejects_unidentified_browser_ticks_and_persists_live_epoch_and_identity(self):
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        tick_route = source_block(backend, '@app.post("/api/neural/tick")', '@app.post("/api/neural/tick_batch")')
+        self.assertIn("payload.deriv_tick_source == 'live_subscription'", tick_route)
+        self.assertIn("source_tick_id == expected_tick_id", tick_route)
+        self.assertIn("if not live_source_valid:", tick_route)
+        self.assertIn('source_forecast["deriv_tick_id"] = source_tick_id', tick_route)
+        self.assertIn('source_audit["tick_source"] = tick_source', tick_route)
+        self.assertIn("result[\"timestamp_source\"] = 'DERIV_LIVE_TICK'", tick_route)
+
+    def test_backend_scores_operation_feedback_only_when_result_matches_the_same_saved_forecast_tick(self):
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        trade = source_block(backend, "def record_trade_outcome(", "def _hydrate_ev_evidence")
+        route = source_block(backend, '@app.post("/api/neural/trade_result")', '@app.post("/api/neural/audit")')
+        self.assertIn("stored_epoch == float(prediction_epoch)", trade)
+        self.assertIn('str(stored_tick_id or "") == str(deriv_tick_id)', trade)
+        self.assertIn('source_tick_identity_status == "LIVE_TICK_IDENTITY_CONFIRMED"', trade)
+        self.assertIn('"source_tick_identity_status": source_tick_identity_status', trade)
+        self.assertIn("payload.prediction_epoch, payload.purchase_epoch, payload.deriv_tick_id, payload.tick_source", route)
+
+    def test_saved_forecasts_mark_legacy_timestamps_as_unverified(self):
+        browser = source_block(UI, "function renderSavedForecasts(items,total,persistence){", "function persistBrierPolicy(){")
+        backend = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("'ORIGEM ANTIGA NÃO VERIFICADA'", browser)
+        self.assertIn('"LEGACY_UNVERIFIED"', backend)
+        self.assertIn('"DERIV_LIVE_TICK"', backend)
+
 if __name__ == "__main__":
     unittest.main()
