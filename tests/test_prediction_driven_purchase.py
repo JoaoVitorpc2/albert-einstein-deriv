@@ -557,7 +557,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", current_signal)
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
-        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertIn("if(proposalSpotEpoch===null)", proposal)
+        self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertNotIn("if(!proposalMatchesPrediction)", proposal)
 
     def test_browser_binds_purchase_to_quote_spot_time_and_keeps_real_purchase_epoch(self):
         buy = source_block(UI, "function handleBuy(data){", "function normalizeSettledContractMeta")
