@@ -4478,6 +4478,25 @@ class NeuralRegistry:
                             "PURCHASE_TIME_RECORDED" if _is_finite_number(purchase_epoch)
                             else "PURCHASE_TIME_UNVERIFIED"
                         )
+                        # Persist the real one-tick settlement check alongside the forecast's
+                        # observed successor. Integer Deriv epochs are compared only as supplied;
+                        # no millisecond timestamp or projected tick is fabricated.
+                        observed_successor_epoch = (
+                            float(successor_tick_audit.get("next_tick_epoch"))
+                            if _is_finite_number(successor_tick_audit.get("next_tick_epoch")) else None
+                        )
+                        settlement_epoch_for_audit = (
+                            float(settled_epoch) if _is_finite_number(settled_epoch) else None
+                        )
+                        successor_tick_audit.update({
+                            "expected_settlement_epoch": observed_successor_epoch,
+                            "settled_epoch": settlement_epoch_for_audit,
+                            "settlement_matches_target": (
+                                observed_successor_epoch == settlement_epoch_for_audit
+                                if observed_successor_epoch is not None and settlement_epoch_for_audit is not None
+                                else None
+                            ),
+                        })
                         if (
                             stored_decision == direction and isinstance(stored_audit, dict)
                             and math.isfinite(stored_even) and math.isfinite(stored_odd)
