@@ -2829,7 +2829,7 @@
           evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
-        const freshness=liveSignalTargetWindow(candidatePrediction);
+        const freshness=liveSignalCurrentness(candidatePrediction);
         let staleSignalMessage=null;
         if(freshness.fresh){
           state.lastPrediction=candidatePrediction;
@@ -3292,7 +3292,6 @@
         // /time tem segundos inteiros: mantemos ±500 ms de quantização
         // mais metade do RTT como incerteza explícita.
         const sampleMonotonic=pending.sentMonotonic+(roundTripMs/2);
-        const receivedWallMs=Date.now();
         const sampleWallMs=pending.sentWallMs+(roundTripMs/2);
         const serverEpochMs=serverEpoch*1000;
         const clockOffsetMs=serverEpochMs-sampleWallMs;
@@ -3310,11 +3309,11 @@
           (best,sample)=>!best||sample.rttMs<best.rttMs?sample:best,null
         );
         const bestSample=state.derivTimeSync;
-        if(Math.abs(clockOffsetMs)>=5000){
-          const sign=clockOffsetMs>0?'+':'';
-          addLog('Relógio sincronizado com a Deriv: servidor − celular = '+sign+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. As previsões continuam usando o epoch do tick, exibido em Brasília.','warn');
+        if(Math.abs(bestSample.localClockOffsetMs)>=5000){
+          const sign=bestSample.localClockOffsetMs>0?'+':'';
+          addLog('Relógio sincronizado com a Deriv: servidor − celular = '+sign+Math.round(bestSample.localClockOffsetMs)+' ms; RTT '+Math.round(bestSample.rttMs)+' ms. As previsões continuam usando o epoch original dos ticks.','warn');
         }else{
-          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms; incerteza estimada ±'+Math.round(bestSample.uncertaintyMs)+' ms. Horários dos ticks continuam usando o epoch original da Deriv.');
+          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(bestSample.localClockOffsetMs)+' ms; RTT '+Math.round(bestSample.rttMs)+' ms; incerteza estimada ±'+Math.round(bestSample.uncertaintyMs)+' ms. Horários dos ticks continuam usando o epoch original da Deriv.');
         }
         // Coleta um pequeno lote de amostras por conexão e conserva a de menor RTT.
         // /time tem precisão de segundos; isto melhora a estimativa, não cria precisão inexistente.
@@ -3977,7 +3976,7 @@
 
   // A janela depende da chegada efetiva de um tick mais recente e da idade
   // medida do sinal; não há epoch-alvo calculado a partir da cadência anterior.
-  function liveSignalTargetWindow(signal){
+  function liveSignalCurrentness(signal){
     return liveSignalFreshness(signal);
   }
 
@@ -3998,7 +3997,7 @@
     if(!pred||!['EVEN','ODD'].includes(pred.decision))return reportTradeBlock('a previsão final foi '+String(pred?.decision||'indisponível')+'; somente PAR ou ÍMPAR gera uma proposta','no-direction-'+String(pred?.decision||'missing'));
     if(pred.tickSource!=='live_subscription'||pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch))return reportTradeBlock('a previsão não veio da assinatura de ticks ao vivo desta conexão','non-live-source-tick');
     if(!isValidLiveDerivSignal(pred))return reportTradeBlock('a previsão não contém identidade ao vivo e intervalo real válido entre ticks','invalid-source-tick');
-    const freshness=liveSignalTargetWindow(pred);
+    const freshness=liveSignalCurrentness(pred);
     if(!freshness.fresh)return reportTradeBlock(
       freshness.reason==='newer_tick_received'
         ?'sinal descartado: um tick mais recente já chegou antes da compra'
@@ -4088,11 +4087,11 @@
         '. Nenhuma compra será enviada com horário ou tick diferente da previsão.','warn');
       return;
     }
-    const targetWindow=liveSignalTargetWindow(pending);
-    if(!targetWindow.fresh){
+    const signalCurrentness=liveSignalCurrentness(pending);
+    if(!signalCurrentness.fresh){
       releaseDerivTradeReservation();
       addLog(
-        targetWindow.reason==='newer_tick_received'
+        signalCurrentness.reason==='newer_tick_received'
           ?'Proposta descartada: um tick real mais recente já chegou. Nenhuma entrada atrasada será feita.'
           :'Proposta descartada: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma entrada atrasada será feita.',
         'warn'
@@ -4126,8 +4125,8 @@
       addLog('Compra cancelada: a tentativa não pôde ser salva de forma durável antes do envio. Nenhum buy foi enviado à Deriv.','warn');
       return;
     }
-    const finalTargetWindow=liveSignalTargetWindow(pending);
-    if(String(state.pendingBuyMeta?.buyReqId||'')!==String(buyReqId)||!finalTargetWindow.fresh){
+    const finalSignalCurrentness=liveSignalCurrentness(pending);
+    if(String(state.pendingBuyMeta?.buyReqId||'')!==String(buyReqId)||!finalSignalCurrentness.fresh){
       if(String(state.pendingBuyMeta?.buyReqId||'')===String(buyReqId)){
         state.pendingBuyMeta=null;
         await persistMartingaleState();
@@ -4135,7 +4134,7 @@
       releaseDerivTradeReservation();
       updateResetPLButton();
       addLog(
-        finalTargetWindow.reason==='newer_tick_received'
+        finalSignalCurrentness.reason==='newer_tick_received'
           ?'Compra cancelada antes do envio: um tick real mais recente chegou ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.'
           :'Compra cancelada antes do envio: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma compra será enviada em um tick posterior.',
         'warn'
