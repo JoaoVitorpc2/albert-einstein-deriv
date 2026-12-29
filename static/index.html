@@ -3285,7 +3285,16 @@
           const sign=clockOffsetMs>0?'+':'';
           addLog('Relógio sincronizado com a Deriv: servidor − celular = '+sign+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. As previsões continuam usando o epoch do tick, exibido em Brasília.','warn');
         }else{
-          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms. Horários das previsões em America/Sao_Paulo.');
+          addLog('Relógio da Deriv sincronizado. Diferença servidor − celular: '+Math.round(clockOffsetMs)+' ms; RTT '+Math.round(roundTripMs)+' ms; incerteza estimada ±'+Math.round(bestSample.uncertaintyMs)+' ms. Horários dos ticks continuam usando o epoch original da Deriv.');
+        }
+        // Coleta um pequeno lote de amostras por conexão e conserva a de menor RTT.
+        // /time tem precisão de segundos; isto melhora a estimativa, não cria precisão inexistente.
+        if(state.derivTimeSyncSamples.length<4){
+          setTimeout(()=>{
+            if(state.ws&&state.ws.readyState===WebSocket.OPEN&&!state.derivTimeSyncRequest){
+              requestDerivTimeSync();
+            }
+          },150);
         }
         return;
       }
