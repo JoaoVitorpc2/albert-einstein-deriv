@@ -3791,9 +3791,9 @@
     const p=data.proposal;if(!p||!state.pendingProposal)return;
     const pending=state.pendingProposal;state.pendingProposal=null;
     updateResetPLButton();
-    if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
+    if(!state.auto||state.paused||state.mode!=='demo'){
       releaseDerivTradeReservation();
-      addLog('Compra cancelada: automação pausada ou motor neural sem sincronização.');return;
+      addLog('Compra cancelada: a automação DEMO foi desativada ou pausada depois da previsão.');return;
     }
     // A resposta de proposta pode chegar depois de ticks mais novos. O sinal
     // continua vinculado ao tick original e só segue se a própria cotação confirmar
@@ -3840,12 +3840,12 @@
       addLog('Compra cancelada: a tentativa não pôde ser salva de forma durável antes do envio. Nenhum buy foi enviado à Deriv.','warn');
       return;
     }
-    if(!state.auto||state.paused||state.mode!=='demo'||state.neuralBlocked){
+    if(!state.auto||state.paused||state.mode!=='demo'){
       state.pendingBuyMeta=null;
       await persistMartingaleState();
       releaseDerivTradeReservation();
       updateResetPLButton();
-      addLog('Compra cancelada: o estado DEMO/automático ou a sincronização neural mudou durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
+      addLog('Compra cancelada: o estado da automação DEMO mudou durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
       return;
     }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; comprando por ${pending.amount.toFixed(2)} ${state.currency||''} · direção definida exclusivamente pela previsão · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
