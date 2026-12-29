@@ -2731,6 +2731,13 @@
           forecast_ready_lag_ms:forecastReadyLagMs
         };
         if(latestCreatedForecast&&typeof latestCreatedForecast==='object')latestCreatedForecast.tick_clock=forecastTickClock;
+        if(Array.isArray(result.batch_events)){
+          for(const event of result.batch_events){
+            if(event?.kind==='created'&&event.forecast?.forecast_id===latestCreatedForecast?.forecast_id){
+              event.forecast.tick_clock=forecastTickClock;
+            }
+          }
+        }
         state.lastPrediction={
           seq:Number(result.seq||state.neuralSeq),
           symbol,
