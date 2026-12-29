@@ -29,6 +29,8 @@ CONTROL_POLL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
 MAX_PENDING_TRADE_TASKS = 3
 MAX_ACTIVE_CONTRACTS = 5
+EXECUTABLE_TICK_AGE_RATIO = 0.85
+MAX_EXECUTABLE_TICK_AGE_MS = 10_000.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
 logging.basicConfig(
@@ -926,6 +928,8 @@ class DemoRunner:
             "pDecision": finite_number(ensemble.get("decision_probability")),
             "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
             "receiveCounter": received_counter,
+            "tickReceivedMonotonic": received_monotonic,
+            "tickIntervalMs": tick_interval_ms,
             "timing": telemetry,
         }
         state = self.session["state"]
@@ -1102,17 +1106,27 @@ class DemoRunner:
         )
 
         def signal_is_current() -> bool:
+            received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
+            interval_ms_value = finite_number(prediction.get("tickIntervalMs"))
+            if received_monotonic_value is None or interval_ms_value is None or interval_ms_value <= 0:
+                return False
+            signal_age_ms = max(0.0, (time.perf_counter() - received_monotonic_value) * 1000.0)
+            execution_window_ms = min(
+                MAX_EXECUTABLE_TICK_AGE_MS,
+                interval_ms_value * EXECUTABLE_TICK_AGE_RATIO,
+            )
             return (
                 self.desired_state == "RUNNING"
                 and self.seq == prediction_seq
                 and expected_receive_counter == self.latest_received_tick_counter
+                and signal_age_ms < execution_window_ms
             )
 
         if not signal_is_current():
             pending_requests.pop(str(prediction_seq), None)
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Sinal descartado antes da cotação: um tick mais recente já chegou.",
+                "Sinal descartado antes da cotação: chegou um tick mais recente ou expirou a janela segura do tick de origem.",
                 seq=prediction_seq,
                 forecast_id=meta.get("forecastId"),
                 timing=meta.get("timing"),
@@ -1160,7 +1174,7 @@ class DemoRunner:
                 pending_requests.pop(str(prediction_seq), None)
                 self.record_event(
                     "ENTRY_SKIPPED",
-                    "Proposta recebida após um tick mais recente; compra não enviada.",
+                    "Proposta recebida após um tick mais recente ou depois da janela segura; compra não enviada.",
                     seq=prediction_seq,
                     forecast_id=meta.get("forecastId"),
                     proposal_spot_time=proposal_spot_time,
