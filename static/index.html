@@ -1164,14 +1164,14 @@
       const forecastId=String(details.forecast_id||'').trim();
       const purchaseEpoch=Number(details.purchase_epoch);
       if(Number.isFinite(predictionEpoch)&&predictionEpoch>0)tickAuditParts.push('tick de origem '+formatSaoPauloDateTime(predictionEpoch));
-      if(Number.isFinite(targetEpoch)&&targetEpoch>0)tickAuditParts.push('tick-alvo esperado '+formatSaoPauloDateTime(targetEpoch));
+      if(Number.isFinite(targetEpoch)&&targetEpoch>0)tickAuditParts.push('próximo tick estimado '+formatSaoPauloDateTime(targetEpoch));
       if(forecastId)tickAuditParts.push('forecast_id '+forecastId);
       if(predictionTickId)tickAuditParts.push('tick de origem ID '+predictionTickId);
       if(Number.isFinite(purchaseEpoch)&&purchaseEpoch>0)tickAuditParts.push('compra '+formatSaoPauloDateTime(purchaseEpoch));
       const entryDetailEpoch=Number(details.entry_epoch);
       if(Number.isFinite(entryDetailEpoch)&&entryDetailEpoch>0)tickAuditParts.push('entrada real '+formatSaoPauloDateTime(entryDetailEpoch));
-      if(details.entry_matches_target===true)tickAuditParts.push('entrada alinhada ao tick-alvo');
-      else if(details.entry_matches_target===false)tickAuditParts.push('entrada fora do tick-alvo');
+      if(details.entry_matches_target===true)tickAuditParts.push('entrada no horário estimado');
+      else if(details.entry_matches_target===false)tickAuditParts.push('entrada diferente do horário estimado');
       const settledDetailEpoch=Number(details.settled_epoch);
       const expectedSettlementEpoch=Number(details.expected_settlement_epoch);
       if(Number.isFinite(settledDetailEpoch)&&settledDetailEpoch>0)tickAuditParts.push('encerramento real '+formatSaoPauloDateTime(settledDetailEpoch));
@@ -1439,7 +1439,7 @@
     }
     const targetEpoch=positiveDerivEpoch(pred.targetEpoch);
     const targetNote=targetEpoch
-      ?' Tick-alvo esperado: '+formatSaoPauloDateTime(targetEpoch)+'. A origem da previsão é o tick anterior; a ordem precisa chegar à Deriv antes do alvo.'
+      ?' Próximo tick estimado: '+formatSaoPauloDateTime(targetEpoch)+'. Estimativa baseada no intervalo anterior; o horário efetivo é confirmado pela Deriv.'
       :' O horário-alvo do próximo tick ainda não foi confirmado.';
     $('signalNote').textContent=decision==='WAIT'
       ?'Sem compra: o resultado atual da previsão é AGUARDAR. O motor recalcula a direção a cada novo tick.'+targetNote
@@ -4012,7 +4012,7 @@
     const targetWindow=liveSignalTargetWindow(pending);
     if(!targetWindow.fresh){
       releaseDerivTradeReservation();
-      addLog('Proposta descartada: não há mais margem segura para enviar o buy antes do tick-alvo '+formatSaoPauloDateTime(pending.targetEpoch)+'. Nenhuma entrada atrasada será feita.','warn');
+      addLog('Proposta descartada: a janela estimada para enviar o buy antes do próximo tick terminou ('+formatSaoPauloDateTime(pending.targetEpoch)+'). Nenhuma entrada atrasada será feita.','warn');
       return;
     }
     const ask=Number(p.ask_price),payout=Number(p.payout);
@@ -4050,7 +4050,7 @@
       }
       releaseDerivTradeReservation();
       updateResetPLButton();
-      addLog('Compra cancelada antes do envio: o tick-alvo '+formatSaoPauloDateTime(pending.targetEpoch)+' já chegou, está próximo demais ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.','warn');
+      addLog('Compra cancelada antes do envio: a janela estimada do próximo tick terminou ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.','warn');
       return;
     }
     if(!state.auto||state.paused||state.mode!=='demo'){
@@ -4061,7 +4061,7 @@
       addLog('Compra cancelada: o estado da automação DEMO mudou durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
       return;
     }
-    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy antes do tick-alvo ${formatSaoPauloDateTime(pending.targetEpoch)} · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy dentro da janela estimada do próximo tick (${formatSaoPauloDateTime(pending.targetEpoch)}) · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     if(!send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
@@ -4161,7 +4161,7 @@
     }
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     const sourceLabel=predictionEpoch!==null?' · tick de origem '+formatSaoPauloDateTime(predictionEpoch):'';
-    const targetLabel=targetEpoch!==null?' · tick-alvo esperado '+formatSaoPauloDateTime(targetEpoch):' · tick-alvo indisponível';
+    const targetLabel=targetEpoch!==null?' · próximo tick estimado '+formatSaoPauloDateTime(targetEpoch):' · próximo tick sem estimativa';
     const forecastIdLabel=pendingMeta.forecastId?' · forecast_id '+String(pendingMeta.forecastId):' · forecast_id não disponível';
     const tickIdentityLabel=pendingMeta.derivTickId?' · tick de origem ID '+String(pendingMeta.derivTickId):'';
     const purchaseLabel=purchaseEpoch!==null?' · compra confirmada '+formatSaoPauloDateTime(purchaseEpoch):'';
