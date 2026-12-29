@@ -21,7 +21,7 @@ class TickStreamingUiTests(unittest.TestCase):
 
     def test_each_completed_tick_updates_prediction_and_forecast_history(self):
         self.assertIn("updateSavedForecastsFromTick(result)", self.queue_processor)
-        self.assertIn("updatePredictionUI(state.lastPrediction)", self.queue_processor)
+        self.assertIn("updatePredictionUI(state.lastPrediction,staleSignalMessage)", self.queue_processor)
         self.assertIn("renderNeuralStats(result)", self.queue_processor)
         self.assertIn("renderNeuralModules(result)", self.queue_processor)
 
