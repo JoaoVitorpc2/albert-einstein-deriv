@@ -1111,6 +1111,9 @@ class EinsteinEngineTests(unittest.TestCase):
                     "context_key": "R_10|balanced|convergent",
                     "votes_even": 5,
                     "votes_odd": 1,
+                    "deriv_epoch": 123456.0,
+                    "deriv_tick_id": f"{self.symbol}:123456",
+                    "tick_source": "live_subscription",
                     "agent_predictions": [],
                 },
             }
@@ -1130,6 +1133,10 @@ class EinsteinEngineTests(unittest.TestCase):
                 ask_price=1.0,
                 payout=1.8,
                 votes_for=5,
+                prediction_epoch=123456.0,
+                purchase_epoch=123456.0,
+                deriv_tick_id=f"{self.symbol}:123456",
+                tick_source="live_subscription",
             )
             self.assertFalse(result["duplicate"])
             self.assertAlmostEqual(result["trade"]["expected_value"], 0.26)
@@ -1147,6 +1154,8 @@ class EinsteinEngineTests(unittest.TestCase):
                 "forecast-audit-1", "EVEN", 1.0, -1.0,
                 context_key="R_10|balanced|convergent",
                 prediction_probability=0.7, ask_price=1.0, payout=1.8, votes_for=5,
+                prediction_epoch=123456.0, purchase_epoch=123456.0,
+                deriv_tick_id=f"{self.symbol}:123456", tick_source="live_subscription",
             )
             self.assertTrue(duplicate["duplicate"])
             registry.db.close()
@@ -1202,6 +1211,9 @@ class EinsteinEngineTests(unittest.TestCase):
                     "p_odd": 0.20,
                     "votes_even": 5,
                     "votes_odd": 1,
+                    "deriv_epoch": 123456.0,
+                    "deriv_tick_id": f"{self.symbol}:123456",
+                    "tick_source": "live_subscription",
                     "agent_predictions": agent_predictions,
                 },
             }
@@ -1222,6 +1234,10 @@ class EinsteinEngineTests(unittest.TestCase):
                 ask_price=1.0,
                 payout=1.8,
                 votes_for=1,
+                prediction_epoch=123456.0,
+                purchase_epoch=123456.0,
+                deriv_tick_id=f"{self.symbol}:123456",
+                tick_source="live_subscription",
             )
 
             self.assertFalse(result["duplicate"])
