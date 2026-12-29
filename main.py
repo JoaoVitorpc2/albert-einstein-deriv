@@ -288,6 +288,14 @@ class NeuralTickRequest(NeuralBase):
     # Used by the local browser/Termux path; derived from consecutive Deriv tick epochs.
     # Negative values are allowed through validation so they fail closed as invalid cadence.
     deriv_tick_interval_ms: float | None = None
+    # Browser clock diagnostics sampled against the official Deriv time endpoint.
+    tick_received_at: float | None = Field(default=None, ge=0)
+    deriv_server_time: int | None = Field(default=None, ge=0)
+    deriv_server_time_at_tick: float | None = Field(default=None, ge=0)
+    tick_age_ms: float | None = None
+    local_clock_offset_ms: float | None = None
+    clock_sync_rtt_ms: float | None = Field(default=None, ge=0)
+    neural_queue_delay_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
 
@@ -433,6 +441,7 @@ class TradeOutcomeRequest(NeuralBase):
     votes_for: int | None = Field(default=None, ge=0, le=6)
     prediction_epoch: float | None = Field(default=None, ge=0)
     purchase_epoch: float | None = Field(default=None, ge=0)
+    proposal_spot_epoch: float | None = Field(default=None, ge=0)
     deriv_tick_id: str | None = Field(default=None, max_length=128)
     tick_source: str | None = Field(default=None, max_length=40)
     entry_epoch: float | None = Field(default=None, ge=0)
@@ -4325,6 +4334,7 @@ class NeuralRegistry:
         tick_source: str | None = None,
         entry_epoch: float | None = None,
         settled_epoch: float | None = None,
+        proposal_spot_epoch: float | None = None,
     ) -> dict[str, Any]:
         """Grava o resultado e o estado do Professor na mesma transação idempotente."""
         with self.lock:
@@ -4375,6 +4385,7 @@ class NeuralRegistry:
                 authoritative_votes = None
                 forecast_snapshot_status = "FORECAST_SNAPSHOT_UNAVAILABLE"
                 source_tick_identity_status = "LEGACY_SOURCE_UNVERIFIED"
+                proposal_epoch_status = "PROPOSAL_SPOT_UNVERIFIED"
                 purchase_epoch_status = "PURCHASE_EPOCH_UNVERIFIED"
                 if forecast_id:
                     forecast_row = self.db.execute(
@@ -4400,20 +4411,33 @@ class NeuralRegistry:
                             else "FORECAST_TICK_IDENTITY_MISMATCH" if prediction_epoch is not None or deriv_tick_id
                             else "LEGACY_SOURCE_UNVERIFIED"
                         )
-                        purchase_epoch_status = (
-                            "PURCHASE_EPOCH_MATCHES_PREDICTION"
+                        # The quote's spot_time binds the proposal to the prediction.
+                        # purchase_time is the later transaction timestamp and may differ.
+                        # The worker direct-buy path has no proposal response, so it falls
+                        # back to the official purchase epoch as correlation evidence.
+                        quote_or_purchase_epoch = (
+                            float(proposal_spot_epoch)
+                            if _is_finite_number(proposal_spot_epoch)
+                            else float(purchase_epoch) if _is_finite_number(purchase_epoch) else None
+                        )
+                        proposal_epoch_status = (
+                            "PROPOSAL_SPOT_MATCHES_PREDICTION"
                             if source_tick_identity_status == "LIVE_TICK_IDENTITY_CONFIRMED"
-                            and _is_finite_number(purchase_epoch) and _is_finite_number(prediction_epoch)
-                            and float(purchase_epoch) == float(prediction_epoch)
-                            else "PURCHASE_EPOCH_MISMATCH" if _is_finite_number(purchase_epoch) and _is_finite_number(prediction_epoch)
-                            else "PURCHASE_EPOCH_UNVERIFIED"
+                            and quote_or_purchase_epoch is not None and _is_finite_number(prediction_epoch)
+                            and quote_or_purchase_epoch == float(prediction_epoch)
+                            else "PROPOSAL_SPOT_MISMATCH" if quote_or_purchase_epoch is not None and _is_finite_number(prediction_epoch)
+                            else "PROPOSAL_SPOT_UNVERIFIED"
+                        )
+                        purchase_epoch_status = (
+                            "PURCHASE_TIME_RECORDED" if _is_finite_number(purchase_epoch)
+                            else "PURCHASE_TIME_UNVERIFIED"
                         )
                         if (
                             stored_decision == direction and isinstance(stored_audit, dict)
                             and math.isfinite(stored_even) and math.isfinite(stored_odd)
                             and abs((stored_even + stored_odd) - 1.0) <= 1e-9
                             and source_tick_identity_status == "LIVE_TICK_IDENTITY_CONFIRMED"
-                            and purchase_epoch_status == "PURCHASE_EPOCH_MATCHES_PREDICTION"
+                            and proposal_epoch_status == "PROPOSAL_SPOT_MATCHES_PREDICTION"
                         ):
                             candidate_agents = stored_audit.get("agent_predictions")
                             if isinstance(candidate_agents, list):
@@ -4426,8 +4450,8 @@ class NeuralRegistry:
                             forecast_snapshot_status = "FORECAST_DIRECTION_MISMATCH"
                         elif source_tick_identity_status == "FORECAST_TICK_IDENTITY_MISMATCH":
                             forecast_snapshot_status = "FORECAST_TICK_IDENTITY_MISMATCH"
-                        elif purchase_epoch_status == "PURCHASE_EPOCH_MISMATCH":
-                            forecast_snapshot_status = "PURCHASE_EPOCH_MISMATCH"
+                        elif proposal_epoch_status == "PROPOSAL_SPOT_MISMATCH":
+                            forecast_snapshot_status = "PROPOSAL_SPOT_MISMATCH"
                         else:
                             forecast_snapshot_status = "FORECAST_SOURCE_UNVERIFIED"
                 # Trabalha numa cópia: uma falha SQL não pode marcar o contrato como
@@ -4457,6 +4481,8 @@ class NeuralRegistry:
                     trade["forecast_snapshot_status"] = forecast_snapshot_status
                     trade["prediction_epoch"] = float(prediction_epoch) if _is_finite_number(prediction_epoch) else None
                     trade["purchase_epoch"] = float(purchase_epoch) if _is_finite_number(purchase_epoch) else None
+                    trade["proposal_spot_epoch"] = float(proposal_spot_epoch) if _is_finite_number(proposal_spot_epoch) else None
+                    trade["proposal_epoch_status"] = proposal_epoch_status
                     trade["purchase_epoch_status"] = purchase_epoch_status
                     trade["deriv_tick_id"] = str(deriv_tick_id) if deriv_tick_id else None
                     trade["tick_source"] = str(tick_source) if tick_source else None
@@ -4470,6 +4496,8 @@ class NeuralRegistry:
                         "forecast_snapshot_status": forecast_snapshot_status,
                         "prediction_epoch": float(prediction_epoch) if _is_finite_number(prediction_epoch) else None,
                         "purchase_epoch": float(purchase_epoch) if _is_finite_number(purchase_epoch) else None,
+                        "proposal_spot_epoch": float(proposal_spot_epoch) if _is_finite_number(proposal_spot_epoch) else None,
+                        "proposal_epoch_status": proposal_epoch_status,
                         "purchase_epoch_status": purchase_epoch_status,
                         "deriv_tick_id": str(deriv_tick_id) if deriv_tick_id else None,
                         "tick_source": str(tick_source) if tick_source else None,
@@ -5737,6 +5765,16 @@ def neural_tick(
     if not live_source_valid:
         raise HTTPException(status_code=422, detail='Tick rejeitado: a origem não corresponde a uma assinatura ao vivo identificada da Deriv.')
 
+    tick_clock = {
+        "tick_received_at": float(payload.tick_received_at) if _is_finite_number(payload.tick_received_at) else None,
+        "deriv_server_time": int(payload.deriv_server_time) if isinstance(payload.deriv_server_time, int) and payload.deriv_server_time > 0 else None,
+        "deriv_server_time_at_tick": float(payload.deriv_server_time_at_tick) if _is_finite_number(payload.deriv_server_time_at_tick) else None,
+        "tick_age_ms": float(payload.tick_age_ms) if _is_finite_number(payload.tick_age_ms) else None,
+        "local_clock_offset_ms": float(payload.local_clock_offset_ms) if _is_finite_number(payload.local_clock_offset_ms) else None,
+        "clock_sync_rtt_ms": float(payload.clock_sync_rtt_ms) if _is_finite_number(payload.clock_sync_rtt_ms) else None,
+        "neural_queue_delay_ms": float(payload.neural_queue_delay_ms) if _is_finite_number(payload.neural_queue_delay_ms) else None,
+        "clock_source": "DERIV_TIME_ENDPOINT" if payload.deriv_server_time is not None else "UNSYNCED",
+    }
     request_started = time.perf_counter()
     request_started_wall = time.time()
     lock_started = time.perf_counter()
@@ -5769,12 +5807,14 @@ def neural_tick(
                 source_forecast["deriv_tick_id"] = source_tick_id
                 source_forecast["tick_source"] = tick_source
                 source_forecast["timestamp_source"] = 'DERIV_LIVE_TICK'
+                source_forecast["tick_clock"] = tick_clock
                 source_audit = source_forecast.get("audit")
                 if isinstance(source_audit, dict):
                     source_audit["deriv_epoch"] = source_epoch
                     source_audit["deriv_tick_id"] = source_tick_id
                     source_audit["tick_source"] = tick_source
                     source_audit["timestamp_source"] = 'DERIV_LIVE_TICK'
+                    source_audit["tick_clock"] = tick_clock
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ArithmeticError, OverflowError) as exc:
@@ -5793,6 +5833,7 @@ def neural_tick(
             float(cadence_interval_ms)
             if _is_finite_number(cadence_interval_ms) else None
         )
+        result["tick_clock"] = tick_clock
 
         # O worker e o painel recebem o resultado assim que o cálculo termina.
         # A gravação do histórico continua obrigatória, mas não segura a exibição
@@ -5900,6 +5941,7 @@ def neural_tick(
                         "deriv_tick_id": forecast.get("deriv_tick_id", source_tick_id),
                         "tick_source": forecast.get("tick_source", tick_source),
                         "created_at": forecast.get("created_at", payload.deriv_epoch),
+                        "tick_clock": forecast.get("tick_clock", tick_clock),
                     }
                     if forecast.get("forecast_id") else None
                 ),
@@ -6138,7 +6180,7 @@ def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
             payload.context_key, payload.prediction_probability,
             payload.ask_price, payload.payout, payload.votes_for,
             payload.prediction_epoch, payload.purchase_epoch, payload.deriv_tick_id, payload.tick_source,
-            payload.entry_epoch, payload.settled_epoch,
+            payload.entry_epoch, payload.settled_epoch, payload.proposal_spot_epoch,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

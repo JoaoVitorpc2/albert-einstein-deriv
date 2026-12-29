@@ -95,18 +95,30 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         self.assertIn("state.subscriptionId=streamSubscriptionId", on_message)
         self.assertIn("responseReqId", on_message)
 
-    def test_both_local_purchase_stages_require_engine_eligibility(self):
+    def test_local_purchase_stages_use_final_direction_not_engine_eligibility_veto(self):
         source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
         start = source.index("  function maybeRequestTrade(pred){")
         end = source.index("\n  async function handleProposal", start)
         maybe_request = source[start:end]
-        self.assertIn("pred.eligible!==true", maybe_request)
+        self.assertNotIn("pred.eligible!==true", maybe_request)
+        self.assertIn("['EVEN','ODD'].includes(pred.decision)", maybe_request)
 
         start = source.index("  async function handleProposal(data){")
         end = source.index("\n  function handleBuy", start)
         handle_proposal = source[start:end]
-        self.assertIn("pending.eligible!==true", handle_proposal)
+        self.assertNotIn("pending.eligible!==true", handle_proposal)
+        self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", handle_proposal)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", handle_proposal)
+        self.assertLess(handle_proposal.index("String(responseReqId)!==String(pending.proposalReqId)"), handle_proposal.index("state.pendingProposal=null"))
+        self.assertIn("if(proposalSpotEpoch===null)", handle_proposal)
+        self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", handle_proposal)
+        mismatch_audit = handle_proposal[
+            handle_proposal.index("if(!proposalMatchesPrediction)"):
+            handle_proposal.index("const ask=")
+        ]
+        self.assertNotIn("return;", mismatch_audit)
+        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
 
 
 if __name__ == "__main__":

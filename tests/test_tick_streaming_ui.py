@@ -37,13 +37,13 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
 
-    def test_execution_is_bound_to_the_latest_deriv_tick_and_expires_after_two_seconds(self):
+    def test_execution_keeps_original_tick_identity_without_discarding_on_newer_ticks(self):
         on_tick = self.html[
             self.html.index("function onTick(tick){"):
             self.html.index("function onHistory(data){")
         ]
         freshness = self.html[
-            self.html.index("function isCurrentDerivTickSignal(signal){"):
+            self.html.index("function isValidLiveDerivSignal(signal){"):
             self.html.index("function maybeRequestTrade(pred){")
         ]
         request = self.html[
@@ -57,15 +57,26 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("if(intervalMs<=0)return", on_tick)
         self.assertIn("state.lastDerivEpoch=tickEpoch", on_tick)
         self.assertIn("receivedMonotonic", on_tick)
-        self.assertIn("sourceEpoch===state.lastDerivEpoch", freshness)
+        self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", freshness)
         self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
-        self.assertIn("ageMs<DERIV_TICK_INTERVAL_MS", freshness)
-        self.assertIn("!isCurrentDerivTickSignal(pred)", request)
+        self.assertNotIn("state.lastDerivEpoch", freshness)
+        self.assertIn("!isValidLiveDerivSignal(pred)", request)
         self.assertIn("state.tradedForecastIds.has(forecastId)", request)
-        self.assertIn("!isCurrentDerivTickSignal(pending)", proposal)
-        self.assertIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
+        self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
+        self.assertNotIn("state.lastDerivEpoch!==pending.derivEpoch", proposal)
+        self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
+        self.assertLess(proposal.index("String(responseReqId)!==String(pending.proposalReqId)"), proposal.index("state.pendingProposal=null"))
         self.assertIn("positiveDerivEpoch(p.spot_time)", proposal)
-        self.assertIn("proposalSpotEpoch!==positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
+        self.assertIn("if(proposalSpotEpoch===null)", proposal)
+        self.assertIn("const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
+        mismatch_audit = proposal[
+            proposal.index("if(!proposalMatchesPrediction)"):
+            proposal.index("const ask=")
+        ]
+        self.assertNotIn("return;", mismatch_audit)
+        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
 
     def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
         buy = self.html[
@@ -87,8 +98,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.openedContractIds.has(contractId)", buy)
         self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
         self.assertNotIn("buy.purchase_time??buy.start_time", buy)
-        self.assertIn("purchaseEpoch===predictionEpoch", buy)
-        self.assertIn("purchaseMatchesPrediction", buy)
+        self.assertIn("proposalMatchesPrediction:", buy)
+        self.assertIn("positiveDerivEpoch(pendingMeta.proposalSpotEpoch)===predictionEpoch", buy)
+        self.assertNotIn("purchaseEpoch===predictionEpoch", buy)
+        self.assertNotIn("purchaseEpoch!==predictionEpoch", buy)
+        self.assertIn("positiveDerivEpoch(buy.purchase_time)", buy)
         self.assertIn("'local-buy:'+contractId", buy)
         self.assertIn("at:displayEpoch", settlement)
         self.assertIn("settled_epoch:settledEpoch", settlement)
@@ -152,7 +166,9 @@ class TickStreamingUiTests(unittest.TestCase):
         buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
-        self.assertIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
+        self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
+        self.assertIn("if(!state.auto||state.paused||state.mode!=='demo')", proposal[durable_save:buy_send])
+        self.assertNotIn("state.neuralBlocked", proposal)
         self.assertIn("action_type:\"buy\"", statement)
         self.assertIn("statement:1", statement)
         self.assertIn("if(!data.statement||!Array.isArray(data.statement.transactions))", statement)
@@ -174,8 +190,19 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("strictMatches.length>1||buyRows.length>0", statement)
         self.assertIn("reconciliationAttempts", statement)
         self.assertIn("pending.statementReqId=null", statement)
-        self.assertIn("purchaseMatchesPrediction:purchaseEpoch!==null&&predictionEpoch!==null&&purchaseEpoch===predictionEpoch", self.html)
-        self.assertIn("if(!state.activeContractMeta.purchaseMatchesPrediction)", self.html)
+        buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        self.assertIn("proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null", buy)
+        self.assertIn("if(purchaseEpoch===null)", buy)
+        purchase_time_missing_start = buy.index("if(purchaseEpoch===null)")
+        purchase_time_missing_end = buy.index("subscribeActiveContract();", purchase_time_missing_start)
+        purchase_time_missing = buy[purchase_time_missing_start:purchase_time_missing_end]
+        self.assertIn("pauseBot(reason)", purchase_time_missing)
+        self.assertIn("else if(!state.activeContractMeta.proposalMatchesPrediction)", purchase_time_missing)
+        self.assertIn("a automação permanece ativa", purchase_time_missing)
+        self.assertNotIn("pauseBot(reason)", purchase_time_missing[purchase_time_missing.index("else if(!state.activeContractMeta.proposalMatchesPrediction)"):])
         self.assertNotIn("tickToPurchaseMs>=DERIV_TICK_INTERVAL_MS", self.html)
 
     def test_unrelated_deriv_errors_cannot_clear_pending_buy_and_reconnect_reconciles_it(self):
