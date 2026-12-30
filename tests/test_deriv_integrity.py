@@ -47,23 +47,35 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
             "eligible_for_demo_trade": True,
         }))
 
-    def test_worker_does_not_enter_purchase_flow_when_engine_denies_trade(self):
+    def test_worker_does_not_enter_purchase_flow_without_final_direction(self):
         import asyncio
 
         async def run_case():
             runner = object.__new__(server_runner.DemoRunner)
+            runner.session = {
+                "runner_id": "runner-wait-test",
+                "symbol": "R_10",
+                "state": {},
+            }
+            runner.session["state"] = runner.state_defaults()
             await runner.maybe_trade(
                 {
                     "cadence_valid": True,
                     "eligible_for_demo_trade": False,
-                    "new_forecast": {"forecast_id": "forecast-denied"},
+                    "new_forecast": {"forecast_id": "forecast-wait"},
                 },
                 {
                     "seq": 1,
-                    "decision": "EVEN",
+                    "decision": "WAIT",
+                    "forecastId": "forecast-wait",
                     "eligible": False,
                 },
             )
+            events = runner.session["state"]["events"]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["type"], "ENTRY_SKIPPED")
+            self.assertEqual(events[0]["details"]["reason_code"], "final_forecast_not_executable")
+            self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
 
         asyncio.run(run_case())
 
@@ -117,8 +129,8 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
             handle_proposal.index("if(!proposalMatchesPrediction)"):
             handle_proposal.index("const ask=")
         ]
-        self.assertNotIn("return;", mismatch_audit)
-        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
+        self.assertIn("return;", mismatch_audit)
+        self.assertIn("Nenhuma compra será enviada com horário ou tick diferente da previsão", handle_proposal)
 
 
 if __name__ == "__main__":
