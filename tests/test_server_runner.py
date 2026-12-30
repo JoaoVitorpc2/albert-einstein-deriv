@@ -633,11 +633,13 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         "entry_spot_time": 1700000001,
                         "exit_spot_time": 1700000002 if status == "won" else None,
                     }
-                    return {
+                    response = {
                         "msg_type": "proposal_open_contract",
                         "proposal_open_contract": contract,
-                        "subscription": {"id": "restored-subscription"},
                     }
+                    if payload.get("subscribe") == 1:
+                        response["subscription"] = {"id": "restored-subscription"}
+                    return response
                 return {"msg_type": "forget"}
 
         runner.connection = FakeRecoveryConnection()
@@ -682,10 +684,17 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(
             runner.active_contracts["900001"]["subscriptionId"],
-            "restored-subscription",
+            "old-subscription",
         )
+        one_shot = next(
+            item for item in runner.connection.requests
+            if item.get("proposal_open_contract") == 1
+        )
+        self.assertNotIn("subscribe", one_shot)
         self.assertEqual(runner.runtime_status(), "CONTRACT_OPEN")
         self.assertFalse(runner.settlement_retry_contracts)
+        for task in list(runner.contract_recovery_tasks.values()):
+            task.cancel()
 
     async def test_worker_tick_transport_retry_uses_the_same_payload_and_validates_duplicate_identity(self):
         source = inspect.getsource(DemoRunner.handle_tick)
