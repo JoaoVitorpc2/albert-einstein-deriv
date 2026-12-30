@@ -3582,7 +3582,13 @@
       state.neuralRecoveryRunning=false;
     }
     status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
-    renderAutomationStatus(mode==='demo'?'Conta DEMO autorizada · conexão e sincronização em andamento.':null);
+    renderAutomationStatus(
+      mode==='demo'&&state.activeContractMeta?.portfolioReviewPending
+        ?'DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.'
+        :mode==='demo'&&state.activeContractMeta?.settlementReviewPending
+          ?'DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.'
+          :mode==='demo'?'Conta DEMO autorizada · conexão e sincronização em andamento.':null
+    );
     state.balance=null;state.currency=null;state.balanceRequested=false;state.balanceUpdatedAt=0;state.balanceSubscriptionId=null;renderAccountBalance();
     const ws=new WebSocket(url);state.ws=ws;
     ws.onopen=()=>{
@@ -3595,7 +3601,13 @@
         state.pauseReason='';
         requestScreenWakeLock();
       }
-      renderAutomationStatus(mode==='demo'?'Conta DEMO conectada · operação automática ativada; aguardando sincronização dos ticks.':null);
+      renderAutomationStatus(
+        mode==='demo'&&state.activeContractMeta?.portfolioReviewPending
+          ?'DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.'
+          :mode==='demo'&&state.activeContractMeta?.settlementReviewPending
+            ?'DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.'
+            :mode==='demo'?'Conta DEMO conectada · operação automática ativada; aguardando sincronização dos ticks.':null
+      );
       $('stopBot').disabled=false;$('disconnect').disabled=false;
       addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração. Operação automática iniciada.':'Conexão pública estabelecida.'));
       startConnectionKeepalive(ws);
