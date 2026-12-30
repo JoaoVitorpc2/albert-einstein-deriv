@@ -434,9 +434,9 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await runner.handle_contract({
             "contract_id": 101,
             "status": "open",
-            "is_expired": 1,
-            "is_sold": 0,
-            "profit": "0.31",
+            "is_expired": 0,
+            "is_sold": 1,
+            "profit": None,
             "buy_price": "0.35",
             "sell_price": "0.66",
             "entry_spot_time": 1700000000,
@@ -644,17 +644,17 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     rows = [{"contract_id": 900001}] if portfolio_has_contract else []
                     return {"msg_type": "portfolio", "portfolio": {"contracts": rows}}
                 if payload.get("proposal_open_contract") == 1:
-                    flags = flags or {}
+                    recovery_flags = flags or {}
                     flag_settled = (
-                        flags.get("is_expired") in (True, 1, "1")
-                        or flags.get("is_sold") in (True, 1, "1")
+                        recovery_flags.get("is_expired") in (True, 1, "1")
+                        or recovery_flags.get("is_sold") in (True, 1, "1")
                     )
                     settled_snapshot = status in {"won", "lost", "sold", "cancelled"} or flag_settled
                     contract = {
                         "contract_id": 900001,
                         "status": status,
-                        "is_expired": flags.get("is_expired", 0),
-                        "is_sold": flags.get("is_sold", 0),
+                        "is_expired": recovery_flags.get("is_expired", 0),
+                        "is_sold": recovery_flags.get("is_sold", 0),
                         "profit": "0.31" if settled_snapshot else "0",
                         "buy_price": "0.35",
                         "sell_price": None,
