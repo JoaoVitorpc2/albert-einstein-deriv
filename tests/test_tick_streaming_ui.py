@@ -172,7 +172,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
         self.assertIn("buySentAtEpoch", proposal)
         durable_save = proposal.index("const buyStatePersisted=await persistMartingaleState();")
-        buy_send = proposal.index("send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})")
+        buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
