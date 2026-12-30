@@ -39,8 +39,9 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
             self.assertIn(field, audit)
         self.assertIn("sequence_valid===true", audit)
         self.assertIn("const apiMarketTicks=apiTicks.filter(row=>row.tick!==null)", audit)
-        self.assertIn("hasMarketTickInStream", audit)
-        self.assertIn(":hasAuditTicks?contract.audit_details.all_ticks", audit)
+        self.assertIn("const apiStreamMatchCount=spotMatchCount(apiStreamTicks)", audit)
+        self.assertIn("const apiAuditMatchCount=spotMatchCount(apiAuditTicks)", audit)
+        self.assertIn("const apiTicks=useTickStream?apiStreamTicks:useAuditTicks?apiAuditTicks:apiStreamTicks", audit)
         self.assertIn("contract_tick_audit:contractTickAudit", UI)
 
     def test_incomplete_local_tick_sequence_never_gets_a_projected_expiry_target(self):
