@@ -158,15 +158,6 @@ def finite_number(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
-def deriv_trade_is_eligible(result: Any) -> bool:
-    """Only an explicit, cadence-valid engine authorization may launch a DEMO order."""
-    return (
-        isinstance(result, dict)
-        and result.get("cadence_valid") is True
-        and result.get("eligible_for_demo_trade") is True
-    )
-
-
 def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
     value = finite_number(quote)
     precision = finite_number(pip_size)
@@ -1118,19 +1109,24 @@ class DemoRunner:
         """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
         prediction_epoch = finite_number(prediction.get("derivEpoch"))
+        forecast = result.get("new_forecast") if isinstance(result, dict) else None
+        forecast_id = str(forecast.get("forecast_id") or "") if isinstance(forecast, dict) else ""
+        prediction_forecast_id = str(prediction.get("forecastId") or "")
         if (
-            not deriv_trade_is_eligible(result)
-            or prediction.get("eligible") is not True
-            or not isinstance(result.get("new_forecast"), dict)
+            not isinstance(result, dict)
+            or result.get("cadence_valid") is not True
+            or not isinstance(forecast, dict)
+            or not forecast_id
+            or forecast_id != prediction_forecast_id
             or prediction_seq <= 0
             or prediction.get("decision") not in ("EVEN", "ODD")
         ):
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Entrada não iniciada: previsão deixou de ser elegível antes da proposta.",
+                "Entrada não iniciada: sem tick válido, forecast_id correspondente ou direção final PAR/ÍMPAR.",
                 seq=prediction_seq,
-                forecast_id=prediction.get("forecastId"),
-                reason_code="prediction_not_eligible",
+                forecast_id=forecast_id or prediction_forecast_id or None,
+                reason_code="final_forecast_not_executable",
                 event_at=prediction_epoch,
             )
             return
