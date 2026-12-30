@@ -92,13 +92,19 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})", UI)
         self.assertIn("proposal_open_contract:1,contract_id:Number(contractId),subscribe:1", UI)
 
-    def test_settlement_audit_is_carried_through_local_result_retry(self):
+    def test_settlement_audit_is_carried_through_local_result_retry_and_reconnect(self):
         handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
         retry = source_block("async function retryBlockedTradeResults(){", "loadTradeResultOutbox();")
+        persistence = source_block("async function persistMartingaleState(){", "async function loadMartingaleState(")
+        restore = source_block("async function loadMartingaleState(", "function isApiTrue(")
         self.assertIn("settledMeta.contractTickAudit=buildContractTickAudit(settledMeta,c)", handler)
         self.assertIn("contractTickAudit:settledMeta.contractTickAudit", handler)
         self.assertIn("pending.contractTiming||{}", retry)
         self.assertIn("state.activeContractMeta={...(state.activeContractMeta||{}),...(pending.meta||{})}", retry)
+        self.assertIn("activeContractMeta:state.activeContractMeta", persistence)
+        self.assertIn("saved.activeContractMeta", restore)
+        self.assertIn("state.activeContractMeta=saved.activeContractMeta", restore)
+        self.assertIn("observedContractTicks", UI)
 
 
 if __name__ == "__main__":
