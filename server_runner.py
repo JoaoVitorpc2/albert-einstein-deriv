@@ -2063,7 +2063,9 @@ class DemoRunner:
         if contract_id in self.settling_contracts:
             return
         profit = finite_number(contract.get("profit"))
-        if profit is None and (status == "sold" or finite_number(contract.get("is_sold")) == 1):
+        if status == "sold" or finite_number(contract.get("is_sold")) == 1:
+            # For an explicitly sold contract, the completed sale transaction
+            # is more authoritative than a stale pre-sale bid shown in profit.
             buy_price = finite_number(contract.get("buy_price"))
             sell_price = finite_number(contract.get("sell_price"))
             if buy_price is not None and sell_price is not None:
