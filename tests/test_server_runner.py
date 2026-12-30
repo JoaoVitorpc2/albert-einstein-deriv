@@ -267,6 +267,11 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         last_update = captured_updates[-1]
         self.assertEqual(last_update["status"], "CONTRACT_OPEN")
         self.assertEqual(last_update["active_contract"], "900001")
+        recovery_tasks = list(runner.contract_recovery_tasks.values())
+        for task in recovery_tasks:
+            task.cancel()
+        if recovery_tasks:
+            await asyncio.gather(*recovery_tasks, return_exceptions=True)
 
     async def test_tick_bound_proposal_is_bought_even_if_a_successor_tick_arrives_during_network_wait(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
@@ -330,6 +335,11 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
         self.assertTrue(any(event["type"] == "TRADE_OPENED" for event in runner.session["state"]["events"]))
+        recovery_tasks = list(runner.contract_recovery_tasks.values())
+        for task in recovery_tasks:
+            task.cancel()
+        if recovery_tasks:
+            await asyncio.gather(*recovery_tasks, return_exceptions=True)
 
 
     async def test_contract_updates_are_scheduled_without_blocking_stream_loop(self):
@@ -552,6 +562,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         review_runner, review_results = await make_runner(900004)
         original_step = review_runner.session["state"]["martingaleStep"]
+        scheduled_reviews = []
+        review_runner._schedule_contract_reconciliation = lambda contract_id, **kwargs: scheduled_reviews.append(str(contract_id))
         await review_runner.handle_contract({
             "contract_id": 900004,
             "status": "open",
@@ -566,6 +578,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("900004", review_runner.active_contracts)
         self.assertIn("900004", review_runner.settlement_retry_contracts)
         self.assertEqual(review_runner.runtime_status(), "SETTLEMENT_REVIEW")
+        self.assertEqual(scheduled_reviews, ["900004"])
         self.assertFalse(any(item.get("forget") for item in review_runner.connection.requests))
 
 
