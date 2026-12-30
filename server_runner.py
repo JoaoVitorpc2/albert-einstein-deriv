@@ -456,7 +456,11 @@ class DemoRunner:
         return bool(self.active_contracts)
 
     def runtime_status(self) -> str:
-        if self.settlement_retry_contracts or self.settling_contracts:
+        if (
+            self.settlement_retry_contracts
+            or self.settling_contracts
+            or any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())
+        ):
             return "SETTLEMENT_REVIEW"
         if self.has_open_contracts():
             return "CONTRACT_OPEN"
@@ -491,15 +495,14 @@ class DemoRunner:
                 try:
                     portfolio_response = await self.connection.request({"portfolio": 1}, timeout=8.0)
                     portfolio = portfolio_response.get("portfolio", {})
-                    rows = portfolio.get("contracts", []) if isinstance(portfolio, dict) else []
+                    rows = portfolio.get("contracts") if isinstance(portfolio, dict) else None
                     portfolio_ids = {
                         str(item.get("contract_id"))
                         for item in rows
                         if isinstance(item, dict) and item.get("contract_id") is not None
-                    } if isinstance(rows, list) else set()
+                    } if isinstance(rows, list) else None
                 except Exception as exc:
-                    portfolio_ids = set()
-                    retry = True
+                    portfolio_ids = None
                     log.warning(
                         "Reconciliação da carteira falhou para o contrato %s: %s",
                         contract_id, str(exc)[:160],
@@ -508,7 +511,77 @@ class DemoRunner:
                 meta = self.active_contracts.get(contract_id)
                 if not isinstance(meta, dict):
                     return
-                had_subscription = bool(meta.get("subscriptionId"))
+
+                listed = portfolio_ids is not None and contract_id in portfolio_ids
+                if not listed:
+                    # A ausência em portfolio não encerra o contrato por si só.
+                    # Ela muda o estado para revisão e exige snapshot individual
+                    # sem subscribe, evitando criar stream para um ID antigo.
+                    meta["portfolioReviewPending"] = True
+                    meta["portfolioReviewStatus"] = (
+                        "NOT_IN_PORTFOLIO" if portfolio_ids is not None
+                        else "PORTFOLIO_UNAVAILABLE"
+                    )
+                    if meta.get("subscriptionSource") != "proposal_open_contract":
+                        meta["subscriptionId"] = None
+                        meta["subscriptionSource"] = None
+                    await self.update(
+                        "SETTLEMENT_REVIEW",
+                        error="Contrato ausente da carteira ou carteira indisponível; liquidação em revisão.",
+                        desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+                    )
+                    try:
+                        restored = await self.connection.request({
+                            "proposal_open_contract": 1,
+                            "contract_id": int(contract_id),
+                        }, timeout=8.0)
+                    except Exception as exc:
+                        retry = True
+                        log.warning(
+                            "Snapshot individual de contrato em revisão %s falhou: %s",
+                            contract_id, str(exc)[:160],
+                        )
+                        return
+                    contract = restored.get("proposal_open_contract")
+                    if isinstance(contract, dict):
+                        status = str(contract.get("status") or "").strip().lower()
+                        if status in {"won", "lost", "sold", "cancelled"}:
+                            self._schedule_contract_update(contract)
+                            settlement_task = self.settlement_tasks.get(contract_id)
+                            if settlement_task is not None and not settlement_task.done():
+                                try:
+                                    await asyncio.shield(settlement_task)
+                                except Exception as exc:
+                                    retry = True
+                                    log.warning(
+                                        "Liquidação do contrato %s segue pendente após snapshot: %s",
+                                        contract_id, str(exc)[:160],
+                                    )
+                            if contract_id in self.active_contracts:
+                                retry = True
+                        else:
+                            retry = True
+                            log.warning(
+                                "Contrato %s fora da carteira; snapshot individual ainda não confirmou estado terminal. "
+                                "Mantido em revisão, sem remover o resultado pendente.",
+                                contract_id,
+                            )
+                    else:
+                        retry = True
+                        log.warning(
+                            "Deriv não devolveu proposal_open_contract para %s durante revisão; ID preservado.",
+                            contract_id,
+                        )
+                    return
+
+                # Só sai de revisão quando portfolio confirma que o contrato está aberto.
+                was_review = bool(meta.get("portfolioReviewPending"))
+                meta["portfolioReviewPending"] = False
+                meta["portfolioReviewStatus"] = None
+                had_subscription = (
+                    meta.get("subscriptionSource") == "proposal_open_contract"
+                    and bool(meta.get("subscriptionId"))
+                )
                 contract_request = {
                     "proposal_open_contract": 1,
                     "contract_id": int(contract_id),
@@ -522,8 +595,13 @@ class DemoRunner:
                 subscription = restored.get("subscription")
                 if isinstance(subscription, dict) and subscription.get("id"):
                     meta["subscriptionId"] = str(subscription["id"])
+                    meta["subscriptionSource"] = "proposal_open_contract"
                 elif not had_subscription:
                     meta["subscriptionId"] = None
+                    meta["subscriptionSource"] = None
+                if was_review:
+                    await self.update(self.runtime_status())
+
                 contract = restored.get("proposal_open_contract")
                 if isinstance(contract, dict):
                     status = str(contract.get("status") or "").strip().lower()
@@ -543,25 +621,17 @@ class DemoRunner:
                             retry = True
                         return
                     if status == "open":
-                        if contract_id not in portfolio_ids:
-                            retry = True
-                            log.warning(
-                                "Contrato %s aparece como open no acompanhamento individual, "
-                                "mas não na carteira. Mantido bloqueado e sob reconciliação.",
-                                contract_id,
-                            )
                         if not meta.get("subscriptionId"):
                             retry = True
-                        if not retry:
-                            # Mesmo com a assinatura ativa, fazemos snapshots periódicos:
-                            # a stream pode ficar silenciosa sem fechar o WebSocket.
-                            self.contract_recovery_attempts[contract_id] = 4
-                            retry = True
+                        # A carteira confirmou open; mesmo com stream ativo,
+                        # mantemos snapshots periódicos para detectar silêncio.
+                        self.contract_recovery_attempts[contract_id] = 4
+                        retry = True
                         return
                 retry = True
                 log.warning(
-                    "A Deriv não confirmou um estado terminal nem uma posição aberta para %s; "
-                    "o bloqueio será mantido e a consulta repetida.",
+                    "A Deriv confirmou a posição na carteira, mas não devolveu estado individual válido para %s; "
+                    "o acompanhamento será reconstruído.",
                     contract_id,
                 )
             except Exception as exc:
@@ -659,6 +729,14 @@ class DemoRunner:
             self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
             self.session["state"] = self.state_defaults()
             self.active_contracts = dict(self.session["state"].get("activeContracts", {}))
+            # Subscription IDs belong to one WebSocket connection only. Never
+            # reuse a saved ID after reconnect; every restored position must be
+            # checked against portfolio before it can be called open.
+            for meta in self.active_contracts.values():
+                meta["subscriptionId"] = None
+                meta["subscriptionSource"] = None
+                meta["portfolioReviewPending"] = True
+                meta["portfolioReviewStatus"] = "AWAITING_PORTFOLIO"
             self._sync_active_contract_state()
             if self.desired_state == "STOPPED":
                 return
@@ -756,7 +834,7 @@ class DemoRunner:
             "require_brier_improvement": bool(self.settings().get("require_brier_improvement", False)),
         })
         self.last_tick_at = time.time()
-        await self.update("PAUSED" if self.desired_state != "RUNNING" else "RUNNING")
+        # Não publicar RUNNING/CONTRACT_OPEN antes da conciliação inicial da carteira.
         # ticks_history com subscribe=1 já entrega o histórico e mantém o stream
         # contínuo na mesma assinatura, sem janela entre duas requisições.
         balance_response = await self.connection.request({"balance": 1, "subscribe": 1})
@@ -764,22 +842,50 @@ class DemoRunner:
         saved_state = self.session.get("state", {})
         self.active_contracts = dict(saved_state.get("activeContracts", {}))
         self._sync_active_contract_state()
-        # A carteira confirma quais posições continuam abertas; para cada ID
-        # persistido consultamos também o estado individual, inclusive se já
-        # tiver sido liquidado enquanto a conexão estava fora.
+        # A carteira é a autoridade para classificar uma posição restaurada como
+        # aberta. Se o ID não estiver nela (ou a resposta estiver indisponível),
+        # consultamos o estado individual SEM subscribe e mantemos revisão.
         try:
             portfolio_response = await self.connection.request({"portfolio": 1}, timeout=8.0)
             portfolio_data = portfolio_response.get("portfolio", {})
-            portfolio_rows = portfolio_data.get("contracts", []) if isinstance(portfolio_data, dict) else []
+            portfolio_rows = portfolio_data.get("contracts") if isinstance(portfolio_data, dict) else None
             portfolio_ids = {
                 str(item.get("contract_id"))
                 for item in portfolio_rows
                 if isinstance(item, dict) and item.get("contract_id") is not None
-            } if isinstance(portfolio_rows, list) else set()
+            } if isinstance(portfolio_rows, list) else None
+            if portfolio_ids is None:
+                log.warning("Resposta portfolio sem contracts válida; posições restauradas permanecem em revisão.")
         except Exception as exc:
             portfolio_ids = None
             log.warning("Carteira DEMO ainda não pôde ser consultada na reconexão: %s", str(exc)[:160])
+
         for contract_id, meta in list(self.active_contracts.items()):
+            listed = portfolio_ids is not None and str(contract_id) in portfolio_ids
+            if not listed:
+                meta["portfolioReviewPending"] = True
+                meta["portfolioReviewStatus"] = "NOT_IN_PORTFOLIO" if portfolio_ids is not None else "PORTFOLIO_UNAVAILABLE"
+                meta["subscriptionId"] = None
+                meta["subscriptionSource"] = None
+                self._sync_active_contract_state()
+                try:
+                    snapshot = await self.connection.request({
+                        "proposal_open_contract": 1,
+                        "contract_id": int(contract_id),
+                    }, timeout=8.0)
+                except Exception as exc:
+                    log.warning("Snapshot individual do contrato %s falhou durante revisão: %s", contract_id, str(exc)[:160])
+                    self._schedule_contract_reconciliation(contract_id, immediate=True)
+                    continue
+                contract = snapshot.get("proposal_open_contract")
+                if isinstance(contract, dict):
+                    await self.handle_contract(contract)
+                if contract_id in self.active_contracts:
+                    self._schedule_contract_reconciliation(contract_id, immediate=True)
+                continue
+
+            meta["portfolioReviewPending"] = False
+            meta["portfolioReviewStatus"] = None
             try:
                 restored_contract = await self.connection.request({
                     "proposal_open_contract": 1,
@@ -788,33 +894,28 @@ class DemoRunner:
                 }, timeout=8.0)
             except Exception as exc:
                 meta["subscriptionId"] = None
-                log.warning("Não foi possível restaurar o contrato %s: %s", contract_id, str(exc)[:160])
+                meta["subscriptionSource"] = None
+                log.warning("Não foi possível assinar o acompanhamento do contrato %s: %s", contract_id, str(exc)[:160])
                 self._schedule_contract_reconciliation(contract_id, immediate=True)
                 continue
+
             subscription = restored_contract.get("subscription")
             if isinstance(subscription, dict) and subscription.get("id"):
                 meta["subscriptionId"] = str(subscription["id"])
+                meta["subscriptionSource"] = "proposal_open_contract"
             else:
                 meta["subscriptionId"] = None
-            open_contract = restored_contract.get("proposal_open_contract")
-            if isinstance(open_contract, dict):
-                contract_status = str(open_contract.get("status") or "").strip().lower()
-                if contract_status in {"won", "lost", "sold", "cancelled"}:
-                    self._schedule_contract_update(open_contract)
-                elif contract_status == "open":
-                    if portfolio_ids is not None and str(contract_id) not in portfolio_ids:
-                        log.warning(
-                            "Contrato %s não aparece na carteira, mas o endpoint individual ainda informa open. "
-                            "A posição permanece protegida até a Deriv confirmar o estado terminal.",
-                            contract_id,
-                        )
-                    if not meta.get("subscriptionId") or portfolio_ids is None or str(contract_id) not in portfolio_ids:
-                        self._schedule_contract_reconciliation(contract_id)
-                    else:
-                        self.contract_recovery_attempts[contract_id] = 4
-                        self._schedule_contract_reconciliation(contract_id)
-            else:
-                self._schedule_contract_reconciliation(contract_id)
+                meta["subscriptionSource"] = None
+            contract = restored_contract.get("proposal_open_contract")
+            if isinstance(contract, dict):
+                await self.handle_contract(contract)
+            if contract_id in self.active_contracts:
+                if not meta.get("subscriptionId"):
+                    self._schedule_contract_reconciliation(contract_id, immediate=True)
+                else:
+                    self.contract_recovery_attempts[contract_id] = 4
+                    self._schedule_contract_reconciliation(contract_id)
+
         await self.update(self.runtime_status(), error=None)
         log.info("Conexão DEMO ativa para %s / %s.", self.session.get("account_id"), symbol)
 
@@ -1659,7 +1760,6 @@ class DemoRunner:
             buy_sent = True
             purchased = await self.connection.request({
                 "buy": str(proposal_id),
-                "subscribe": 1,
                 "price": ask_price,
             }, timeout=8.0)
         except DerivRequestError as exc:
@@ -1827,19 +1927,16 @@ class DemoRunner:
         if purchase_epoch is not None and purchase_epoch <= 0:
             purchase_epoch = None
         contract_start_epoch = finite_number(buy.get("start_time"))
-        buy_subscription = purchased.get("subscription")
-        buy_subscription_id = (
-            str(buy_subscription.get("id"))
-            if isinstance(buy_subscription, dict) and buy_subscription.get("id") else None
-        )
+        # subscription.id retornado por buy não é usado para acompanhar o contrato.
+        # O stream de posição será criado exclusivamente por proposal_open_contract.
+        meta["subscriptionId"] = None
+        meta["subscriptionSource"] = None
         meta["amount"] = actual_stake if actual_stake is not None else amount
         meta["askPrice"] = actual_stake if actual_stake is not None else amount
         meta["payout"] = payout
         meta["purchaseEpoch"] = purchase_epoch
         meta["purchaseTimeMissing"] = purchase_epoch is None
         meta["contractStartEpoch"] = contract_start_epoch
-        if buy_subscription_id:
-            meta["subscriptionId"] = buy_subscription_id
         pending_requests.pop(str(prediction_seq), None)
         state["buyUncertain"] = any(
             bool(item.get("uncertain"))
@@ -1897,45 +1994,47 @@ class DemoRunner:
         else:
             await self.update(self.runtime_status())
 
-        subscription_response = None
-        if not buy_subscription_id:
-            try:
-                # Fallback para contas/contratos em que a resposta de buy não
-                # abriu o stream, apesar de subscribe=1.
-                subscription_response = await self.connection.request({
-                    "proposal_open_contract": 1,
-                    "contract_id": int(contract_id),
-                    "subscribe": 1,
-                }, timeout=8.0)
-            except Exception as exc:
-                self.record_event(
-                    "CONTRACT_TRACKING_RETRY",
-                    "Compra confirmada; a assinatura de liquidação será recuperada na reconexão.",
-                    seq=prediction_seq,
-                    forecast_id=meta.get("forecastId"),
-                    contract_id=contract_id,
-                    error=str(exc)[:160],
-                    event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
-                )
-                current_status = self.runtime_status()
-                await self.update(
-                    current_status,
-                    error="Compra confirmada; recuperando acompanhamento do contrato.",
-                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
-                )
-                raise
-            subscription = subscription_response.get("subscription")
-            if isinstance(subscription, dict) and subscription.get("id"):
-                meta["subscriptionId"] = str(subscription["id"])
-                self._sync_active_contract_state()
-                current_status = self.runtime_status()
-                await self.update(
-                    current_status,
-                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
-                )
-            open_contract = subscription_response.get("proposal_open_contract")
-            if isinstance(open_contract, dict):
-                await self.handle_contract(open_contract)
+        try:
+            # Sempre criar a assinatura correta, separada da resposta de buy.
+            subscription_response = await self.connection.request({
+                "proposal_open_contract": 1,
+                "contract_id": int(contract_id),
+                "subscribe": 1,
+            }, timeout=8.0)
+        except Exception as exc:
+            self.record_event(
+                "CONTRACT_TRACKING_RETRY",
+                "Compra confirmada; a assinatura própria de proposal_open_contract será recuperada.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                contract_id=contract_id,
+                error=str(exc)[:160],
+                event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
+            )
+            current_status = self.runtime_status()
+            await self.update(
+                current_status,
+                error="Compra confirmada; recuperando assinatura de proposal_open_contract.",
+                desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+            )
+            raise
+        subscription = subscription_response.get("subscription")
+        if isinstance(subscription, dict) and subscription.get("id"):
+            meta["subscriptionId"] = str(subscription["id"])
+            meta["subscriptionSource"] = "proposal_open_contract"
+            self._sync_active_contract_state()
+            current_status = self.runtime_status()
+            await self.update(
+                current_status,
+                desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+            )
+        else:
+            meta["subscriptionId"] = None
+            meta["subscriptionSource"] = None
+            self._schedule_contract_reconciliation(contract_id, immediate=True)
+        open_contract = subscription_response.get("proposal_open_contract")
+        if isinstance(open_contract, dict):
+            await self.handle_contract(open_contract)
 
         buffered_contract = self.pending_contract_updates.pop(contract_id, None)
         if isinstance(buffered_contract, dict):
@@ -1973,10 +2072,23 @@ class DemoRunner:
         if not settled:
             return
         state = self.session["state"]
-        if (
-            contract_id in {str(item) for item in state.get("settledIds", [])}
-            or contract_id in self.settling_contracts
-        ):
+        if contract_id in {str(item) for item in state.get("settledIds", [])}:
+            # Recupera crash ocorrido depois de gravar o resultado e antes de
+            # remover o contrato ativo do snapshot persistido; não reaplica P/L.
+            subscription_id = meta.get("subscriptionId")
+            if meta.get("subscriptionSource") == "proposal_open_contract" and subscription_id and self.connection:
+                try:
+                    await self.connection.request({"forget": str(subscription_id)}, timeout=3.0)
+                except Exception as exc:
+                    log.warning("Não foi possível liberar assinatura já liquidada %s: %s", contract_id, str(exc)[:120])
+            self.active_contracts.pop(contract_id, None)
+            self.settlement_retry_contracts.discard(contract_id)
+            self.contract_recovery_attempts.pop(contract_id, None)
+            self.contract_recovery_tasks.pop(contract_id, None)
+            self._sync_active_contract_state()
+            await self.update(self.runtime_status())
+            return
+        if contract_id in self.settling_contracts:
             return
         profit = finite_number(contract.get("profit"))
         if profit is None and status == "sold":
@@ -2084,7 +2196,7 @@ class DemoRunner:
             else:
                 state["martingaleStep"] = int(state.get("martingaleStep", 0)) + 1
         subscription_id = meta.get("subscriptionId")
-        if subscription_id and self.connection:
+        if meta.get("subscriptionSource") == "proposal_open_contract" and subscription_id and self.connection:
             try:
                 await self.connection.request({"forget": str(subscription_id)}, timeout=3.0)
             except Exception as exc:
