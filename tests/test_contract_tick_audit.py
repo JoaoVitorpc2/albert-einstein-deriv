@@ -117,6 +117,8 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("meta.contractLifecycleUpdates=updates.slice(-8)", lifecycle)
         self.assertIn("if(updates.length&&String(updates[updates.length-1]?.signature||'')===signature)return false", lifecycle)
         self.assertIn("current_market_tick_epoch:currentTick", lifecycle)
+        self.assertIn("String(state.lastLiveTickMeta.symbol||'')===contractSymbol", lifecycle)
+        self.assertIn("lifecycle_updates:Array.isArray(meta?.contractLifecycleUpdates)", UI)
         self.assertIn("lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c)", handler)
         self.assertLess(handler.index("recordContractLifecycleUpdate(state.activeContractMeta,c)"), handler.index("if(!isContractSettled(c))return"))
         self.assertIn("if(lifecycleChanged)persistMartingaleState()", handler)
