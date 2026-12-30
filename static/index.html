@@ -1204,6 +1204,19 @@
         tickAuditParts.push('tick_count Deriv '+String(contractTickAudit.api_tick_count));
       }
       if(contractTickAudit.contract_status)tickAuditParts.push('status Deriv '+String(contractTickAudit.contract_status));
+      const lifecycleUpdates=Array.isArray(contractTickAudit.lifecycle_updates)
+        ?contractTickAudit.lifecycle_updates.slice(-4):[];
+      for(const lifecycle of lifecycleUpdates){
+        const receivedEpoch=positiveDerivEpoch(lifecycle.received_at);
+        const marketEpoch=positiveDerivEpoch(lifecycle.current_market_tick_epoch);
+        const lifecycleLabel='estado '+String(lifecycle.status||'indefinido')
+          +' · expired '+String(Boolean(lifecycle.is_expired))
+          +' · sold '+String(Boolean(lifecycle.is_sold))
+          +' · tick_count '+String(lifecycle.tick_count??'—')
+          +(receivedEpoch!==null?' · recebido '+formatSaoPauloDateTime(receivedEpoch):'')
+          +(marketEpoch!==null?' · último tick '+formatSaoPauloDateTime(marketEpoch):'');
+        tickAuditParts.push(lifecycleLabel);
+      }
       if(Object.prototype.hasOwnProperty.call(contractTickAudit,'is_expired')
         ||Object.prototype.hasOwnProperty.call(contractTickAudit,'is_sold')){
         tickAuditParts.push('is_expired='+String(Boolean(contractTickAudit.is_expired))+' · is_sold='+String(Boolean(contractTickAudit.is_sold)));
@@ -4794,8 +4807,42 @@
       api_tick_stream_exit_index:apiExitTickIndex>=0?apiExitTickIndex:null,
       api_tick_stream_tick_distance:apiTickStreamDistance,
       api_tick_stream_matches_requested_duration:apiTickStreamDistance!==null
-        ?apiTickStreamDistance===requestedDurationTicks:null
+        ?apiTickStreamDistance===requestedDurationTicks:null,
+      lifecycle_updates:Array.isArray(meta?.contractLifecycleUpdates)
+        ?meta.contractLifecycleUpdates.slice(-8):[]
     };
+  }
+  function recordContractLifecycleUpdate(meta,contract){
+    if(!meta||typeof meta!=='object'||!contract||typeof contract!=='object')return false;
+    const status=String(contract.status||'').trim().toLowerCase()||null;
+    const isExpired=isApiTrue(contract.is_expired);
+    const isSold=isApiTrue(contract.is_sold);
+    const tickCount=finiteDerivMoney(contract.tick_count);
+    const entryEpoch=positiveDerivEpoch(contract.entry_spot_time);
+    const exitEpoch=positiveDerivEpoch(contract.exit_spot_time);
+    const currentTick=state.lastLiveTickMeta
+      &&state.lastLiveTickMeta.symbol===state.symbol
+      ?positiveDerivEpoch(state.lastLiveTickMeta.epoch):null;
+    const signature=[
+      status,isExpired?1:0,isSold?1:0,tickCount??'',entryEpoch??'',exitEpoch??''
+    ].join('|');
+    const updates=Array.isArray(meta.contractLifecycleUpdates)
+      ?meta.contractLifecycleUpdates.slice(-7):[];
+    if(updates.length&&String(updates[updates.length-1]?.signature||'')===signature)return false;
+    updates.push({
+      signature,
+      received_at:Date.now()/1000,
+      received_monotonic_ms:performance.now(),
+      current_market_tick_epoch:currentTick,
+      status,
+      is_expired:isExpired,
+      is_sold:isSold,
+      tick_count:tickCount,
+      entry_spot_time:entryEpoch,
+      exit_spot_time:exitEpoch
+    });
+    meta.contractLifecycleUpdates=updates.slice(-8);
+    return true;
   }
   function normalizeSettledContractMeta(meta,contract){
     const source=meta&&typeof meta==='object'?meta:{};
@@ -5001,6 +5048,8 @@
   }
   async function handleContract(c){
     if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
+    const lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c);
+    if(lifecycleChanged)persistMartingaleState();
     if(!isContractSettled(c))return;
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
