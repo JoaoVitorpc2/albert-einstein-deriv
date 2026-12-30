@@ -1593,6 +1593,8 @@ class DemoRunner:
         actual_stake = finite_number(buy.get("buy_price"))
         payout = finite_number(buy.get("payout"))
         purchase_epoch = finite_number(buy.get("purchase_time"))
+        if purchase_epoch is not None and purchase_epoch <= 0:
+            purchase_epoch = None
         contract_start_epoch = finite_number(buy.get("start_time"))
         buy_subscription = purchased.get("subscription")
         buy_subscription_id = (
@@ -1603,6 +1605,7 @@ class DemoRunner:
         meta["askPrice"] = actual_stake if actual_stake is not None else amount
         meta["payout"] = payout
         meta["purchaseEpoch"] = purchase_epoch
+        meta["purchaseTimeMissing"] = purchase_epoch is None
         meta["contractStartEpoch"] = contract_start_epoch
         if buy_subscription_id:
             meta["subscriptionId"] = buy_subscription_id
@@ -1615,9 +1618,20 @@ class DemoRunner:
         state["trades"] = int(state.get("trades", 0)) + 1
         state["lastStake"] = float(meta["amount"])
         self._sync_active_contract_state()
+        purchase_time_missing = purchase_epoch is None
+        purchase_time_pause_reason = (
+            f"A Deriv confirmou o contrato {contract_id}, mas omitiu purchase_time. "
+            "O contrato continuará em acompanhamento; novas entradas ficam pausadas até revisão."
+            if purchase_time_missing else None
+        )
         self.record_event(
             "TRADE_OPENED",
-            f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}.",
+            (
+                f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}. "
+                "purchase_time ausente; horário do evento ancorado ao tick de origem."
+                if purchase_time_missing
+                else f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}."
+            ),
             seq=prediction_seq,
             proposal_latency_ms=meta.get("proposalLatencyMs"),
             buy_latency_ms=(
@@ -1632,13 +1646,25 @@ class DemoRunner:
             votes_for=votes_for,
             prediction_epoch=prediction_epoch,
             purchase_epoch=purchase_epoch,
+            timestamp_source=(
+                "DERIV_PREDICTION_EPOCH" if purchase_time_missing
+                else "DERIV_BUY_PURCHASE_TIME"
+            ),
             proposal_spot_epoch=meta.get("proposalSpotEpoch"),
             contract_start_epoch=contract_start_epoch,
             deriv_tick_id=meta.get("derivTickId"),
-            event_at=purchase_epoch,
+            event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
             timing=meta.get("timing"),
         )
-        await self.update("CONTRACT_OPEN")
+        if purchase_time_missing:
+            self.desired_state = "PAUSED"
+            await self.update(
+                "PAUSED",
+                error=purchase_time_pause_reason,
+                desired_state="PAUSED",
+            )
+        else:
+            await self.update("CONTRACT_OPEN")
 
         subscription_response = None
         if not buy_subscription_id:
@@ -1658,15 +1684,24 @@ class DemoRunner:
                     forecast_id=meta.get("forecastId"),
                     contract_id=contract_id,
                     error=str(exc)[:160],
-                    event_at=purchase_epoch,
+                    event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
                 )
-                await self.update("CONTRACT_OPEN", error="Compra confirmada; recuperando acompanhamento do contrato.")
+                current_status = "PAUSED" if self.desired_state == "PAUSED" else "CONTRACT_OPEN"
+                await self.update(
+                    current_status,
+                    error="Compra confirmada; recuperando acompanhamento do contrato.",
+                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+                )
                 raise
             subscription = subscription_response.get("subscription")
             if isinstance(subscription, dict) and subscription.get("id"):
                 meta["subscriptionId"] = str(subscription["id"])
                 self._sync_active_contract_state()
-                await self.update("CONTRACT_OPEN")
+                current_status = "PAUSED" if self.desired_state == "PAUSED" else "CONTRACT_OPEN"
+                await self.update(
+                    current_status,
+                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+                )
             open_contract = subscription_response.get("proposal_open_contract")
             if isinstance(open_contract, dict):
                 await self.handle_contract(open_contract)
