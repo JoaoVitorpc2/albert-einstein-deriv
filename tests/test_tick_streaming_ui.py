@@ -212,7 +212,9 @@ class TickStreamingUiTests(unittest.TestCase):
         purchase_time_missing_start = buy.index("if(purchaseEpoch===null)")
         purchase_time_missing_end = buy.index("subscribeActiveContract();", purchase_time_missing_start)
         purchase_time_missing = buy[purchase_time_missing_start:purchase_time_missing_end]
-        self.assertIn("pauseBot(reason)", purchase_time_missing)
+        self.assertNotIn("pauseBot(reason)", purchase_time_missing)
+        self.assertIn("purchase_time ausente", purchase_time_missing)
+        self.assertIn("sem pausar novas previsões", purchase_time_missing)
         self.assertIn("else if(!state.activeContractMeta.proposalMatchesPrediction)", purchase_time_missing)
         self.assertIn("a automação permanece ativa", purchase_time_missing)
         self.assertNotIn("pauseBot(reason)", purchase_time_missing[purchase_time_missing.index("else if(!state.activeContractMeta.proposalMatchesPrediction)"):])
@@ -430,6 +432,49 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function renderAutomationStatus("):
             self.html.index("function pauseBot(")
         ])
+
+    def test_original_tick_quote_survives_successor_tick_and_buys_same_proposal(self):
+        freshness = self.html[
+            self.html.index("function liveSignalFreshness("):
+            self.html.index("function liveSignalCurrentness(")
+        ]
+        proposal = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        self.assertNotIn("state.lastLiveTickIdentity", freshness)
+        self.assertIn("MAX_EXECUTABLE_TICK_AGE_MS", freshness)
+        self.assertNotIn("EXECUTABLE_TICK_AGE_RATIO", freshness)
+        self.assertIn("String(responseReqId)===String(pending.proposalReqId)", proposal)
+        self.assertIn("proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
+        self.assertNotIn("String(pending.derivTickId)!==String(state.lastLiveTickIdentity", proposal)
+        self.assertNotIn("const signalCurrentness=liveSignalCurrentness(pending)", proposal)
+        self.assertNotIn("finalSignalCurrentness", proposal)
+        self.assertIn("proposalId:p.id", proposal)
+        self.assertIn("send({buy:p.id,price:ask,req_id:buyReqId})", proposal)
+        self.assertIn("if(!state.auto||state.paused||state.mode!=='demo')", proposal)
+
+    def test_deriv_expired_and_sold_flags_finalize_only_with_numeric_pl(self):
+        terminal = self.html[
+            self.html.index("function isContractSettled(contract){"):
+            self.html.index("function finiteDerivMoney(value){")
+        ]
+        self.assertIn("isApiTrue(contract?.is_expired)", terminal)
+        self.assertIn("isApiTrue(contract?.is_sold)", terminal)
+        handler = self.html[
+            self.html.index("async function handleContract(c){"):
+            self.html.index("function renderAutomationStatus(")
+        ]
+        self.assertIn("if(profit===null)", handler)
+        self.assertIn("settlementReviewPending:true", handler)
+        self.assertIn("if(profit===null&&(String(c.status", handler)
+        self.assertIn("||isApiTrue(c.is_sold)", handler)
+        self.assertIn("if(!protectedLocally)", handler)
+        self.assertLess(
+            handler.index("if(profit===null)"),
+            handler.index("await recordDemoTradeOutcome(settledMeta,contractId,profit)")
+        )
+        self.assertIn("await finalizeDemoContractSettlement(contractId,profit,c)", handler)
 
     def test_restored_contract_review_is_visible_during_socket_startup(self):
         socket = self.html[
