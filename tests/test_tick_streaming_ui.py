@@ -345,13 +345,13 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("contract_id:Number(id)", status_snapshot)
         self.assertNotIn("subscribe:1", status_snapshot)
         self.assertIn("contractStatusReqId", contract_updates)
-        self.assertIn("const subscriptionConfirmed=Boolean(data.subscription?.id)&&(", contract_updates)
+        self.assertIn("const subscriptionConfirmed=Boolean(data.subscription?.id)", contract_updates)
         self.assertIn("if(subscriptionConfirmed){", contract_updates)
         self.assertIn("String(responseReqId)===String(state.contractSubscribeReqId)", contract_updates)
         self.assertIn("isStatusSnapshotResponse", contract_updates)
         self.assertIn("String(data.proposal_open_contract.contract_id||'')", contract_updates)
         self.assertNotIn("String(data.proposal_open_contract.contract_id||state.activeContract", contract_updates)
-        self.assertIn("scheduleContractReconciliation(15000)", contract_updates)
+        self.assertIn("scheduleContractReconciliation(isStatusSnapshotResponse||data.subscription?.id?15000:3000)", contract_updates)
         settlement_review = self.html[
             self.html.index("async function handleContract(c){"):
             self.html.index("function renderAutomationStatus(")
