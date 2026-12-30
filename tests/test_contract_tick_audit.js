@@ -132,6 +132,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(audit.exit_matches_observed_expiry_candidate, null);
   assert.equal(audit.tick_stream_source, "audit_details.all_ticks");
   assert.equal(audit.api_tick_count_matches_request, false);
+  assert.equal(audit.api_tick_stream_matches_requested_duration, true);
 }
 
 // Expiry flags alone are not terminal confirmation in the current New API.
