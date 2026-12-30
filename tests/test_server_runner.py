@@ -731,6 +731,32 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('"subscribe": 1', absent_review)
         self.assertIn('return "SETTLEMENT_REVIEW"', inspect.getsource(DemoRunner.runtime_status))
 
+    async def test_portfolio_review_keeps_status_and_blocks_new_entries(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-review-gate-test",
+            "client_id": "client-review-gate-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.desired_state = "RUNNING"
+        runner.active_contracts["900001"] = {
+            "subscriptionId": None,
+            "subscriptionSource": None,
+            "portfolioReviewPending": True,
+            "portfolioReviewStatus": "NOT_IN_PORTFOLIO",
+        }
+        runner._sync_active_contract_state()
+        self.assertEqual(runner.runtime_status(), "SETTLEMENT_REVIEW")
+        stream_loop = inspect.getsource(DemoRunner.stream_loop)
+        self.assertIn("await self.update(self.runtime_status())", stream_loop)
+        self.assertNotIn('"PAUSED" if self.desired_state != "RUNNING" else "RUNNING"', stream_loop)
+        handle_tick = inspect.getsource(DemoRunner.handle_tick)
+        self.assertIn('any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())', handle_tick)
+        self.assertIn("and not settlement_pending", handle_tick)
+        self.assertIn('entry_reason_code = "settlement_persistence_pending"', handle_tick)
+
     async def test_worker_tick_transport_retry_uses_the_same_payload_and_validates_duplicate_identity(self):
         source = inspect.getsource(DemoRunner.handle_tick)
         self.assertIn("retry_delays = (0.25, 0.6, 1.2)", source)
