@@ -614,6 +614,7 @@ class DemoRunner:
 
                 contract = restored.get("proposal_open_contract")
                 if isinstance(contract, dict):
+                    status = str(contract.get("status") or "").strip().lower()
                     if deriv_contract_is_terminal(contract):
                         self._schedule_contract_update(contract)
                         settlement_task = self.settlement_tasks.get(contract_id)
