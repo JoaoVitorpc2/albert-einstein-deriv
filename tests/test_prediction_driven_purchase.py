@@ -141,14 +141,19 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("lastTradeAt", trade)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", trade)
-        eligibility = source_block(
+        self.assertIn('result.get("cadence_valid") is not True', trade)
+        self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', trade)
+        self.assertNotIn("eligible_for_demo_trade", trade)
+        self.assertNotIn('prediction.get("eligible")', trade)
+        handle_tick = source_block(
             RUNNER,
-            "def deriv_trade_is_eligible(result:",
-            "def last_digit_from_quote(",
+            "async def handle_tick(",
+            "def _observe_trade_task",
         )
-        self.assertIn('result.get("cadence_valid") is True', eligibility)
-        self.assertIn('result.get("eligible_for_demo_trade") is True', eligibility)
-        self.assertIn('prediction.get("eligible") is not True', trade)
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\\n        )")
+        self.assertIn('decision in ("EVEN", "ODD")', dispatch_gate)
+        self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
+        self.assertNotIn("deriv_trade_is_eligible", handle_tick)
         self.assertIn("result.get(\"new_forecast\")", trade)
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
@@ -509,8 +514,10 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("deriv_trade_is_eligible", RUNNER)
         self.assertNotIn("deriv_trade_is_eligible", handle_tick)
-        self.assertNotIn("eligible_for_demo_trade", handle_tick)
-        self.assertIn('and decision in ("EVEN", "ODD")', handle_tick)
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\\n        )")
+        self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
+        self.assertIn('"eligible": bool(result.get("eligible_for_demo_trade"))', handle_tick)
+        self.assertIn('and decision in ("EVEN", "ODD")', dispatch_gate)
         self.assertIn('elif decision not in ("EVEN", "ODD"):', handle_tick)
         self.assertIn("asyncio.create_task(self.maybe_trade(result, prediction))", handle_tick)
 
@@ -538,8 +545,10 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('self.active_contracts.pop(contract_id, None)', settled)
         self.assertIn('contract.get("exit_spot_time")', settled)
         self.assertIn('self.settling_contracts', settled)
-        self.assertIn('len(self.active_contracts) + pending_buy_count < MAX_ACTIVE_CONTRACTS', dispatch)
-        self.assertIn('len(self.trade_tasks) < MAX_PENDING_TRADE_TASKS', dispatch)
+        self.assertIn('elif len(self.active_contracts) + pending_buy_count >= MAX_ACTIVE_CONTRACTS:', dispatch)
+        self.assertIn('entry_reason_code = "open_contract_capacity"', dispatch)
+        self.assertIn('elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:', dispatch)
+        self.assertIn('entry_reason_code = "pending_proposal_capacity"', dispatch)
         self.assertNotIn('and not self.active_contract', dispatch)
 
     def test_cloud_worker_retains_statistical_eligibility_as_diagnostic_metadata(self):
