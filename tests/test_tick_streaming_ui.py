@@ -431,6 +431,21 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function pauseBot(")
         ])
 
+    def test_restored_contract_review_is_visible_during_socket_startup(self):
+        socket = self.html[
+            self.html.index("function connectSocket(url,mode,isReconnect=false){"):
+            self.html.index("async function connectPublic(")
+        ]
+        self.assertIn("DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.", socket)
+        self.assertIn("DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.", socket)
+        self.assertIn("requestActiveContractReconciliation()", socket)
+        automation = self.html[
+            self.html.index("function renderAutomationStatus("):
+            self.html.index("function pauseBot(")
+        ]
+        self.assertIn("portfolioReviewPending", automation)
+        self.assertIn("DEMO PROTEGIDA · contrato restaurado aguardando confirmação na carteira da Deriv.", automation)
+
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
