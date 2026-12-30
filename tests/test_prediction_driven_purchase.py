@@ -382,9 +382,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("['won','lost','sold','cancelled'].includes(status)", settlement_gate)
         # Ignore explanatory comments; verify the executable code does not inspect flags.
         settlement_code = "\n".join(line.split("//", 1)[0] for line in settlement_gate.splitlines())
-        self.assertNotIn("is_expired", settlement_code)
-        self.assertNotIn("is_sold", settlement_code)
-        self.assertNotIn("'expired'", settlement_code)
+        self.assertIn("isApiTrue(contract?.is_expired)", settlement_code)
+        self.assertIn("isApiTrue(contract?.is_sold)", settlement_code)
 
     def test_browser_requires_authoritative_profit_and_only_falls_back_for_sold_contracts(self):
         settlement = source_block(
@@ -456,10 +455,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async def handle_contract(self, contract:",
             "async def main()",
         )
-        self.assertIn('status in {"won", "lost", "sold", "cancelled"}', settlement)
-        self.assertNotIn('contract.get("is_expired")', settlement)
-        self.assertNotIn('contract.get("is_sold")', settlement)
-        self.assertIn('if profit is None and status == "sold":', settlement)
+        self.assertIn("settled = is_contract_settled(contract)", settlement)
+        self.assertIn('if profit is None and (status == "sold" or deriv_flag_is_true(contract.get("is_sold"))):', settlement)
+        self.assertIn("def is_contract_settled(contract:", RUNNER)
+        self.assertIn('deriv_flag_is_true(contract.get("is_expired"))', RUNNER)
+        self.assertIn('deriv_flag_is_true(contract.get("is_sold"))', RUNNER)
         self.assertNotIn('contract.get("date_expiry")', settlement)
         self.assertIn('contract.get("exit_spot_time")', settlement)
         self.assertIn('contract.get("sell_time")', settlement)
