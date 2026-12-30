@@ -172,7 +172,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
         self.assertIn("buySentAtEpoch", proposal)
         durable_save = proposal.index("const buyStatePersisted=await persistMartingaleState();")
-        buy_send = proposal.index("send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})")
+        buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
@@ -366,6 +366,85 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("a Deriv já informou o encerramento do contrato", trade_gate)
         self.assertIn("DEMO PROTEGIDA · a Deriv informou encerramento", self.html)
         self.assertIn("contractReconcileTimer", self.html[self.html.index("function clearConnectionTimers"):self.html.index("async function requestScreenWakeLock")])
+
+    def test_contract_lifecycle_uses_proposal_buy_and_independent_portfolio_verified_stream(self):
+        proposal = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        buy_send = proposal[proposal.index("const buyReqId=nextId();"):]
+        self.assertIn("send({buy:p.id,price:ask,req_id:buyReqId})", buy_send)
+        self.assertNotIn("subscribe:1", buy_send)
+
+        buy = self.html[
+            self.html.index("function handleBuy(data){"):
+            self.html.index("function normalizeSettledContractMeta(")
+        ]
+        self.assertNotIn("data?.subscription?.id", buy)
+        self.assertIn("state.contractSubscriptionId=null", buy)
+        self.assertIn("subscribeActiveContract()", buy)
+
+        subscription = self.html[
+            self.html.index("function subscribeActiveContract(){"):
+            self.html.index("function send(obj){")
+        ]
+        self.assertIn("send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId})", subscription)
+        self.assertIn("state.contractSubscribeReqId", subscription)
+
+        socket = self.html[
+            self.html.index("function connectSocket(url,mode,isReconnect=false){"):
+            self.html.index("async function connectPublic(")
+        ]
+        on_open = socket[socket.index("ws.onopen=()=>{"):socket.index("ws.onmessage=(event)=>{")]
+        self.assertIn("requestActiveContractReconciliation()", on_open)
+        self.assertNotIn("subscribeActiveContract()", on_open)
+
+        message_start = socket.index("ws.onmessage=(event)=>{")
+        portfolio_start = socket.index("if(data.msg_type==='portfolio')", message_start)
+        statement_start = socket.index("if(data.msg_type==='statement'", portfolio_start)
+        portfolio = socket[portfolio_start:statement_start]
+        self.assertIn("portfolioReviewPending:true", portfolio)
+        self.assertIn("portfolioReviewStatus:'NOT_IN_PORTFOLIO'", portfolio)
+        self.assertIn("requestContractStatusSnapshot(contractId,{allowSubscriptionRetry:false})", portfolio)
+        self.assertIn("portfolioReviewPending:false", portfolio)
+        self.assertIn("LIQUIDAÇÃO EM REVISÃO", portfolio)
+
+        contract_updates = socket[socket.index("if(data.msg_type==='proposal_open_contract'", statement_start):]
+        self.assertIn("const subscriptionConfirmed=Boolean(data.subscription?.id)", contract_updates)
+        self.assertIn("String(responseReqId)===String(state.contractSubscribeReqId)", contract_updates)
+        self.assertIn("state.contractSubscriptionId=data.subscription.id", contract_updates)
+
+        gate = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function handleProposal(data){")
+        ]
+        self.assertIn("portfolioReviewPending", gate)
+        self.assertIn("portfolio-status-review", gate)
+        finalizer = self.html[
+            self.html.index("async function finalizeDemoContractSettlement("):
+            self.html.index("async function handleContract(c){")
+        ]
+        self.assertIn("send({forget:state.contractSubscriptionId", finalizer)
+        self.assertIn("state.contractSubscriptionId=null", finalizer)
+        self.assertIn("portfolioReviewPending", self.html[
+            self.html.index("function renderAutomationStatus("):
+            self.html.index("function pauseBot(")
+        ])
+
+    def test_restored_contract_review_is_visible_during_socket_startup(self):
+        socket = self.html[
+            self.html.index("function connectSocket(url,mode,isReconnect=false){"):
+            self.html.index("async function connectPublic(")
+        ]
+        self.assertIn("DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.", socket)
+        self.assertIn("DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.", socket)
+        self.assertIn("requestActiveContractReconciliation()", socket)
+        automation = self.html[
+            self.html.index("function renderAutomationStatus("):
+            self.html.index("function pauseBot(")
+        ]
+        self.assertIn("portfolioReviewPending", automation)
+        self.assertIn("DEMO PROTEGIDA · contrato restaurado aguardando confirmação na carteira da Deriv.", automation)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)

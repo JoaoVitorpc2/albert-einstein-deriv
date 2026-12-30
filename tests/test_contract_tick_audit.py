@@ -70,7 +70,7 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         ):
             self.assertIn(guard, request)
         self.assertIn("state.activeContract)return reportTradeBlock", request)
-        self.assertIn("reserveDerivTradeCalls(2)", request)
+        self.assertIn("reserveDerivTradeCalls(3)", request)
 
     def test_terminal_status_and_financial_protection_still_control_release(self):
         terminal = source_block("function isContractSettled(contract){", "function finiteDerivMoney(value){")
@@ -91,15 +91,18 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
             handler.index("await finalizeDemoContractSettlement(contractId,profit,c)"),
         )
 
-    def test_instrumentation_does_not_add_deriv_requests_or_change_buy_subscription(self):
+    def test_instrumentation_does_not_add_requests_and_buy_uses_separate_contract_subscription(self):
         recorder = source_block("function recordContractTickObservation(meta,observation){", "function onTick(tick){")
         builder = source_block("function buildContractTickAudit(meta,contract){", "function normalizeSettledContractMeta(")
         self.assertNotIn("send(", recorder)
         self.assertNotIn("apiPost(", recorder)
         self.assertNotIn("send(", builder)
         self.assertNotIn("apiPost(", builder)
-        self.assertIn("send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})", UI)
-        self.assertIn("proposal_open_contract:1,contract_id:Number(contractId),subscribe:1", UI)
+        proposal = source_block("async function handleProposal(data){", "function handleBuy(data){")
+        self.assertIn("send({buy:p.id,price:ask,req_id:buyReqId})", proposal)
+        self.assertNotIn("subscribe:1", proposal[proposal.index("send({buy:p.id"):])
+        subscription = source_block("function subscribeActiveContract(){", "function send(obj){")
+        self.assertIn("send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId})", subscription)
 
     def test_settlement_audit_is_carried_through_local_result_retry_and_reconnect(self):
         handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
@@ -112,7 +115,7 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("state.activeContractMeta={...(state.activeContractMeta||{}),...(pending.meta||{})}", retry)
         self.assertIn("activeContractMeta:state.activeContractMeta", persistence)
         self.assertIn("saved.activeContractMeta", restore)
-        self.assertIn("state.activeContractMeta=saved.activeContractMeta", restore)
+        self.assertIn("state.activeContractMeta={...saved.activeContractMeta}", restore)
         self.assertIn("observedContractTicks", UI)
 
 

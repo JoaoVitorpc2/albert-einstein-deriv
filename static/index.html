@@ -497,8 +497,8 @@
   let MARTINGALE_MULTIPLIER = DEFAULT_MARTINGALE_MULTIPLIER;
   let MAX_MARTINGALE_LEVELS = DEFAULT_MAX_MARTINGALE_LEVELS;
   // A Deriv agrupa proposal/proposal_open_contract/buy/sell em 80 chamadas/min.
-  // O painel limita-se a 60/min e reserva 2 chamadas por operação (proposal + buy).
-  // O buy com subscribe=1 abre o fluxo do contrato sem uma terceira chamada; ficam 25% de margem.
+  // O painel limita-se a 60/min e reserva 3 chamadas por operação (proposal + buy + assinatura própria do contrato).
+  // As verificações periódicas de carteira/estado consomem a mesma cota; ficam 25% de margem.
   const DERIV_TRADE_BUCKET_LIMIT=60;
   const DERIV_TRADE_BUCKET_WINDOW_MS=60000;
   const DERIV_TRADE_BUCKET_KEY='derivTradeApiCalls_v1';
@@ -966,6 +966,8 @@
     state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
     state.activeContract=null;state.activeContractMeta=null;state.pendingBuyMeta=null;state.settledContractIds=new Set();
     state.openedContractIds=new Set();state.tradedForecastIds=new Set();
+    state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+    state.contractSubscribeReqId=null;state.contractPortfolioReqId=null;state.contractStatusReqId=null;state.contractReconcileForId=null;
     let localSaved=null,indexedSaved=null;
     try{localSaved=JSON.parse(localStorage.getItem(state.martingaleStorageKey)||'null');}catch(_){}
     try{indexedSaved=await readFinancialIndexedRecord('martingale:'+state.martingaleStorageKey);}catch(_){}
@@ -978,7 +980,10 @@
       const step=Number(saved.martingaleStep);
       if(Number.isSafeInteger(step)&&step>=0)state.session.martingaleStep=step;
       if(saved.activeContract!==null&&saved.activeContract!==undefined)state.activeContract=String(saved.activeContract);
-      if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta=saved.activeContractMeta;
+      if(saved.activeContractMeta&&typeof saved.activeContractMeta==='object')state.activeContractMeta={...saved.activeContractMeta};
+      if(state.activeContract){
+        state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'AWAITING_PORTFOLIO'};
+      }
       if(saved.pendingBuyMeta&&typeof saved.pendingBuyMeta==='object'){
         const restoredPending={...saved.pendingBuyMeta};
         const legacyCreatedAt=Number(restoredPending.createdAt);
@@ -1414,14 +1419,14 @@
     },8000);
     return true;
   }
-  function requestContractStatusSnapshot(contractId){
+  function requestContractStatusSnapshot(contractId,{allowSubscriptionRetry=true}={}){
     const id=String(contractId||'');
     if(!id||String(state.activeContract||'')!==id||state.contractStatusReqId!==null)return false;
     const requestId=nextId();
     state.contractStatusReqId=requestId;
     if(!send({proposal_open_contract:1,contract_id:Number(id),req_id:requestId})){
       state.contractStatusReqId=null;
-      scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
+      if(allowSubscriptionRetry)scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
       scheduleContractReconciliation(Math.max(5000,nextDerivTradeSlotDelay()));
       return false;
     }
@@ -1430,8 +1435,8 @@
       state.contractStatusReqId=null;
       state.contractReconcileForId=null;
       state.contractRequestTimeoutTimer=null;
-      addLog('A consulta individual do contrato não respondeu dentro do prazo. O bloqueio permanece até uma confirmação válida da Deriv.','warn');
-      scheduleContractSubscriptionRetry(5000);
+      addLog('A consulta individual do contrato não respondeu dentro do prazo. O contrato permanece em revisão e nenhuma nova entrada será liberada.','warn');
+      if(allowSubscriptionRetry)scheduleContractSubscriptionRetry(5000);
       scheduleContractReconciliation(5000);
     },8000);
     return true;
@@ -3560,6 +3565,10 @@
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
     state.contractSubscribeReqId=null;state.contractPortfolioReqId=null;state.contractStatusReqId=null;state.contractReconcileForId=null;
     state.contractSubscribeRetryForId=null;state.contractSubscribeRetryAttempts=0;state.contractLastPortfolioCheckAt=0;
+    if(mode==='demo'&&state.activeContract){
+      state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'AWAITING_PORTFOLIO'};
+      persistMartingaleState();
+    }
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
@@ -3573,7 +3582,13 @@
       state.neuralRecoveryRunning=false;
     }
     status(isReconnect?'Reconectando…':'Conectando…',false);setMode('off');
-    renderAutomationStatus(mode==='demo'?'Conta DEMO autorizada · conexão e sincronização em andamento.':null);
+    renderAutomationStatus(
+      mode==='demo'&&state.activeContractMeta?.portfolioReviewPending
+        ?'DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.'
+        :mode==='demo'&&state.activeContractMeta?.settlementReviewPending
+          ?'DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.'
+          :mode==='demo'?'Conta DEMO autorizada · conexão e sincronização em andamento.':null
+    );
     state.balance=null;state.currency=null;state.balanceRequested=false;state.balanceUpdatedAt=0;state.balanceSubscriptionId=null;renderAccountBalance();
     const ws=new WebSocket(url);state.ws=ws;
     ws.onopen=()=>{
@@ -3586,15 +3601,22 @@
         state.pauseReason='';
         requestScreenWakeLock();
       }
-      renderAutomationStatus(mode==='demo'?'Conta DEMO conectada · operação automática ativada; aguardando sincronização dos ticks.':null);
+      renderAutomationStatus(
+        mode==='demo'&&state.activeContractMeta?.portfolioReviewPending
+          ?'DEMO PROTEGIDA · contrato restaurado aguardando conferência da carteira da Deriv.'
+          :mode==='demo'&&state.activeContractMeta?.settlementReviewPending
+            ?'DEMO PROTEGIDA · liquidação anterior aguardando confirmação financeira da Deriv.'
+            :mode==='demo'?'Conta DEMO conectada · operação automática ativada; aguardando sincronização dos ticks.':null
+      );
       $('stopBot').disabled=false;$('disconnect').disabled=false;
       addLog(isReconnect?'Conexão restabelecida.':(mode==='demo'?'Conectado à conta demonstração. Operação automática iniciada.':'Conexão pública estabelecida.'));
       startConnectionKeepalive(ws);
       requestDerivTimeSync();
       requestFeed();
       if(mode==='demo'&&state.activeContract){
-        subscribeActiveContract();
-        scheduleContractReconciliation(2500);
+        // A carteira precisa confirmar o ID antes de classificar a posição como aberta
+        // ou criar uma nova assinatura individual do contrato.
+        requestActiveContractReconciliation();
       }
       if(mode==='demo'&&state.pendingBuyMeta)setTimeout(()=>{if(state.ws===ws)reconcilePendingBuyStatement(ws);},1000);
     };
@@ -3639,7 +3661,9 @@
           state.contractStatusReqId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
-          scheduleContractSubscriptionRetry(retryDelay||5000);
+          if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
+            scheduleContractSubscriptionRetry(retryDelay||5000);
+          }
           scheduleContractReconciliation(retryDelay||5000);
           updateResetPLButton();
           return;
@@ -3647,7 +3671,9 @@
         if(isContractStreamError&&state.activeContract){
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
-          scheduleContractSubscriptionRetry(retryDelay||5000);
+          if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
+            scheduleContractSubscriptionRetry(retryDelay||5000);
+          }
           scheduleContractReconciliation(retryDelay||2000);
         }
         const matchesProposalError=Boolean(state.pendingProposal&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingProposal.proposalReqId));
@@ -3785,7 +3811,9 @@
         const contracts=Array.isArray(data.portfolio?.contracts)?data.portfolio.contracts:null;
         if(!contracts){
           state.contractReconcileForId=null;
-          addLog('A Deriv respondeu à carteira sem uma lista válida de posições; o contrato continua protegido e será consultado novamente.','warn');
+          state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'PORTFOLIO_RESPONSE_INVALID',portfolioReviewSeenAt:Date.now()};
+          persistMartingaleState();renderAutomationStatus();
+          addLog('A Deriv respondeu à carteira sem uma lista válida de posições. O contrato saiu do estado visual de aberto e entrou em revisão; nenhuma nova entrada será liberada.','warn');
           scheduleContractReconciliation(5000);
           return;
         }
@@ -3793,6 +3821,14 @@
         const listed=contracts.some(item=>String(item?.contract_id||'')===contractId);
         if(listed){
           state.contractReconcileForId=null;
+          if(state.activeContractMeta?.portfolioReviewPending){
+            const priorReview=String(state.activeContractMeta.portfolioReviewStatus||'');
+            state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:false,portfolioReviewStatus:null};
+            if(priorReview==='NOT_IN_PORTFOLIO'||priorReview==='AWAITING_PORTFOLIO'||priorReview==='PORTFOLIO_RESPONSE_INVALID'){
+              state.activeContractMeta.portfolioReviewSeenAt=null;
+            }
+            persistMartingaleState();renderAutomationStatus();
+          }
           if(state.contractSubscribedForId!==contractId||!state.contractSubscriptionId){
             subscribeActiveContract();
           }else{
@@ -3802,8 +3838,12 @@
           }
           scheduleContractReconciliation(15000);
         }else{
-          addLog('A carteira DEMO não lista o contrato '+contractId+'. Consultando o estado individual na Deriv antes de liberar qualquer nova entrada.','warn');
-          requestContractStatusSnapshot(contractId);
+          state.contractReconcileForId=null;
+          state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'NOT_IN_PORTFOLIO',portfolioReviewSeenAt:Date.now()};
+          persistMartingaleState();renderAutomationStatus();
+          addLog('A carteira DEMO não lista o contrato '+contractId+'. Ele foi retirado do estado visual de contrato aberto e entrou em LIQUIDAÇÃO EM REVISÃO. O ID e o resultado pendente foram preservados.','warn');
+          requestContractStatusSnapshot(contractId,{allowSubscriptionRetry:false});
+          scheduleContractReconciliation(15000);
         }
         return;
       }
@@ -4531,6 +4571,9 @@
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
     if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
     if(state.pendingBuyMeta)return reportTradeBlock('existe uma compra enviada sem confirmação; o extrato da Deriv precisa ser conciliado antes de qualquer nova entrada','buy-confirmation-pending');
+    if(state.activeContractMeta?.portfolioReviewPending){
+      return reportTradeBlock('o contrato restaurado ainda não foi confirmado na carteira da Deriv; liquidação em revisão','portfolio-status-review');
+    }
     if(state.activeContractMeta?.settlementReviewPending){
       return reportTradeBlock('a Deriv já informou o encerramento do contrato, mas o P/L ainda não foi confirmado; liquidação em revisão','settlement-status-review');
     }
@@ -4569,7 +4612,7 @@
     if(!Number.isFinite(baseStake)||baseStake<.35||!Number.isFinite(amount)||amount<.35){pauseBot('Stake inválida. Use uma stake base de pelo menos 0,35.');return;}
     if(!Number.isFinite(state.balance))return reportTradeBlock('aguardando saldo confirmado pela Deriv','balance-pending');
     if(amount>state.balance){pauseBot(`Saldo insuficiente para a próxima stake (${formatAccountMoney(amount,state.currency)}); saldo atual ${formatAccountMoney(state.balance,state.currency)}.`);return;}
-    if(!reserveDerivTradeCalls(2)){
+    if(!reserveDerivTradeCalls(3)){
       if(Date.now()-state.lastRateLimitNoticeAt>15000){
         state.lastRateLimitNoticeAt=Date.now();
         addLog('Entrada não enviada: cota de segurança da Deriv esgotada (60 chamadas em 60 s). Este sinal não será executado atrasado; o bot aguardará uma nova previsão.','warn');
@@ -4737,7 +4780,7 @@
       return;
     }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy enquanto o sinal ainda está atual, sem projetar o horário do próximo tick · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
-    if(!send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})){
+    if(!send({buy:p.id,price:ask,req_id:buyReqId})){
       state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
       updateLocalTickAudit(pending,'COMPRA NÃO ENVIADA','WebSocket indisponível no envio do buy','warn',{timing:{proposal_latency_ms:proposalLatencyMs}});
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
@@ -4848,12 +4891,10 @@
       tickToPurchaseMs,
       proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null&&predictionEpoch!==null&&positiveDerivEpoch(pendingMeta.proposalSpotEpoch)===predictionEpoch
     };
-    const buySubscriptionId=String(data?.subscription?.id||'');
-    if(buySubscriptionId){
-      state.contractSubscriptionId=buySubscriptionId;
-      state.contractSubscribedForId=contractId;
-      state.contractSubscribePendingForId=null;
-    }
+    // A resposta de buy confirma somente a compra e o contract_id.
+    // O acompanhamento será assinado separadamente por proposal_open_contract.
+    state.contractSubscriptionId=null;state.contractSubscribedForId=null;
+    state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
     state.pendingBuyMeta=null;persistMartingaleState();renderStats();
     const sourceLabel=predictionEpoch!==null?' · tick de origem '+formatSaoPauloDateTime(predictionEpoch):'';
     const nextTickLabel=nextTickEpoch!==null
@@ -5317,7 +5358,9 @@
       element.textContent=message;
       return;
     }
-    if(state.mode==='demo'&&state.activeContractMeta?.settlementReviewPending){
+    if(state.mode==='demo'&&state.activeContractMeta?.portfolioReviewPending){
+      element.textContent='DEMO PROTEGIDA · contrato restaurado aguardando confirmação na carteira da Deriv. Nenhuma nova entrada será liberada.';
+    }else if(state.mode==='demo'&&state.activeContractMeta?.settlementReviewPending){
       element.textContent='DEMO PROTEGIDA · a Deriv informou encerramento; aguardando confirmação do P/L. Novas entradas continuam bloqueadas.';
     }else if(state.mode==='demo'&&state.auto&&!state.paused){
       element.textContent=state.neuralBlocked||state.neuralRecoveryRunning
