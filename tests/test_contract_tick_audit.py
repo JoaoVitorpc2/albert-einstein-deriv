@@ -80,7 +80,10 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertNotIn("is_sold", terminal_code)
 
         handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
-        self.assertIn("if(!isContractSettled(c))return", handler)
+        self.assertIn("const terminalStatus=isContractSettled(c)", handler)
+        self.assertIn("if(!terminalStatus)return", handler)
+        self.assertLess(handler.index("const terminalStatus=isContractSettled(c)"), handler.index("if(!terminalStatus)return"))
+        self.assertLess(handler.index("if(!terminalStatus)return"), handler.index("const contractId=String(c.contract_id)"))
         self.assertIn("await recordDemoTradeOutcome(settledMeta,contractId,profit)", handler)
         self.assertIn("await finalizeDemoContractSettlement(contractId,profit,c)", handler)
         self.assertLess(
@@ -123,7 +126,7 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("String(state.lastLiveTickMeta.symbol||'')===contractSymbol", lifecycle)
         self.assertIn("lifecycle_updates:Array.isArray(meta?.contractLifecycleUpdates)", UI)
         self.assertIn("lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c)", handler)
-        self.assertLess(handler.index("recordContractLifecycleUpdate(state.activeContractMeta,c)"), handler.index("if(!isContractSettled(c))return"))
+        self.assertLess(handler.index("recordContractLifecycleUpdate(state.activeContractMeta,c)"), handler.index("const terminalStatus=isContractSettled(c)"))
         self.assertIn("const terminalStatus=isContractSettled(c)", handler)
         self.assertIn("if(lifecycleChanged&&!terminalStatus)persistMartingaleState()", handler)
         self.assertLess(
