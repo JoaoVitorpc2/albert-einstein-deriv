@@ -354,6 +354,19 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("String(data.proposal_open_contract.contract_id||'')", contract_updates)
         self.assertNotIn("String(data.proposal_open_contract.contract_id||state.activeContract", contract_updates)
         self.assertIn("scheduleContractReconciliation(15000)", contract_updates)
+        settlement_review = self.html[
+            self.html.index("async function handleContract(c){"):
+            self.html.index("function renderAutomationStatus(")
+        ]
+        self.assertIn("settlementReviewPending:true", settlement_review)
+        self.assertIn("LIQUIDAÇÃO EM REVISÃO", settlement_review)
+        trade_gate = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function handleProposal(data){")
+        ]
+        self.assertIn("settlement-status-review", trade_gate)
+        self.assertIn("a Deriv já informou o encerramento do contrato", trade_gate)
+        self.assertIn("DEMO PROTEGIDA · a Deriv informou encerramento", self.html)
         self.assertIn("contractReconcileTimer", self.html[self.html.index("function clearConnectionTimers"):self.html.index("async function requestScreenWakeLock")])
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):

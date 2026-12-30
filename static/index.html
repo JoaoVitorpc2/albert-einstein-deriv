@@ -4531,6 +4531,9 @@
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
     if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
     if(state.pendingBuyMeta)return reportTradeBlock('existe uma compra enviada sem confirmação; o extrato da Deriv precisa ser conciliado antes de qualquer nova entrada','buy-confirmation-pending');
+    if(state.activeContractMeta?.settlementReviewPending){
+      return reportTradeBlock('a Deriv já informou o encerramento do contrato, mas o P/L ainda não foi confirmado; liquidação em revisão','settlement-status-review');
+    }
     if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
     if(state.cloudRunner)return reportTradeBlock('o worker associado controla as compras; o caminho local foi bloqueado para evitar dupla execução','runner-active');
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
@@ -5231,8 +5234,16 @@
       if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
     }
     if(profit===null){
-      addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; o estado será consultado novamente.`, 'warn');
+      state.activeContractMeta={
+        ...(state.activeContractMeta||{}),
+        settlementReviewPending:true,
+        settlementReviewStatus:String(c.status||'').trim().toLowerCase()||null,
+        settlementReviewSeenAt:Date.now()
+      };
+      persistMartingaleState();
+      addLog(`A Deriv confirmou o encerramento do contrato ${contractId} (status ${String(c.status||'não informado')}) sem P/L numérico. Estado exibido como LIQUIDAÇÃO EM REVISÃO, não como posição aberta; novas entradas continuam protegidas até confirmar o resultado.`, 'warn');
       scheduleContractReconciliation(15000);
+      renderAutomationStatus();
       return;
     }
     const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
@@ -5306,7 +5317,9 @@
       element.textContent=message;
       return;
     }
-    if(state.mode==='demo'&&state.auto&&!state.paused){
+    if(state.mode==='demo'&&state.activeContractMeta?.settlementReviewPending){
+      element.textContent='DEMO PROTEGIDA · a Deriv informou encerramento; aguardando confirmação do P/L. Novas entradas continuam bloqueadas.';
+    }else if(state.mode==='demo'&&state.auto&&!state.paused){
       element.textContent=state.neuralBlocked||state.neuralRecoveryRunning
         ?'AUTOMÁTICO DEMO ATIVO · recuperando o motor neural; entradas ficam temporariamente protegidas.'
         :'AUTOMÁTICO DEMO ATIVO · compras seguem as novas previsões válidas, sem precisar ativar nenhuma opção.';
