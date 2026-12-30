@@ -38,7 +38,7 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
 
         tick = inspect.getsource(server_runner.DemoRunner.handle_tick)
         dispatch_start = tick.index("dispatch_allowed = (")
-        dispatch_end = tick.index("\\n        )", dispatch_start)
+        dispatch_end = tick.index("\n        )", dispatch_start)
         dispatch = tick[dispatch_start:dispatch_end]
         self.assertIn('decision in ("EVEN", "ODD")', dispatch)
         self.assertNotIn("eligible_for_demo_trade", dispatch)

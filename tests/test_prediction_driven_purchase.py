@@ -150,7 +150,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async def handle_tick(",
             "def _observe_trade_task",
         )
-        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\\n        )")
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\n        )")
         self.assertIn('decision in ("EVEN", "ODD")', dispatch_gate)
         self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
         self.assertNotIn("deriv_trade_is_eligible", handle_tick)
@@ -514,7 +514,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("deriv_trade_is_eligible", RUNNER)
         self.assertNotIn("deriv_trade_is_eligible", handle_tick)
-        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\\n        )")
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\n        )")
         self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
         self.assertIn('"eligible": bool(result.get("eligible_for_demo_trade"))', handle_tick)
         self.assertIn('and decision in ("EVEN", "ODD")', dispatch_gate)
