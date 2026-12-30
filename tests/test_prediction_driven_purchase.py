@@ -393,6 +393,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertIn("finiteDerivMoney(c.profit)", settlement)
         self.assertIn("String(c.status||'').trim().toLowerCase()==='sold'", settlement)
+        self.assertIn("isApiTrue(c.is_sold)", settlement)
         self.assertIn("finiteDerivMoney(c.sell_price)", settlement)
         self.assertIn("if(profit===null)", settlement)
         self.assertNotIn("Number(c.profit)", settlement)
