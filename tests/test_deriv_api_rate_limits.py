@@ -24,13 +24,13 @@ class DerivApiRateLimitFrontendTests(unittest.TestCase):
         self.assertIn("DERIV_TRADE_BUCKET_LIMIT", send_impl)
         self.assertIn("persistDerivTradeRequestTimes(times)", send_impl)
 
-    def test_trade_reserves_proposal_buy_and_contract_stream(self):
+    def test_trade_reserves_proposal_and_buy_then_guards_contract_stream_separately(self):
         start = FRONTEND.index("function maybeRequestTrade(pred){")
         end = FRONTEND.index("function handleProposal(data){", start)
         trade_flow = FRONTEND[start:end]
-        self.assertIn("reserveDerivTradeCalls(3)", trade_flow)
+        self.assertIn("reserveDerivTradeCalls(2)", trade_flow)
         self.assertLess(
-            trade_flow.index("reserveDerivTradeCalls(3)"),
+            trade_flow.index("reserveDerivTradeCalls(2)"),
             trade_flow.index("send({proposal:1"),
         )
 
