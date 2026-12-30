@@ -156,7 +156,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
 // Contract lifecycle telemetry records state transitions, but ignores repeated
 // identical subscription updates and never treats expiry flags as terminal status.
 {
-  const meta = {};
+  const meta = newMeta(3000);
   const open = {
     status: "open",
     is_expired: 0,
@@ -165,9 +165,10 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     entry_spot_time: 3002,
     exit_spot_time: null,
   };
+  context.state.lastLiveTickMeta.epoch = 3002;
   assert.equal(context.recordContractLifecycleUpdate(meta, open), true);
   assert.equal(meta.contractLifecycleUpdates.length, 1);
-  assert.equal(meta.contractLifecycleUpdates[0].current_market_tick_epoch, 1002);
+  assert.equal(meta.contractLifecycleUpdates[0].current_market_tick_epoch, 3002);
   assert.equal(context.recordContractLifecycleUpdate(meta, open), false);
   assert.equal(meta.contractLifecycleUpdates.length, 1);
 
@@ -179,15 +180,32 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     entry_spot_time: 3002,
     exit_spot_time: 3004,
   };
+  context.state.lastLiveTickMeta.epoch = 3004;
   assert.equal(context.recordContractLifecycleUpdate(meta, expiredButNotTerminal), true);
   assert.equal(meta.contractLifecycleUpdates.length, 2);
+  assert.equal(meta.contractLifecycleUpdates[1].current_market_tick_epoch, 3004);
   assert.equal(context.isContractSettled(expiredButNotTerminal), false);
 
   const terminal = { ...expiredButNotTerminal, status: "won" };
+  context.state.lastLiveTickMeta.epoch = 3006;
   assert.equal(context.recordContractLifecycleUpdate(meta, terminal), true);
   assert.equal(meta.contractLifecycleUpdates.length, 3);
   assert.equal(meta.contractLifecycleUpdates[2].status, "won");
+  assert.equal(meta.contractLifecycleUpdates[2].current_market_tick_epoch, 3006);
   assert.equal(context.isContractSettled(terminal), true);
+
+  const audit = context.buildContractTickAudit(meta, {
+    status: "won",
+    tick_count: 1,
+    entry_spot_time: 3002,
+    exit_spot_time: 3004,
+    tick_stream: [
+      { epoch: 3002, tick: 111.1 },
+      { epoch: 3004, tick: 111.2 },
+    ],
+  });
+  assert.equal(audit.lifecycle_updates.length, 3);
+  assert.equal(audit.lifecycle_updates[1].current_market_tick_epoch, 3004);
 }
 
 console.log("One-tick contract audit regression tests passed.");
