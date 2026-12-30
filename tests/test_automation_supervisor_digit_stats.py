@@ -17,7 +17,8 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
     def test_websocket_drop_preserves_requested_automation(self):
         close = self.block("ws.onclose=()=>{", "state.ws=null;clearConnectionTimers();")
         self.assertIn("state.autoResumeAfterNeuralRecovery=true;", close)
-        self.assertIn("$('autoTrade').checked=true;", close)
+        self.assertIn("if(closedMode==='demo'&&state.auto&&!state.paused){", close)
+        self.assertNotIn("autoTrade", close)
         self.assertNotIn("state.auto=false;", close)
         self.assertIn("AUTOMÁTICO DEMO MANTIDO", close)
 
@@ -49,7 +50,7 @@ class AutomationSupervisorAndDigitStatsTests(unittest.TestCase):
         self.assertIn("BOT PAUSADO POR PROTEÇÃO:", pause)
 
     def test_user_stop_remains_explicit_and_manual(self):
-        stop = self.block("$('stopBot').addEventListener('click',()=>{", "$('autoTrade').addEventListener('change'")
+        stop = self.block("$('stopBot').addEventListener('click',()=>{", "const marketNames={")
         self.assertIn("state.auto=false;", stop)
         self.assertIn("state.paused=true;", stop)
         self.assertIn("state.autoResumeAfterNeuralRecovery=false;", stop)
