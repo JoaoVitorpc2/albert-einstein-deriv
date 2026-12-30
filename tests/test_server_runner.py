@@ -706,6 +706,10 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('identity.get("deriv_tick_source") or "") == "worker_live_subscription"', source)
         self.assertIn('result["duplicate"] = False', source)
         self.assertIn("forecast is None", source)
+        tick_source = Path(__file__).resolve().parents[1] / "server_runner.py"
+        tick_text = tick_source.read_text(encoding="utf-8")
+        self.assertIn('entry_reason_code = "settlement_persistence_pending"', tick_text)
+        self.assertIn("and not settlement_pending", tick_text)
 
     async def test_worker_marks_a_failed_contract_stream_for_portfolio_reconciliation(self):
         source = Path(__file__).resolve().parents[1] / "server_runner.py"

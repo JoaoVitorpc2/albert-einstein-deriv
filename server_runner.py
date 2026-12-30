@@ -460,6 +460,8 @@ class DemoRunner:
             return "SETTLEMENT_REVIEW"
         if self.has_open_contracts():
             return "CONTRACT_OPEN"
+        if self.desired_state in {"DISCONNECT", "STOPPED"}:
+            return "STOPPED"
         return "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
 
     def _schedule_contract_reconciliation(self, contract_id: str, *, immediate: bool = False) -> None:
@@ -1228,15 +1230,20 @@ class DemoRunner:
         pending_buy_count = len(pending_buy_requests) if isinstance(pending_buy_requests, dict) else 0
         entry_reason_code = ""
         entry_reason = ""
+        settlement_pending = bool(self.settlement_retry_contracts or self.settling_contracts)
         dispatch_allowed = (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
             and not state.get("buyUncertain")
+            and not settlement_pending
             and bool(self.settings().get("enabled", True))
         )
         if self.desired_state != "RUNNING":
             entry_reason_code = "automation_paused"
             entry_reason = "Automação pausada; o tick foi analisado, mas nenhuma proposta foi enviada."
+        elif settlement_pending:
+            entry_reason_code = "settlement_persistence_pending"
+            entry_reason = "Existe liquidação confirmada pela Deriv aguardando gravação; novas entradas permanecem protegidas."
         elif state.get("buyUncertain"):
             entry_reason_code = "buy_confirmation_uncertain"
             entry_reason = "Existe uma compra sem confirmação; revisão da conta necessária antes de novas entradas."
