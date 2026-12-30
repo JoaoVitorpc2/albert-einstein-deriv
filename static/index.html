@@ -4721,9 +4721,10 @@
       nextTickEpoch!==null?nextTickEpoch:purchaseEpoch
     );
     if(purchaseEpoch===null){
-      addLog('A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário ficará indisponível; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
-    }
-    if(!state.activeContractMeta.proposalMatchesPrediction){
+      const reason='A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário oficial da compra não pôde ser confirmado; novas entradas ficam pausadas até revisão.';
+      pauseBot(reason);
+      addLog('O contrato '+contractId+' foi confirmado e continuará em acompanhamento. purchase_time não foi informado; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
+    }else if(!state.activeContractMeta.proposalMatchesPrediction){
       addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
     subscribeActiveContract();
