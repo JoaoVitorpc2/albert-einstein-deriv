@@ -527,6 +527,18 @@ class DemoRunner:
                     status = str(contract.get("status") or "").strip().lower()
                     if status in {"won", "lost", "sold", "cancelled"}:
                         self._schedule_contract_update(contract)
+                        settlement_task = self.settlement_tasks.get(contract_id)
+                        if settlement_task is not None and not settlement_task.done():
+                            try:
+                                await asyncio.shield(settlement_task)
+                            except Exception as exc:
+                                retry = True
+                                log.warning(
+                                    "Liquidação do contrato %s segue pendente após reconciliação: %s",
+                                    contract_id, str(exc)[:160],
+                                )
+                        if contract_id in self.active_contracts:
+                            retry = True
                         return
                     if status == "open":
                         if contract_id not in portfolio_ids:

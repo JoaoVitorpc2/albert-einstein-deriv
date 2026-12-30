@@ -671,6 +671,9 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         sent = runner.connection.requests
         self.assertTrue(any(item.get("portfolio") == 1 for item in sent))
         self.assertTrue(any(item.get("proposal_open_contract") == 1 for item in sent))
+        recovery_source = inspect.getsource(DemoRunner._schedule_contract_reconciliation)
+        self.assertIn("await asyncio.shield(settlement_task)", recovery_source)
+        self.assertIn("if contract_id in self.active_contracts", recovery_source)
         self.assertNotIn("900001", runner.active_contracts)
         self.assertIn("900001", runner.session["state"]["settledIds"])
         self.assertEqual(runner.runtime_status(), "RUNNING")
