@@ -70,8 +70,9 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
     def test_terminal_status_and_financial_protection_still_control_release(self):
         terminal = source_block("function isContractSettled(contract){", "function finiteDerivMoney(value){")
         self.assertIn("['won','lost','sold','cancelled'].includes(status)", terminal)
-        self.assertNotIn("is_expired", terminal)
-        self.assertNotIn("is_sold", terminal)
+        terminal_code = "\\n".join(line.split("//", 1)[0] for line in terminal.splitlines())
+        self.assertNotIn("is_expired", terminal_code)
+        self.assertNotIn("is_sold", terminal_code)
 
         handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
         self.assertIn("if(!isContractSettled(c))return", handler)
