@@ -186,7 +186,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(context.recordContractLifecycleUpdate(meta, open), false);
   assert.equal(meta.contractLifecycleUpdates.length, 1);
 
-  const expiredButNotTerminal = {
+  const expiredFlagWithStaleStatus = {
     status: "open",
     is_expired: 1,
     is_sold: 0,
@@ -195,12 +195,12 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     exit_spot_time: 3004,
   };
   context.state.lastLiveTickMeta.epoch = 3004;
-  assert.equal(context.recordContractLifecycleUpdate(meta, expiredButNotTerminal), true);
+  assert.equal(context.recordContractLifecycleUpdate(meta, expiredFlagWithStaleStatus), true);
   assert.equal(meta.contractLifecycleUpdates.length, 2);
   assert.equal(meta.contractLifecycleUpdates[1].current_market_tick_epoch, 3004);
-  assert.equal(context.isContractSettled(expiredButNotTerminal), false);
+  assert.equal(context.isContractSettled(expiredFlagWithStaleStatus), true);
 
-  const terminal = { ...expiredButNotTerminal, status: "won" };
+  const terminal = { ...expiredFlagWithStaleStatus, status: "won" };
   context.state.lastLiveTickMeta.epoch = 3006;
   assert.equal(context.recordContractLifecycleUpdate(meta, terminal), true);
   assert.equal(meta.contractLifecycleUpdates.length, 3);
