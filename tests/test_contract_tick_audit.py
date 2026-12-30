@@ -110,5 +110,19 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("observedContractTicks", UI)
 
 
+    def test_contract_lifecycle_transitions_are_deduplicated_and_persisted_before_terminal_release(self):
+        lifecycle = source_block("function recordContractLifecycleUpdate(meta,contract){", "function normalizeSettledContractMeta(")
+        handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
+        persistence = source_block("async function persistMartingaleState(){", "async function loadMartingaleState(")
+        self.assertIn("meta.contractLifecycleUpdates=updates.slice(-8)", lifecycle)
+        self.assertIn("if(updates.length&&String(updates[updates.length-1]?.signature||'')===signature)return false", lifecycle)
+        self.assertIn("current_market_tick_epoch:currentTick", lifecycle)
+        self.assertIn("lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c)", handler)
+        self.assertLess(handler.index("recordContractLifecycleUpdate(state.activeContractMeta,c)"), handler.index("if(!isContractSettled(c))return"))
+        self.assertIn("if(lifecycleChanged)persistMartingaleState()", handler)
+        self.assertIn("activeContractMeta:state.activeContractMeta", persistence)
+        self.assertNotIn("send(", lifecycle)
+        self.assertNotIn("apiPost(", lifecycle)
+
 if __name__ == "__main__":
     unittest.main()
