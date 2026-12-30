@@ -4755,8 +4755,11 @@
     const observedExpiryCandidateEpoch=observedSequenceComplete
       ?expiryObservedTick.epoch:null;
     const reportedTickCount=finiteDerivMoney(contract?.tick_count);
-    const apiEntryTickIndex=apiTicks.findIndex(row=>row.epoch===entryEpoch);
-    const apiExitTickIndex=apiTicks.findIndex(row=>row.epoch===exitEpoch);
+    // tick_stream may include contract-boundary records with tick=null.
+    // Count only actual spot samples, never those boundary markers.
+    const apiMarketTicks=apiTicks.filter(row=>row.tick!==null);
+    const apiEntryTickIndex=apiMarketTicks.findIndex(row=>row.epoch===entryEpoch);
+    const apiExitTickIndex=apiMarketTicks.findIndex(row=>row.epoch===exitEpoch);
     const apiTickStreamDistance=apiEntryTickIndex>=0&&apiExitTickIndex>=0
       ?apiExitTickIndex-apiEntryTickIndex:null;
     return {
