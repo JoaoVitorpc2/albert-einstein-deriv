@@ -308,6 +308,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("apiPost('/api/neural/tick',payload)", retry)
         self.assertIn("await new Promise(resolve=>setTimeout(resolve,delays[attempt]))", retry)
         self.assertIn("function isExactNeuralTickReplay(result,payload)", retry)
+        self.assertIn("const forecastMatches=!forecast||Boolean(forecast.forecast_id", retry)
         for field in ("client_id", "symbol", "seq", "digit", "deriv_epoch", "deriv_tick_id", "deriv_tick_source"):
             self.assertIn("identity." + field, retry)
         self.assertIn("apiPostNeuralTickWithRetry(neuralTickPayload)", processor)

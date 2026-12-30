@@ -1053,6 +1053,16 @@ class DemoRunner:
                 raise RunnerError("A API neural não confirmou o processamento do tick.")
             if result.get("duplicate"):
                 identity = result.get("request_identity", {})
+                forecast = result.get("new_forecast")
+                forecast_matches = (
+                    forecast is None
+                    or (
+                        isinstance(forecast, dict)
+                        and bool(forecast.get("forecast_id"))
+                        and forecast.get("deriv_epoch") == neural_payload["deriv_epoch"]
+                        and str(forecast.get("deriv_tick_id") or "") == str(neural_payload["deriv_tick_id"] or "")
+                    )
+                )
                 exact_replay = (
                     isinstance(identity, dict)
                     and str(identity.get("client_id") or "") == str(neural_payload["client_id"])
@@ -1062,8 +1072,7 @@ class DemoRunner:
                     and identity.get("deriv_epoch") == neural_payload["deriv_epoch"]
                     and str(identity.get("deriv_tick_id") or "") == str(neural_payload["deriv_tick_id"] or "")
                     and str(identity.get("deriv_tick_source") or "") == "worker_live_subscription"
-                    and isinstance(result.get("new_forecast"), dict)
-                    and bool(result["new_forecast"].get("forecast_id"))
+                    and forecast_matches
                 )
                 if not exact_replay:
                     raise RunnerError("Resposta duplicada sem identidade exata do tick original; a sequência neural precisa ser reconciliada.")

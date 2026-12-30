@@ -3917,16 +3917,17 @@
   function isExactNeuralTickReplay(result,payload){
     const identity=result?.request_identity;
     const forecast=result?.new_forecast;
-    return Boolean(result?.duplicate===true&&identity&&forecast?.forecast_id
+    const forecastMatches=!forecast||Boolean(forecast.forecast_id
+      &&Number(forecast.deriv_epoch)===Number(payload.deriv_epoch)
+      &&String(forecast.deriv_tick_id||'')===String(payload.deriv_tick_id));
+    return Boolean(result?.duplicate===true&&identity&&forecastMatches
       &&String(identity.client_id||'')===String(payload.client_id)
       &&String(identity.symbol||'')===String(payload.symbol)
       &&Number(identity.seq)===Number(payload.seq)
       &&Number(identity.digit)===Number(payload.digit)
       &&Number(identity.deriv_epoch)===Number(payload.deriv_epoch)
       &&String(identity.deriv_tick_id||'')===String(payload.deriv_tick_id)
-      &&String(identity.deriv_tick_source||'')===String(payload.deriv_tick_source)
-      &&Number(forecast.deriv_epoch)===Number(payload.deriv_epoch)
-      &&String(forecast.deriv_tick_id||'')===String(payload.deriv_tick_id));
+      &&String(identity.deriv_tick_source||'')===String(payload.deriv_tick_source));
   }
   async function loadDemoAccounts(){
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim();
