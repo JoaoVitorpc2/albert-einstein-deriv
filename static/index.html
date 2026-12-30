@@ -3646,6 +3646,7 @@
         }
         if(isContractStreamError&&state.activeContract){
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
+          if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           scheduleContractSubscriptionRetry(retryDelay||5000);
           scheduleContractReconciliation(retryDelay||2000);
         }
@@ -3838,10 +3839,14 @@
           state.contractReconcileForId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
         }
-        state.contractSubscribePendingForId=null;
-        state.contractSubscribeReqId=null;
-        if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
-        if(data.subscription?.id){
+        const subscriptionConfirmed=Boolean(data.subscription?.id)&&(
+          state.contractSubscribePendingForId===contractId
+          ||(state.contractSubscribeReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractSubscribeReqId))
+        );
+        if(subscriptionConfirmed){
+          state.contractSubscribePendingForId=null;
+          state.contractSubscribeReqId=null;
+          if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           state.contractSubscriptionId=data.subscription.id;
           state.contractSubscribedForId=contractId;
           resetContractSubscriptionRetry(contractId);
