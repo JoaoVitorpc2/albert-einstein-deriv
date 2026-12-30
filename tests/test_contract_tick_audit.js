@@ -142,13 +142,23 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(audit.api_tick_stream_matches_requested_duration, true);
 }
 
-// Expiry flags alone are not terminal confirmation in the current New API.
-// The release path remains tied to a terminal status and financial protection.
+// Explicit Deriv expiry/sale flags are terminal signals even if status is stale.
+// Financial release still requires the separate numeric P/L protection path.
 {
   assert.equal(context.isContractSettled({
     status: "open",
     is_expired: 1,
+    is_sold: 0,
+  }), true);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: 0,
     is_sold: 1,
+  }), true);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: 0,
+    is_sold: 0,
   }), false);
   assert.equal(context.isContractSettled({ status: "won" }), true);
   assert.equal(context.isContractSettled({ status: "lost" }), true);
@@ -157,8 +167,8 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
 }
 
 
-// Contract lifecycle telemetry records state transitions, but ignores repeated
-// identical subscription updates and never treats expiry flags as terminal status.
+// Contract lifecycle telemetry records state transitions, ignores repeated
+// identical subscription updates, and preserves explicit expiry/sale flags.
 {
   const meta = newMeta(3000);
   const open = {
