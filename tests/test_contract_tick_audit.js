@@ -37,7 +37,8 @@ const context = {
     return Number.isFinite(parsed) ? parsed : null;
   },
   isApiTrue(value) {
-    return value === true || value === 1 || value === "1";
+    if (value === true || value === 1) return true;
+    return typeof value === "string" && ["1", "true"].includes(value.trim().toLowerCase());
   },
 };
 
