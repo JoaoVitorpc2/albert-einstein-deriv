@@ -20,6 +20,7 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("previousIdentity:previousLiveTick?.identity??null", on_tick)
         self.assertIn("meta.observedContractTicks=observed", UI)
         self.assertIn("meta.contractTickObservationStatus", UI)
+        self.assertIn("if(contractAuditNeedsPersistence)persistMartingaleState();", on_tick)
 
     def test_one_tick_audit_uses_actual_entry_exit_and_deriv_tick_stream_fields(self):
         audit = source_block("function buildContractTickAudit(meta,contract){", "function normalizeSettledContractMeta(")
