@@ -4963,8 +4963,11 @@
         ?'A Deriv não informou exit_spot_time/sell_time; não é possível confirmar o tick de liquidação.'
         :'O encerramento real '+formatSaoPauloDateTime(settledEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick posterior à entrada observado '+formatSaoPauloDateTime(expectedSettlementEpoch)+'.';
       addLog('AUDITORIA DE LIQUIDAÇÃO · '+auditReason+' A comparação usa os epochs oficiais e a sequência contínua de ticks recebidos; nenhum horário é projetado.','warn');
+    }else if(expectedSettlementEpoch===null
+      &&contractTickAudit.api_tick_stream_matches_requested_duration===true){
+      addLog('AUDITORIA CONFIRMADA PELA DERIV · tick_stream contém entry_spot_time e exit_spot_time com a distância correspondente à duração solicitada de 1 tick.','info');
     }else if(expectedSettlementEpoch===null){
-      addLog('AUDITORIA PARCIAL · a Deriv confirmou a liquidação, mas não foi possível associar entry_spot_time a uma sequência local contínua de ticks para confirmar o tick posterior. Nenhum horário foi projetado.','info');
+      addLog('AUDITORIA PARCIAL · a Deriv confirmou a liquidação, mas não foi possível associar entry_spot_time a uma sequência local contínua nem ao tick_stream. Nenhum horário foi projetado.','info');
     }else{
       addLog('AUDITORIA CONFIRMADA · exit_spot_time coincide com o tick efetivamente observado após entry_spot_time para a duração de 1 tick.','info');
     }
