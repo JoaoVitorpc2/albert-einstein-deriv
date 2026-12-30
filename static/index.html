@@ -4820,8 +4820,9 @@
     const tickCount=finiteDerivMoney(contract.tick_count);
     const entryEpoch=positiveDerivEpoch(contract.entry_spot_time);
     const exitEpoch=positiveDerivEpoch(contract.exit_spot_time);
+    const contractSymbol=String(meta.symbol||state.symbol);
     const currentTick=state.lastLiveTickMeta
-      &&state.lastLiveTickMeta.symbol===state.symbol
+      &&String(state.lastLiveTickMeta.symbol||'')===contractSymbol
       ?positiveDerivEpoch(state.lastLiveTickMeta.epoch):null;
     const signature=[
       status,isExpired?1:0,isSold?1:0,tickCount??'',entryEpoch??'',exitEpoch??''
