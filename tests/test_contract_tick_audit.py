@@ -121,7 +121,12 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("lifecycle_updates:Array.isArray(meta?.contractLifecycleUpdates)", UI)
         self.assertIn("lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c)", handler)
         self.assertLess(handler.index("recordContractLifecycleUpdate(state.activeContractMeta,c)"), handler.index("if(!isContractSettled(c))return"))
-        self.assertIn("if(lifecycleChanged)persistMartingaleState()", handler)
+        self.assertIn("const terminalStatus=isContractSettled(c)", handler)
+        self.assertIn("if(lifecycleChanged&&!terminalStatus)persistMartingaleState()", handler)
+        self.assertLess(
+            handler.index("if(lifecycleChanged&&!terminalStatus)persistMartingaleState()"),
+            handler.index("if(!terminalStatus)return"),
+        )
         self.assertIn("activeContractMeta:state.activeContractMeta", persistence)
         self.assertNotIn("send(", lifecycle)
         self.assertNotIn("apiPost(", lifecycle)
