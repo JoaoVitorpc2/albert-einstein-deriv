@@ -488,8 +488,12 @@ class EinsteinEngineTests(unittest.TestCase):
     def test_invalid_deriv_cadence_discards_forecast_and_clears_pending_agents(self):
         from unittest.mock import patch
 
-        self.assertTrue(main._is_valid_deriv_tick_interval(2000.0))
-        for interval in (None, 0.0, 1000.0, 1999.0, 2001.0, 3000.0, float("nan")):
+        # Deriv epochs have one-second resolution and synthetic indices do not
+        # guarantee a fixed 2-second cadence. Validate measured intervals, not a
+        # hard-coded interval; reject only missing, non-positive or non-finite data.
+        for interval in (0.001, 1.0, 1000.0, 1999.0, 2000.0, 2001.0, 3000.0):
+            self.assertTrue(main._is_valid_deriv_tick_interval(interval))
+        for interval in (None, 0.0, -1.0, float("nan"), float("inf")):
             self.assertFalse(main._is_valid_deriv_tick_interval(interval))
 
         session = main.NeuralSession(

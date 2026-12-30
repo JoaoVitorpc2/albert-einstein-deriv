@@ -1194,7 +1194,56 @@
       const timingHtml=details.timing&&typeof details.timing==='object'
         ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(details.timing))}</small>`:'';
       const tickAudit=details.tick_audit&&typeof details.tick_audit==='object'?details.tick_audit:{};
+      const contractTickAudit=details.contract_tick_audit&&typeof details.contract_tick_audit==='object'
+        ?details.contract_tick_audit:{};
       const tickAuditParts=[];
+      if(Number.isFinite(Number(contractTickAudit.requested_duration_ticks))){
+        tickAuditParts.push('duração solicitada '+Number(contractTickAudit.requested_duration_ticks)+' '+String(contractTickAudit.requested_duration_unit||'t'));
+      }
+      if(contractTickAudit.api_tick_count!==null&&contractTickAudit.api_tick_count!==undefined){
+        tickAuditParts.push('tick_count Deriv '+String(contractTickAudit.api_tick_count));
+      }
+      if(contractTickAudit.contract_status)tickAuditParts.push('status Deriv '+String(contractTickAudit.contract_status));
+      const lifecycleUpdates=Array.isArray(contractTickAudit.lifecycle_updates)
+        ?contractTickAudit.lifecycle_updates.slice(-4):[];
+      for(const lifecycle of lifecycleUpdates){
+        const receivedEpoch=positiveDerivEpoch(lifecycle.received_at);
+        const marketEpoch=positiveDerivEpoch(lifecycle.current_market_tick_epoch);
+        const lifecycleLabel='estado '+String(lifecycle.status||'indefinido')
+          +' · expired '+String(Boolean(lifecycle.is_expired))
+          +' · sold '+String(Boolean(lifecycle.is_sold))
+          +' · tick_count '+String(lifecycle.tick_count??'—')
+          +(receivedEpoch!==null?' · recebido '+formatSaoPauloDateTime(receivedEpoch):'')
+          +(marketEpoch!==null?' · último tick '+formatSaoPauloDateTime(marketEpoch):'');
+        tickAuditParts.push(lifecycleLabel);
+      }
+      if(Object.prototype.hasOwnProperty.call(contractTickAudit,'is_expired')
+        ||Object.prototype.hasOwnProperty.call(contractTickAudit,'is_sold')){
+        tickAuditParts.push('is_expired='+String(Boolean(contractTickAudit.is_expired))+' · is_sold='+String(Boolean(contractTickAudit.is_sold)));
+      }
+      if(contractTickAudit.tick_stream_source){
+        tickAuditParts.push('evidência de ticks '+String(contractTickAudit.tick_stream_source));
+      }
+      if(contractTickAudit.api_tick_stream_matches_requested_duration===true){
+        tickAuditParts.push('tick_stream confirma a distância da duração solicitada');
+      }else if(contractTickAudit.api_tick_stream_matches_requested_duration===false){
+        tickAuditParts.push('tick_stream diverge da duração solicitada');
+      }
+      const observedContractTicks=Array.isArray(contractTickAudit.observed_ticks_after_prediction)
+        ?contractTickAudit.observed_ticks_after_prediction.slice(0,2):[];
+      for(const observedTick of observedContractTicks){
+        const observedEpoch=positiveDerivEpoch(observedTick.epoch);
+        if(observedEpoch!==null){
+          tickAuditParts.push('tick pós-previsão #'+String(observedTick.ordinal)+' '+formatSaoPauloDateTime(observedEpoch)
+            +' · '+(observedTick.sequence_valid?'sequência contínua':'lacuna/intervalo não confirmado'));
+        }
+      }
+      if(contractTickAudit.entry_observed_tick_index!==null&&contractTickAudit.entry_observed_tick_index!==undefined){
+        tickAuditParts.push('entrada localizada na sequência ao vivo #'+(Number(contractTickAudit.entry_observed_tick_index)+1));
+      }
+      if(contractTickAudit.observed_expiry_candidate_epoch){
+        tickAuditParts.push('tick candidato de encerramento '+formatSaoPauloDateTime(Number(contractTickAudit.observed_expiry_candidate_epoch)));
+      }
       const tickToPurchaseRaw=tickAudit.tick_to_purchase_ms;
       const entryToSettlementRaw=tickAudit.entry_to_settlement_ms;
       const purchaseToSettlementRaw=tickAudit.purchase_to_settlement_ms;
@@ -1224,8 +1273,8 @@
       const settledDetailEpoch=Number(details.settled_epoch);
       const expectedSettlementEpoch=Number(details.expected_settlement_epoch);
       if(Number.isFinite(settledDetailEpoch)&&settledDetailEpoch>0)tickAuditParts.push('encerramento real '+formatSaoPauloDateTime(settledDetailEpoch));
-      if(details.settlement_matches_target===true)tickAuditParts.push('encerramento no tick seguinte esperado');
-      else if(details.settlement_matches_target===false)tickAuditParts.push('encerramento fora do tick esperado');
+      if(details.settlement_matches_target===true)tickAuditParts.push('encerramento no tick posterior à entrada observado');
+      else if(details.settlement_matches_target===false)tickAuditParts.push('encerramento diferente do tick posterior à entrada observado');
       if(details.proposal_matches_prediction===true)tickAuditParts.push('cotação Deriv no tick de origem');
       else if(details.proposal_matches_prediction===false)tickAuditParts.push('cotação Deriv em epoch diferente da previsão');
       const proposalEpoch=Number(details.proposal_spot_epoch);
@@ -3229,6 +3278,61 @@
     addLog('Assinatura separada de ticks ao vivo solicitada à Deriv. O histórico não está inscrito nem pode gerar compras.');
     return true;
   }
+  function recordContractTickObservation(meta,observation){
+    if(!meta||typeof meta!=='object'||!observation||typeof observation!=='object')return false;
+    const originEpoch=positiveDerivEpoch(meta.derivEpoch??meta.predictionEpoch);
+    const originIdentity=String(meta.derivTickId||'');
+    const durationTicks=Number(meta.durationTicks??1);
+    const durationUnit=String(meta.durationUnit||'t').toLowerCase();
+    if(meta.symbol!==state.symbol||originEpoch===null
+      ||originIdentity!==state.symbol+':'+String(originEpoch)
+      ||durationUnit!=='t'||durationTicks!==1)return false;
+    const epoch=positiveDerivEpoch(observation.epoch);
+    const identity=String(observation.identity||'');
+    if(epoch===null||epoch<=originEpoch||identity!==state.symbol+':'+String(epoch))return false;
+    const observed=Array.isArray(meta.observedContractTicks)
+      ?meta.observedContractTicks.slice(0,4):[];
+    if(observed.some(row=>Number(row?.epoch)===epoch||String(row?.identity||'')===identity))return false;
+    if(observed.length>=4)return false;
+    const previous=observed.length?observed[observed.length-1]:{
+      epoch:originEpoch,identity:originIdentity,sequence_valid:true
+    };
+    const previousEpoch=positiveDerivEpoch(observation.previousEpoch);
+    const previousIdentity=String(observation.previousIdentity||'');
+    const intervalSeconds=previousEpoch!==null?epoch-previousEpoch:null;
+    const followsPrevious=previousEpoch===Number(previous.epoch)
+      &&previousIdentity===String(previous.identity||'');
+    const cadenceMatches=intervalSeconds!==null
+      &&intervalSeconds*1000===DERIV_TICK_INTERVAL_MS;
+    const chainWasValid=observed.length===0||previous.sequence_valid===true;
+    const sequenceValid=followsPrevious&&cadenceMatches&&chainWasValid;
+    const receivedAt=Number(observation.receivedAt);
+    const digit=Number(observation.digit);
+    const row={
+      ordinal:observed.length+1,
+      epoch,
+      identity,
+      digit:Number.isInteger(digit)&&digit>=0&&digit<=9?digit:null,
+      previous_epoch:previousEpoch,
+      previous_tick_identity:previousIdentity||null,
+      interval_seconds:intervalSeconds,
+      follows_previous_tick:followsPrevious,
+      cadence_matches:cadenceMatches,
+      sequence_valid:sequenceValid,
+      received_at:Number.isFinite(receivedAt)?receivedAt:null
+    };
+    observed.push(row);
+    meta.observedContractTicks=observed;
+    meta.contractTickObservationStatus=sequenceValid?'CONTIGUOUS':'GAP_OR_CADENCE_MISMATCH';
+    if(observed.length===1&&followsPrevious){
+      meta.nextTickEpoch=epoch;
+      meta.nextDerivTickId=identity;
+      meta.nextTickReceivedAt=row.received_at;
+      meta.nextTickStatus='OBSERVED';
+    }
+    return true;
+  }
+
   function onTick(tick){
     if(!tick||(tick.symbol&&tick.symbol!==state.symbol))return;
     const receivedAtWallMs=Date.now();
@@ -3280,6 +3384,24 @@
       attachObservedSuccessor(state.pendingBuyMeta);
       attachObservedSuccessor(state.activeContractMeta);
     }
+    const contractTickObservation={
+      epoch:tickEpoch,
+      identity:tickIdentity,
+      digit,
+      previousEpoch:previousLiveTick?.epoch??null,
+      previousIdentity:previousLiveTick?.identity??null,
+      receivedAt:receivedAtWallMs/1000
+    };
+    let contractAuditNeedsPersistence=false;
+    for(const contractMeta of [state.pendingProposal,state.pendingBuyMeta,state.activeContractMeta]){
+      const recorded=recordContractTickObservation(contractMeta,contractTickObservation);
+      if(recorded&&(contractMeta===state.pendingBuyMeta||contractMeta===state.activeContractMeta)){
+        contractAuditNeedsPersistence=true;
+      }
+    }
+    // Persist only when a new contract tick was added (at most four per deal).
+    // This keeps reconnect recovery durable without polling or extra Deriv requests.
+    if(contractAuditNeedsPersistence)persistMartingaleState();
     let intervalMs=null;
     if(Number.isSafeInteger(state.lastDerivEpoch)){
       intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
@@ -4306,7 +4428,7 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,durationTicks:1,durationUnit:'t',observedContractTicks:[],proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
@@ -4560,6 +4682,10 @@
       amount:Number.isFinite(actualStake)&&actualStake>0?actualStake:Number(pendingMeta.amount),
       contractId,
       transactionId:buy.transaction_id??null,
+      durationTicks:Number(pendingMeta.durationTicks??1),
+      durationUnit:String(pendingMeta.durationUnit||'t'),
+      observedContractTicks:Array.isArray(pendingMeta.observedContractTicks)
+        ?pendingMeta.observedContractTicks.slice(0,4):[],
       predictionEpoch,
       nextTickEpoch,
       nextDerivTickId:pendingMeta.nextDerivTickId||null,
@@ -4592,15 +4718,145 @@
       `Compra confirmada pela Deriv · contrato ${contractId} · stake ${Number(state.activeContractMeta.amount).toFixed(2)} ${state.currency||''}${nextTickLabel}${sourceLabel}${forecastIdLabel}${tickIdentityLabel}${purchaseLabel}${leadLabel}${startLabel}.`,
       'info',
       'local-buy:'+contractId,
-      nextTickEpoch!==null?nextTickEpoch:purchaseEpoch
+      purchaseEpoch!==null?purchaseEpoch:predictionEpoch
     );
     if(purchaseEpoch===null){
-      addLog('A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário ficará indisponível; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
-    }
-    if(!state.activeContractMeta.proposalMatchesPrediction){
+      const reason='A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário oficial da compra não pôde ser confirmado; novas entradas ficam pausadas até revisão.';
+      pauseBot(reason);
+      addLog('O contrato '+contractId+' foi confirmado e continuará em acompanhamento. purchase_time não foi informado; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
+    }else if(!state.activeContractMeta.proposalMatchesPrediction){
       addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
     subscribeActiveContract();
+  }
+  function buildContractTickAudit(meta,contract){
+    const requestedDurationTicks=Number.isSafeInteger(Number(meta?.durationTicks))
+      &&Number(meta.durationTicks)>0?Number(meta.durationTicks):1;
+    const requestedDurationUnit=String(meta?.durationUnit||'t').toLowerCase();
+    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time);
+    const exitEpoch=positiveDerivEpoch(contract?.exit_spot_time);
+    const observedSource=Array.isArray(meta?.observedContractTicks)
+      ?meta.observedContractTicks.slice(0,4):[];
+    const observedTicks=observedSource.map((row,index)=>({
+      ordinal:Number.isSafeInteger(Number(row?.ordinal))?Number(row.ordinal):index+1,
+      epoch:positiveDerivEpoch(row?.epoch),
+      identity:String(row?.identity||''),
+      digit:Number.isInteger(Number(row?.digit))?Number(row.digit):null,
+      previous_epoch:positiveDerivEpoch(row?.previous_epoch),
+      previous_tick_identity:row?.previous_tick_identity?String(row.previous_tick_identity):null,
+      interval_seconds:finiteDerivMoney(row?.interval_seconds),
+      follows_previous_tick:row?.follows_previous_tick===true,
+      cadence_matches:row?.cadence_matches===true,
+      sequence_valid:row?.sequence_valid===true,
+      received_at:finiteDerivMoney(row?.received_at)
+    })).filter(row=>row.epoch!==null);
+    const hasTickStream=Array.isArray(contract?.tick_stream)&&contract.tick_stream.length>0;
+    const hasAuditTicks=Array.isArray(contract?.audit_details?.all_ticks)
+      &&contract.audit_details.all_ticks.length>0;
+    const normalizeApiTickRows=rows=>Array.isArray(rows)?rows.slice(0,12).map(row=>({
+      epoch:positiveDerivEpoch(row?.epoch),
+      tick:finiteDerivMoney(row?.tick),
+      tick_display_value:typeof row?.tick_display_value==='string'
+        ?row.tick_display_value.slice(0,40):null,
+      name:typeof row?.name==='string'?row.name.slice(0,40):null,
+      flag:typeof row?.flag==='string'?row.flag.slice(0,20):null
+    })).filter(row=>row.epoch!==null):[];
+    const apiStreamTicks=hasTickStream?normalizeApiTickRows(contract.tick_stream):[];
+    const apiAuditTicks=hasAuditTicks?normalizeApiTickRows(contract.audit_details.all_ticks):[];
+    const spotMatchCount=rows=>{
+      const marketTicks=rows.filter(row=>row.tick!==null);
+      return [entryEpoch,exitEpoch].filter(epoch=>epoch!==null
+        &&marketTicks.some(row=>row.epoch===epoch)).length;
+    };
+    const apiStreamMatchCount=spotMatchCount(apiStreamTicks);
+    const apiAuditMatchCount=spotMatchCount(apiAuditTicks);
+    const useTickStream=apiStreamMatchCount>=apiAuditMatchCount
+      &&(apiStreamMatchCount>0||(apiAuditTicks.length===0&&apiStreamTicks.length>0));
+    const useAuditTicks=!useTickStream&&apiAuditTicks.length>0;
+    const apiTicks=useTickStream?apiStreamTicks:useAuditTicks?apiAuditTicks:apiStreamTicks;
+    const tickStreamSource=useTickStream?'tick_stream'
+      :useAuditTicks?'audit_details.all_ticks'
+      :hasTickStream?'tick_stream_boundaries_only':'unavailable';
+    const entryObservedTickIndex=observedTicks.findIndex(row=>row.epoch===entryEpoch);
+    const expiryObservedTickIndex=entryObservedTickIndex>=0
+      ?entryObservedTickIndex+requestedDurationTicks:-1;
+    const expiryObservedTick=expiryObservedTickIndex>=0
+      ?observedTicks[expiryObservedTickIndex]||null:null;
+    const observedSequenceComplete=Boolean(
+      expiryObservedTick&&expiryObservedTick.sequence_valid===true
+    );
+    const observedExpiryCandidateEpoch=observedSequenceComplete
+      ?expiryObservedTick.epoch:null;
+    const reportedTickCount=finiteDerivMoney(contract?.tick_count);
+    // tick_stream may include contract-boundary records with tick=null.
+    // Count only actual spot samples, never those boundary markers.
+    const apiMarketTicks=apiTicks.filter(row=>row.tick!==null);
+    const apiEntryTickIndex=apiMarketTicks.findIndex(row=>row.epoch===entryEpoch);
+    const apiExitTickIndex=apiMarketTicks.findIndex(row=>row.epoch===exitEpoch);
+    const apiTickStreamDistance=apiEntryTickIndex>=0&&apiExitTickIndex>=0
+      ?apiExitTickIndex-apiEntryTickIndex:null;
+    return {
+      requested_duration_ticks:requestedDurationTicks,
+      requested_duration_unit:requestedDurationUnit,
+      api_tick_count:reportedTickCount,
+      api_tick_count_matches_request:reportedTickCount!==null
+        ?reportedTickCount===requestedDurationTicks:null,
+      contract_status:String(contract?.status||'').trim().toLowerCase()||null,
+      is_expired:isApiTrue(contract?.is_expired),
+      is_sold:isApiTrue(contract?.is_sold),
+      entry_spot_time:entryEpoch,
+      exit_spot_time:exitEpoch,
+      observed_ticks_after_prediction:observedTicks,
+      entry_observed_tick_index:entryObservedTickIndex>=0?entryObservedTickIndex:null,
+      observed_expiry_candidate_epoch:observedExpiryCandidateEpoch,
+      observed_expiry_candidate_identity:observedSequenceComplete
+        ?expiryObservedTick.identity:null,
+      observed_sequence_complete:observedSequenceComplete,
+      exit_matches_observed_expiry_candidate:observedExpiryCandidateEpoch!==null
+        &&exitEpoch!==null?exitEpoch===observedExpiryCandidateEpoch:null,
+      tick_stream_source:tickStreamSource,
+      tick_stream:apiTicks,
+      api_tick_stream_entry_index:apiEntryTickIndex>=0?apiEntryTickIndex:null,
+      api_tick_stream_exit_index:apiExitTickIndex>=0?apiExitTickIndex:null,
+      api_tick_stream_tick_distance:apiTickStreamDistance,
+      api_tick_stream_matches_requested_duration:apiTickStreamDistance!==null
+        ?apiTickStreamDistance===requestedDurationTicks:null,
+      lifecycle_updates:Array.isArray(meta?.contractLifecycleUpdates)
+        ?meta.contractLifecycleUpdates.slice(-8):[]
+    };
+  }
+  function recordContractLifecycleUpdate(meta,contract){
+    if(!meta||typeof meta!=='object'||!contract||typeof contract!=='object')return false;
+    const status=String(contract.status||'').trim().toLowerCase()||null;
+    const isExpired=isApiTrue(contract.is_expired);
+    const isSold=isApiTrue(contract.is_sold);
+    const tickCount=finiteDerivMoney(contract.tick_count);
+    const entryEpoch=positiveDerivEpoch(contract.entry_spot_time);
+    const exitEpoch=positiveDerivEpoch(contract.exit_spot_time);
+    const contractSymbol=String(meta.symbol||state.symbol);
+    const currentTick=state.lastLiveTickMeta
+      &&String(state.lastLiveTickMeta.symbol||'')===contractSymbol
+      ?positiveDerivEpoch(state.lastLiveTickMeta.epoch):null;
+    const signature=[
+      status,isExpired?1:0,isSold?1:0,tickCount??'',entryEpoch??'',exitEpoch??''
+    ].join('|');
+    const updates=Array.isArray(meta.contractLifecycleUpdates)
+      ?meta.contractLifecycleUpdates.slice(-7):[];
+    if(updates.length&&String(updates[updates.length-1]?.signature||'')===signature)return false;
+    updates.push({
+      signature,
+      received_at:Date.now()/1000,
+      received_monotonic_ms:performance.now(),
+      current_market_tick_epoch:currentTick,
+      status,
+      is_expired:isExpired,
+      is_sold:isSold,
+      tick_count:tickCount,
+      entry_spot_time:entryEpoch,
+      exit_spot_time:exitEpoch
+    });
+    meta.contractLifecycleUpdates=updates.slice(-8);
+    return true;
   }
   function normalizeSettledContractMeta(meta,contract){
     const source=meta&&typeof meta==='object'?meta:{};
@@ -4678,16 +4934,25 @@
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
 
     const settledMeta=state.activeContractMeta||{};
+    const contractTickAudit=settledMeta.contractTickAudit
+      &&typeof settledMeta.contractTickAudit==='object'
+      ?settledMeta.contractTickAudit:buildContractTickAudit(settledMeta,contract);
     const predictionEpoch=positiveDerivEpoch(settledMeta.predictionEpoch);
     const nextTickEpoch=positiveDerivEpoch(settledMeta.nextTickEpoch);
     const purchaseEpoch=positiveDerivEpoch(settledMeta.purchaseEpoch);
-    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)||positiveDerivEpoch(settledMeta.entryEpoch);
-    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)||positiveDerivEpoch(contract?.sell_time)||positiveDerivEpoch(settledMeta.settledEpoch);
+    const entryEpoch=positiveDerivEpoch(contract?.entry_spot_time)
+      ||positiveDerivEpoch(contractTickAudit.entry_spot_time)
+      ||positiveDerivEpoch(settledMeta.entryEpoch);
+    const settledEpoch=positiveDerivEpoch(contract?.exit_spot_time)
+      ||positiveDerivEpoch(contractTickAudit.exit_spot_time)
+      ||positiveDerivEpoch(contract?.sell_time)
+      ||positiveDerivEpoch(settledMeta.settledEpoch);
     const entryMatchesObservedNextTick=nextTickEpoch!==null&&entryEpoch!==null
       ?entryEpoch===nextTickEpoch:null;
-    // A one-tick Digit contract is audited against the actual exit spot timestamp.
-    // The expected epoch is only populated from a real successor tick, never projected.
-    const expectedSettlementEpoch=nextTickEpoch;
+    // The first tick after the forecast may be the contract entry. For a one-tick
+    // contract, compare exit_spot_time with the next contiguous tick after entry.
+    // Missing local ticks produce an unknown audit, never a projected timestamp.
+    const expectedSettlementEpoch=positiveDerivEpoch(contractTickAudit.observed_expiry_candidate_epoch);
     const settlementMatchesObservedNextTick=expectedSettlementEpoch!==null&&settledEpoch!==null
       ?settledEpoch===expectedSettlementEpoch:null;
     const displayEpoch=settledEpoch;
@@ -4710,6 +4975,8 @@
         outcome,
         symbol:settledMeta.symbol||state.symbol,
         prediction_epoch:predictionEpoch,
+        requested_duration_ticks:contractTickAudit.requested_duration_ticks,
+        contract_tick_audit:contractTickAudit,
         observed_next_tick_epoch:nextTickEpoch,
         next_tick_identity:settledMeta.nextDerivTickId||null,
         next_tick_status:settledMeta.nextTickStatus||'WAITING_FOR_ACTUAL_SUCCESSOR',
@@ -4762,22 +5029,46 @@
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
     }else if(settledEpoch===null
-      ||(nextTickEpoch!==null&&settlementMatchesObservedNextTick===false)){
-      const deltaFromObservedMs=nextTickEpoch!==null&&settledEpoch!==null
-        ?(settledEpoch-nextTickEpoch)*1000:null;
+      ||(expectedSettlementEpoch!==null&&settlementMatchesObservedNextTick===false)
+      ||contractTickAudit.api_tick_count_matches_request===false
+      ||contractTickAudit.api_tick_stream_matches_requested_duration===false){
+      const deltaFromObservedMs=expectedSettlementEpoch!==null&&settledEpoch!==null
+        ?(settledEpoch-expectedSettlementEpoch)*1000:null;
       const auditReason=settledEpoch===null
         ?'A Deriv não informou exit_spot_time/sell_time; não é possível confirmar o tick de liquidação.'
-        :'O encerramento real '+formatSaoPauloDateTime(settledEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick sucessor efetivamente observado '+formatSaoPauloDateTime(nextTickEpoch)+'.';
-      addLog('AUDITORIA DE LIQUIDAÇÃO · '+auditReason+' A comparação usa o exit_spot_time/sell_time da Deriv e um sucessor realmente recebido; nenhum horário é projetado.','warn');
-    }else if(nextTickEpoch===null){
-      addLog('AUDITORIA PARCIAL · a Deriv confirmou o encerramento, mas o tick sucessor ainda não estava disponível para comparação. Nenhuma duração foi presumida.','info');
+        :contractTickAudit.api_tick_count_matches_request===false
+          ?'tick_count da Deriv diverge da duração solicitada de 1 tick.'
+          :contractTickAudit.api_tick_stream_matches_requested_duration===false
+            ?'a distância entre entry_spot_time e exit_spot_time no tick_stream diverge da duração solicitada.'
+            :'O encerramento real '+formatSaoPauloDateTime(settledEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick posterior à entrada observado '+formatSaoPauloDateTime(expectedSettlementEpoch)+'.';
+      addLog('AUDITORIA DE LIQUIDAÇÃO · '+auditReason+' A divergência foi registrada sem alterar a proteção de liquidação.','warn');
+    }else if(expectedSettlementEpoch===null
+      &&contractTickAudit.api_tick_stream_matches_requested_duration===true){
+      addLog('AUDITORIA CONFIRMADA PELA DERIV · tick_stream contém entry_spot_time e exit_spot_time com a distância correspondente à duração solicitada de 1 tick, sem divergência em tick_count.','info');
+    }else if(expectedSettlementEpoch===null){
+      addLog('AUDITORIA PARCIAL · a Deriv confirmou a liquidação, mas não foi possível associar entry_spot_time a uma sequência local contínua nem ao tick_stream. Nenhum horário foi projetado.','info');
     }else{
-      addLog('AUDITORIA CONFIRMADA · o exit_spot_time da Deriv coincide com o tick sucessor realmente observado.','info');
+      addLog('AUDITORIA CONFIRMADA · exit_spot_time coincide com o tick efetivamente observado após entry_spot_time para a duração de 1 tick.','info');
     }
+    const tickCountLabel=contractTickAudit.api_tick_count===null
+      ?'tick_count não informado pela Deriv'
+      :'tick_count Deriv '+String(contractTickAudit.api_tick_count);
+    addLog('AUDITORIA DO CICLO · duração solicitada '+String(contractTickAudit.requested_duration_ticks)+' '+String(contractTickAudit.requested_duration_unit)
+      +' · '+tickCountLabel
+      +' · status '+String(contractTickAudit.contract_status||'ausente')
+      +' · is_expired '+String(contractTickAudit.is_expired)
+      +' · is_sold '+String(contractTickAudit.is_sold)
+      +' · evidência '+String(contractTickAudit.tick_stream_source||'indisponível')+'.');
   }
   async function handleContract(c){
     if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
-    if(!isContractSettled(c))return;
+    const lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c);
+    const terminalStatus=isContractSettled(c);
+    // Persist intermediate state transitions only. The terminal snapshot is
+    // included in the final result; avoid racing an older active-contract write
+    // against the persistence that clears the settled contract.
+    if(lifecycleChanged&&!terminalStatus)persistMartingaleState();
+    if(!terminalStatus)return;
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
     let profit=finiteDerivMoney(c.profit);
@@ -4791,6 +5082,7 @@
       return;
     }
     const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
+    settledMeta.contractTickAudit=buildContractTickAudit(settledMeta,c);
     state.activeContractMeta={...(state.activeContractMeta||{}),...settledMeta};
     state.settlingContractIds.add(contractId);
     state.pendingSettlement={
@@ -4799,7 +5091,12 @@
         entry_spot_time:positiveDerivEpoch(c.entry_spot_time),
         exit_spot_time:positiveDerivEpoch(c.exit_spot_time),
         date_expiry:positiveDerivEpoch(c.date_expiry),
-        sell_time:positiveDerivEpoch(c.sell_time)
+        sell_time:positiveDerivEpoch(c.sell_time),
+        tick_count:finiteDerivMoney(c.tick_count),
+        is_expired:isApiTrue(c.is_expired),
+        is_sold:isApiTrue(c.is_sold),
+        status:String(c.status||'').trim().toLowerCase()||null,
+        contractTickAudit:settledMeta.contractTickAudit
       }
     };
     renderTradeOutboxStatus();

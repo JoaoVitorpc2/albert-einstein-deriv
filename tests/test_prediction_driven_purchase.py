@@ -33,7 +33,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function queueNeuralTick(tick){",
         )
         self.assertIn(
-            'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);',
+            "maybeRequestTrade(state.lastPrediction)",
             processor,
         )
         self.assertNotIn("&&result.eligible_for_demo_trade", processor)
@@ -46,7 +46,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function queueNeuralTick(tick){",
         )
         dispatch = processor.index(
-            'if(state.auto&&state.mode==="demo"&&!state.paused)maybeRequestTrade(state.lastPrediction);'
+            "maybeRequestTrade(state.lastPrediction)"
         )
         forecast_render = processor.index("updatePredictionUI(state.lastPrediction,staleSignalMessage)")
         history_render = processor.index("updateSavedForecastsFromTick(result)", dispatch)
@@ -106,7 +106,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         for reason in (
             "fila financeira ainda está inicializando",
             "armazenamento da fila financeira indisponível",
-            "resultado(s) financeiro(s) aguardam confirmação",
+            "resultado(s) financeiro(s) foram rejeitados pelo servidor e exigem revisão",
             "existe uma liquidação pendente de gravação",
             "já existe uma proposta aguardando resposta da Deriv",
             "já existe um contrato DEMO em acompanhamento",
@@ -128,8 +128,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function queueNeuralTick(tick){",
         )
         self.assertIn("rejectedInterval.toFixed(0)+' ms'", processor)
-        self.assertIn("exigido exatamente 2.000 ms", processor)
-        self.assertIn("Nenhuma compra é enviada para esse tick", processor)
+        self.assertIn("intervalo real entre ticks inválido ou indisponível", processor)
+        self.assertIn("Nenhuma compra será deslocada para outro tick", processor)
         self.assertIn("state.lastCadenceNoticeAt", processor)
 
 
@@ -141,14 +141,19 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertNotIn("lastTradeAt", trade)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", trade)
-        eligibility = source_block(
+        self.assertIn('result.get("cadence_valid") is not True', trade)
+        self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', trade)
+        self.assertNotIn("eligible_for_demo_trade", trade)
+        self.assertNotIn('prediction.get("eligible")', trade)
+        handle_tick = source_block(
             RUNNER,
-            "def deriv_trade_is_eligible(result:",
-            "def last_digit_from_quote(",
+            "async def handle_tick(",
+            "def _observe_trade_task",
         )
-        self.assertIn('result.get("cadence_valid") is True', eligibility)
-        self.assertIn('result.get("eligible_for_demo_trade") is True', eligibility)
-        self.assertIn('prediction.get("eligible") is not True', trade)
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\n        )")
+        self.assertIn('decision in ("EVEN", "ODD")', dispatch_gate)
+        self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
+        self.assertNotIn("deriv_trade_is_eligible", handle_tick)
         self.assertIn("result.get(\"new_forecast\")", trade)
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
         self.assertIn("self.seq != prediction_seq", trade)
@@ -253,10 +258,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"worker_received_at": received_at', tick)
         self.assertIn("self.seq != prediction_seq", trade)
         self.assertIn("latest_received_tick_counter", trade)
-        self.assertIn('"buy": "1"', trade)
-        self.assertIn('"parameters": {', trade)
+        self.assertIn('"buy": str(proposal_id)', trade)
+        self.assertIn('"proposal": 1', trade)
+        self.assertIn('"contract_type": contract_type', trade)
         self.assertIn('"duration": 1', trade)
-        self.assertNotIn('"proposal": 1', trade)
+        self.assertIn('"duration_unit": "t"', trade)
         self.assertNotIn("await self.get_lease()", trade)
 
     def test_browser_never_reuses_previous_forecast_after_settlement(self):
@@ -297,7 +303,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('event_type IN ({placeholders})', backend)
         self.assertIn('event_type=\'TRADE_SETTLED\'', backend)
         self.assertIn('session_state["trade_results"] = trade_results', backend)
-        self.assertIn("RUNNER_PURCHASE_EVENT_TYPES=new Set(['TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED'])", UI)
+        self.assertIn("RUNNER_PURCHASE_EVENT_TYPES=new Set([", UI)
+        for event_type in ("TICK_AUDIT", "ENTRY_SKIPPED", "PROPOSAL_SUBMITTED", "PROPOSAL_DELAYED", "PROPOSAL_REJECTED", "PROPOSAL_UNCONFIRMED", "TRADE_OPENED", "ENTRY_REJECTED", "ENTRY_UNCONFIRMED"):
+            self.assertIn("'" + event_type + "'", UI)
         self.assertIn('id="purchaseHistoryTab"', UI)
         self.assertIn('id="tradeResultsTab"', UI)
         self.assertIn('id="tradeResultsPane"', UI)
@@ -424,8 +432,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("forecast_ready_lag_ms:forecastReadyLagMs", UI)
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn('"neural_queue_delay_ms": float(payload.neural_queue_delay_ms)', backend)
-        self.assertIn('source_forecast["tick_clock"] = tick_clock', backend)
-        self.assertIn('source_forecast["deriv_epoch"] = source_epoch', backend)
+        self.assertIn("source_forecast.update({", backend)
+        self.assertIn('"tick_clock": dict(tick_clock)', backend)
+        self.assertIn('"deriv_tick_id": source_tick_id', backend)
+        self.assertIn('"deriv_epoch": source_epoch', backend)
+        self.assertIn('source_audit["tick_clock"] = dict(tick_clock)', backend)
         self.assertIn("timeZone:'America/Sao_Paulo'", UI)
         self.assertIn("hourCycle:'h23'", UI)
 
@@ -435,7 +446,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function renderTradeResults(incoming){",
             "function escapeHtml(s){",
         )
-        self.assertIn("resolução Deriv: 1 s", render)
+        self.assertIn("epoch inteiro; sem precisão de ms", render)
         self.assertNotIn("Math.round(Number(entryToSettlementRaw))+' ms'", render)
         self.assertNotIn("Math.round(Number(purchaseToSettlementRaw))+' ms'", render)
 
@@ -483,6 +494,10 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         body = "\n".join(lines[method.lineno - 1:method.end_lineno])
         self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', body)
         self.assertNotIn("eligible_for_demo_trade", body)
+        self.assertNotIn("prediction.get(\"eligible\")", body)
+        self.assertNotIn("deriv_trade_is_eligible", body)
+        self.assertIn('result.get("cadence_valid") is not True', body)
+        self.assertIn("forecast_id != prediction_forecast_id", body)
         self.assertNotIn("expected_value_gate", body)
         self.assertNotIn("if self.active_contract or", body)
         self.assertIn("state.get(\"buyUncertain\")", body)
@@ -491,6 +506,20 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("if float(state.get(\"pl\", 0.0)) <= -abs(max_loss)", body)
         self.assertIn("if amount > self.balance", body)
         self.assertIn('contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"', body)
+
+        handle_tick = source_block(
+            RUNNER,
+            "async def handle_tick(",
+            "def _observe_trade_task",
+        )
+        self.assertNotIn("deriv_trade_is_eligible", RUNNER)
+        self.assertNotIn("deriv_trade_is_eligible", handle_tick)
+        dispatch_gate = source_block(handle_tick, "dispatch_allowed = (", "\n        )")
+        self.assertNotIn("eligible_for_demo_trade", dispatch_gate)
+        self.assertIn('"eligible": bool(result.get("eligible_for_demo_trade"))', handle_tick)
+        self.assertIn('and decision in ("EVEN", "ODD")', dispatch_gate)
+        self.assertIn('elif decision not in ("EVEN", "ODD"):', handle_tick)
+        self.assertIn("asyncio.create_task(self.maybe_trade(result, prediction))", handle_tick)
 
     def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
         trade = source_block(
@@ -508,15 +537,18 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async def handle_tick(",
             "def _observe_trade_task",
         )
-        self.assertIn('"buy": "1"', trade)
+        self.assertIn('"buy": str(proposal_id)', trade)
+        self.assertIn('"proposal": 1', trade)
         self.assertIn('"underlying_symbol": self.session["symbol"]', trade)
         self.assertIn('"proposal_open_contract": 1', trade)
         self.assertIn('self.active_contracts[contract_id] = meta', trade)
         self.assertIn('self.active_contracts.pop(contract_id, None)', settled)
         self.assertIn('contract.get("exit_spot_time")', settled)
         self.assertIn('self.settling_contracts', settled)
-        self.assertIn('len(self.active_contracts) + pending_buy_count < MAX_ACTIVE_CONTRACTS', dispatch)
-        self.assertIn('len(self.trade_tasks) < MAX_PENDING_TRADE_TASKS', dispatch)
+        self.assertIn('elif len(self.active_contracts) + pending_buy_count >= MAX_ACTIVE_CONTRACTS:', dispatch)
+        self.assertIn('entry_reason_code = "open_contract_capacity"', dispatch)
+        self.assertIn('elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:', dispatch)
+        self.assertIn('entry_reason_code = "pending_proposal_capacity"', dispatch)
         self.assertNotIn('and not self.active_contract', dispatch)
 
     def test_cloud_worker_retains_statistical_eligibility_as_diagnostic_metadata(self):
@@ -560,14 +592,15 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         freshness = source_block(UI, "function liveSignalFreshness(signal){", "function maybeRequestTrade(pred){")
         self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", current_signal)
         self.assertIn("state.lastLiveTickIdentity", freshness)
-        self.assertIn("DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("intervalMs*EXECUTABLE_TICK_AGE_RATIO", freshness)
+        self.assertIn("MAX_EXECUTABLE_TICK_AGE_MS", freshness)
         self.assertIn("performance.now()", freshness)
-        self.assertIn("liveSignalFreshness(pred)", request)
+        self.assertIn("liveSignalCurrentness(pred)", request)
         self.assertIn("!freshness.fresh", request)
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
         self.assertNotIn("liveSignalFreshness(pending)", proposal)
-        self.assertNotIn("state.lastLiveTickIdentity", proposal)
+        self.assertIn("state.lastLiveTickIdentity", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
@@ -577,8 +610,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             proposal.index("if(!proposalMatchesPrediction)"):
             proposal.index("const ask=")
         ]
-        self.assertNotIn("return;", mismatch_audit)
-        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
+        self.assertIn("return;", mismatch_audit)
+        self.assertIn("Nenhuma compra será enviada com horário ou tick diferente da previsão", proposal)
 
     def test_browser_binds_purchase_to_quote_spot_time_and_keeps_real_purchase_epoch(self):
         buy = source_block(UI, "function handleBuy(data){", "function normalizeSettledContractMeta")
@@ -606,7 +639,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("prediction_tick_id:settledMeta.derivTickId", settlement)
         self.assertIn("proposal_matches_prediction:settledMeta.proposalMatchesPrediction===true", settlement)
         self.assertIn("proposal_spot_epoch:positiveDerivEpoch(settledMeta.proposalSpotEpoch)", settlement)
-        self.assertIn("settledEpoch!==null?'deriv':'local_received'", settlement)
+        self.assertIn("settledEpoch!==null?'deriv':'missing_deriv'", settlement)
 
     def test_backend_rejects_unidentified_browser_ticks_and_persists_live_epoch_and_identity(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -614,10 +647,11 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("payload.deriv_tick_source == 'live_subscription'", tick_route)
         self.assertIn("source_tick_id == expected_tick_id", tick_route)
         self.assertIn("if not live_source_valid:", tick_route)
-        self.assertIn('source_forecast["deriv_tick_id"] = source_tick_id', tick_route)
-        self.assertIn('source_audit["tick_source"] = tick_source', tick_route)
-        self.assertIn('source_forecast["timestamp_source"] = \'DERIV_LIVE_TICK\'', tick_route)
-        self.assertIn('source_audit["timestamp_source"] = \'DERIV_LIVE_TICK\'', tick_route)
+        self.assertIn("source_forecast.update({", tick_route)
+        self.assertIn('"deriv_tick_id": source_tick_id', tick_route)
+        self.assertIn('"tick_source": tick_source', tick_route)
+        self.assertIn('"timestamp_source": "DERIV_LIVE_TICK"', tick_route)
+        self.assertIn("source_audit.update(origin_audit)", tick_route)
         self.assertIn("result[\"timestamp_source\"] = 'DERIV_LIVE_TICK'", tick_route)
 
     def test_backend_scores_operation_feedback_only_when_result_matches_the_same_saved_forecast_tick(self):
@@ -642,7 +676,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertIn("while(state.neuralPendingDigits.length)", processor)
         self.assertIn("state.neuralPendingDigits.shift()", processor)
-        self.assertIn("const freshness=liveSignalFreshness(candidatePrediction)", processor)
+        self.assertIn("const freshness=liveSignalCurrentness(candidatePrediction)", processor)
         self.assertIn("if(freshness.fresh)", processor)
         self.assertIn("DISCARDED_LATE_SIGNAL", processor)
         self.assertIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", processor)

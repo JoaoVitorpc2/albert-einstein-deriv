@@ -43,21 +43,34 @@ class FakeWebSocket:
 
 
 class FakeDerivTradeConnection:
-    def __init__(self):
+    def __init__(self, include_purchase_time=True):
         self.requests = []
+        self.include_purchase_time = include_purchase_time
 
     async def request(self, payload, timeout=15.0):
         self.requests.append(dict(payload))
-        if payload.get("buy") == "1":
+        if payload.get("proposal") == 1:
+            return {
+                "msg_type": "proposal",
+                "proposal": {
+                    "id": "proposal-900001",
+                    "spot_time": 1700000000,
+                    "ask_price": "0.35",
+                    "payout": "0.66",
+                },
+            }
+        if payload.get("buy") == "proposal-900001":
+            buy = {
+                "contract_id": 900001,
+                "buy_price": "0.35",
+                "payout": "0.66",
+                "start_time": 1700000000,
+            }
+            if self.include_purchase_time:
+                buy["purchase_time"] = 1700000000
             return {
                 "msg_type": "buy",
-                "buy": {
-                    "contract_id": 900001,
-                    "buy_price": "0.35",
-                    "payout": "0.66",
-                    "purchase_time": 1700000000,
-                    "start_time": 1700000000,
-                },
+                "buy": buy,
                 "subscription": {"id": "subscription-900001"},
             }
         if payload.get("proposal_open_contract") == 1:
@@ -138,13 +151,18 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await runner.maybe_trade(
             {
                 "cadence_valid": True,
-                "eligible_for_demo_trade": True,
+                "eligible_for_demo_trade": False,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 2000.0,
                 "new_forecast": {"forecast_id": "forecast-12"},
             },
             {
                 "seq": 12,
-                "eligible": True,
+                "eligible": False,
                 "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
+                "tickIntervalMs": 2000.0,
+                "tickReceivedMonotonic": time.perf_counter(),
                 "decision": "EVEN",
                 "receiveCounter": 44,
                 "forecastId": "forecast-12",
@@ -155,14 +173,16 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        buy_calls = [item for item in runner.connection.requests if item.get("buy") == "1"]
+        proposal_calls = [item for item in runner.connection.requests if item.get("proposal") == 1]
+        buy_calls = [item for item in runner.connection.requests if item.get("buy") == "proposal-900001"]
+        self.assertEqual(len(proposal_calls), 1)
+        self.assertEqual(proposal_calls[0]["contract_type"], "DIGITEVEN")
+        self.assertEqual(proposal_calls[0]["duration"], 1)
+        self.assertEqual(proposal_calls[0]["duration_unit"], "t")
+        self.assertEqual(proposal_calls[0]["underlying_symbol"], "R_10")
         self.assertEqual(len(buy_calls), 1)
-        self.assertEqual(buy_calls[0]["parameters"]["contract_type"], "DIGITEVEN")
-        self.assertEqual(buy_calls[0]["parameters"]["duration"], 1)
-        self.assertEqual(buy_calls[0]["parameters"]["duration_unit"], "t")
-        self.assertEqual(buy_calls[0]["parameters"]["underlying_symbol"], "R_10")
+        self.assertEqual(buy_calls[0]["price"], 0.35)
         self.assertEqual(buy_calls[0]["subscribe"], 1)
-        self.assertFalse(any(item.get("proposal") == 1 for item in runner.connection.requests))
         self.assertFalse(any(item.get("proposal_open_contract") == 1 for item in runner.connection.requests))
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.active_contracts["900001"]["predictionEpoch"], 1700000000)
@@ -170,6 +190,80 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         opened = next(event for event in runner.session["state"]["events"] if event["type"] == "TRADE_OPENED")
         self.assertEqual(opened["at"], 1700000000)
         self.assertTrue(captured_updates)
+
+    async def test_missing_purchase_time_pauses_new_entries_but_keeps_contract_tracked(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-missing-purchase-time-test",
+            "client_id": "client-missing-purchase-time-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 12
+        runner.latest_received_tick_counter = 44
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection(include_purchase_time=False)
+        captured_updates = []
+
+        async def fake_api_post(path, payload, *, internal=False):
+            if path == "/api/runner/internal/update":
+                captured_updates.append(payload)
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        await runner.maybe_trade(
+            {
+                "cadence_valid": True,
+                "eligible_for_demo_trade": False,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 2000.0,
+                "new_forecast": {"forecast_id": "forecast-missing-purchase-time"},
+            },
+            {
+                "seq": 12,
+                "eligible": False,
+                "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
+                "tickIntervalMs": 2000.0,
+                "tickReceivedMonotonic": time.perf_counter(),
+                "decision": "EVEN",
+                "receiveCounter": 44,
+                "forecastId": "forecast-missing-purchase-time",
+                "votesEven": 4,
+                "votesOdd": 2,
+                "pDecision": 0.52,
+                "timing": {"deriv_epoch": 1700000000},
+            },
+        )
+
+        self.assertIn("900001", runner.active_contracts)
+        self.assertIsNone(runner.active_contracts["900001"]["purchaseEpoch"])
+        self.assertTrue(runner.active_contracts["900001"]["purchaseTimeMissing"])
+        self.assertFalse(runner.session["state"]["buyUncertain"])
+        self.assertEqual(runner.desired_state, "PAUSED")
+        opened = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "TRADE_OPENED"
+        )
+        self.assertEqual(opened["at"], 1700000000)
+        self.assertIsNone(opened["details"]["purchase_epoch"])
+        self.assertEqual(opened["details"]["timestamp_source"], "DERIV_PREDICTION_EPOCH")
+        self.assertIn("purchase_time ausente", opened["message"])
+        self.assertTrue(captured_updates)
+        last_update = captured_updates[-1]
+        self.assertEqual(last_update["status"], "PAUSED")
+        self.assertEqual(last_update["desired_state"], "PAUSED")
+        self.assertEqual(last_update["active_contract"], "900001")
 
     async def test_tick_is_discarded_if_a_newer_tick_arrives_during_persistence(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)

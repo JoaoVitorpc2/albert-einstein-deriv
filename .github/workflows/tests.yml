@@ -43,6 +43,10 @@ jobs:
           print(f"{len(scripts)} script(s) extraído(s) para verificação.")
           PY
           for file in /tmp/albert-einstein-*.js; do node --check "$file"; done
+      - name: Run one-tick contract audit regression tests
+        run: node tests/test_contract_tick_audit.js
+      - name: Run one-tick contract audit integration tests
+        run: python -m unittest discover -s tests -p 'test_contract_tick_audit.py' -v
       - name: Compile backend
         run: python -m py_compile main.py einstein_auditor.py einstein_intelligence.py digit_analyst.py prequential_arena.py server_runner.py scripts/import_render_history_to_termux.py tests/runtime_smoke.py
       - name: Run policy migration regression test

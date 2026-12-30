@@ -29,41 +29,50 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         self.assertFalse(main._is_demo_account(legacy_only))
         self.assertFalse(server_runner.is_demo_account(legacy_only))
 
-    def test_worker_requires_explicit_cadence_valid_engine_authorization(self):
-        authorized = {
-            "cadence_valid": True,
-            "eligible_for_demo_trade": True,
-        }
-        self.assertTrue(server_runner.deriv_trade_is_eligible(authorized))
-        self.assertFalse(server_runner.deriv_trade_is_eligible({
-            "cadence_valid": True,
-            "eligible_for_demo_trade": False,
-        }))
-        self.assertFalse(server_runner.deriv_trade_is_eligible({
-            "cadence_valid": False,
-            "eligible_for_demo_trade": True,
-        }))
-        self.assertFalse(server_runner.deriv_trade_is_eligible({
-            "eligible_for_demo_trade": True,
-        }))
+    def test_worker_requires_valid_tick_and_final_direction_not_engine_eligibility(self):
+        trade = inspect.getsource(server_runner.DemoRunner.maybe_trade)
+        self.assertIn('result.get("cadence_valid") is not True', trade)
+        self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', trade)
+        self.assertNotIn("eligible_for_demo_trade", trade)
+        self.assertNotIn('prediction.get("eligible")', trade)
 
-    def test_worker_does_not_enter_purchase_flow_when_engine_denies_trade(self):
+        tick = inspect.getsource(server_runner.DemoRunner.handle_tick)
+        dispatch_start = tick.index("dispatch_allowed = (")
+        dispatch_end = tick.index("\n        )", dispatch_start)
+        dispatch = tick[dispatch_start:dispatch_end]
+        self.assertIn('decision in ("EVEN", "ODD")', dispatch)
+        self.assertNotIn("eligible_for_demo_trade", dispatch)
+        self.assertNotIn("deriv_trade_is_eligible", tick)
+
+    def test_worker_does_not_enter_purchase_flow_without_final_direction(self):
         import asyncio
 
         async def run_case():
             runner = object.__new__(server_runner.DemoRunner)
+            runner.session = {
+                "runner_id": "runner-wait-test",
+                "symbol": "R_10",
+                "state": {},
+            }
+            runner.session["state"] = runner.state_defaults()
             await runner.maybe_trade(
                 {
                     "cadence_valid": True,
                     "eligible_for_demo_trade": False,
-                    "new_forecast": {"forecast_id": "forecast-denied"},
+                    "new_forecast": {"forecast_id": "forecast-wait"},
                 },
                 {
                     "seq": 1,
-                    "decision": "EVEN",
+                    "decision": "WAIT",
+                    "forecastId": "forecast-wait",
                     "eligible": False,
                 },
             )
+            events = runner.session["state"]["events"]
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["type"], "ENTRY_SKIPPED")
+            self.assertEqual(events[0]["details"]["reason_code"], "final_forecast_not_executable")
+            self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
 
         asyncio.run(run_case())
 
@@ -117,8 +126,8 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
             handle_proposal.index("if(!proposalMatchesPrediction)"):
             handle_proposal.index("const ask=")
         ]
-        self.assertNotIn("return;", mismatch_audit)
-        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
+        self.assertIn("return;", mismatch_audit)
+        self.assertIn("Nenhuma compra será enviada com horário ou tick diferente da previsão", handle_proposal)
 
 
 if __name__ == "__main__":

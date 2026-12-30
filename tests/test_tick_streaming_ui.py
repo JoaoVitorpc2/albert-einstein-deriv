@@ -12,12 +12,15 @@ class TickStreamingUiTests(unittest.TestCase):
         end = cls.html.index("function queueNeuralTick(tick){", start)
         cls.queue_processor = cls.html[start:end]
 
-    def test_live_queue_sends_one_deriv_tick_per_neural_request(self):
-        self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
+    def test_live_queue_batches_stale_context_and_sends_latest_tick_individually(self):
+        self.assertIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
+        self.assertIn("const batchCount=Math.min(30,state.neuralPendingDigits.length-1)", self.queue_processor)
+        self.assertIn("apiPost('/api/neural/tick_batch'", self.queue_processor)
         self.assertIn('apiPost("/api/neural/tick"', self.queue_processor)
-        self.assertNotIn("/api/neural/tick_batch", self.queue_processor)
-        self.assertNotIn("splice(0,30)", self.queue_processor)
+        self.assertIn("const tick=state.neuralPendingDigits.shift()", self.queue_processor)
+        self.assertIn("state.neuralSeq=batchLastSeq", self.queue_processor)
         self.assertIn("state.neuralSeq=seq;", self.queue_processor)
+        self.assertIn("nenhum sinal ou compra retroativa", self.queue_processor)
 
     def test_each_completed_tick_updates_prediction_and_forecast_history(self):
         self.assertIn("updateSavedForecastsFromTick(result)", self.queue_processor)
@@ -58,7 +61,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.lastDerivEpoch=tickEpoch", on_tick)
         self.assertIn("receivedMonotonic", on_tick)
         self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", freshness)
-        self.assertIn("intervalMs===DERIV_TICK_INTERVAL_MS", freshness)
+        self.assertIn("Number.isFinite(intervalMs)&&intervalMs>0", freshness)
+        self.assertIn("intervalMs*EXECUTABLE_TICK_AGE_RATIO", freshness)
         self.assertNotIn("state.lastDerivEpoch", freshness)
         self.assertIn("!isValidLiveDerivSignal(pred)", request)
         self.assertIn("state.tradedForecastIds.has(forecastId)", request)
@@ -75,8 +79,8 @@ class TickStreamingUiTests(unittest.TestCase):
             proposal.index("if(!proposalMatchesPrediction)"):
             proposal.index("const ask=")
         ]
-        self.assertNotIn("return;", mismatch_audit)
-        self.assertIn("divergência será registrada na auditoria", mismatch_audit)
+        self.assertIn("return;", mismatch_audit)
+        self.assertIn("Nenhuma compra será enviada com horário ou tick diferente da previsão", proposal)
 
     def test_buy_and_settlement_logs_use_deriv_timestamps_and_contract_idempotency(self):
         buy = self.html[
@@ -108,9 +112,9 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("settled_epoch:settledEpoch", settlement)
         self.assertIn("tickToPurchaseRaw!==null&&tickToPurchaseRaw!==undefined", settlement)
         self.assertIn("contract?.exit_spot_time", settlement)
-        self.assertIn("timestamp_source:settledEpoch!==null?'deriv':'local_received'", settlement)
-        self.assertIn("const displayEpoch=settledEpoch!==null?settledEpoch:Date.now()/1000", settlement)
-        self.assertIn("timestampNote=String(details.timestamp_source||'').toLowerCase()==='local_received'", self.html)
+        self.assertIn("timestamp_source:settledEpoch!==null?'deriv':'missing_deriv'", settlement)
+        self.assertIn("const displayEpoch=settledEpoch;", settlement)
+        self.assertIn("const timestampNote=at>0?' · encerramento Deriv':' · aguardando exit_spot_time da Deriv'", self.html)
         self.assertIn("purchaseToSettlementMs=purchaseEpoch!==null&&settledEpoch!==null", settlement)
         self.assertIn("source.entryEpoch", self.html)
         self.assertIn("purchaseToSettlementRaw", self.html)
@@ -163,7 +167,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
         self.assertIn("buySentAtEpoch", proposal)
         durable_save = proposal.index("const buyStatePersisted=await persistMartingaleState();")
-        buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
+        buy_send = proposal.index("send({buy:p.id,price:ask,subscribe:1,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
@@ -180,7 +184,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("shortcode.includes(expectedSymbol)", statement)
         self.assertIn("shortcode.includes(expectedDirection)", statement)
         self.assertIn("const predictionEpoch=positiveDerivEpoch(pending.derivEpoch)", statement)
-        self.assertIn("deltaMs>=0&&deltaMs<DERIV_TICK_INTERVAL_MS", statement)
+        self.assertIn("const sourceWindowMs=Number(pending.derivTickIntervalMs)", statement)
+        self.assertIn("deltaMs!==null&&deltaMs>=0&&Number.isFinite(sourceWindowMs)", statement)
+        self.assertIn("sourceWindowMs>0&&deltaMs<sourceWindowMs", statement)
+        self.assertIn("derivTickIntervalMs:pred.derivTickIntervalMs", gate)
+        self.assertIn("state.pendingBuyMeta={...pending", proposal)
         self.assertIn("matchesSourceTick(tx)", statement)
         self.assertIn("nearRequestTime(tx)", statement)
         self.assertIn("date_from:Math.max(0,Math.floor(sourceEpoch)-10)", statement)
@@ -314,7 +322,9 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("function forecastSourceEpoch(item)", self.html)
         self.assertIn("item?.deriv_epoch", self.html)
         self.assertIn("formatSaoPauloDateTime(forecastSourceEpoch(item))", self.html)
-        self.assertIn("details.settled_epoch||item.at", self.html)
+        self.assertIn("const when=at>0?formatSaoPauloDateTime(at):'Horário oficial de encerramento ausente';", self.html)
+        self.assertIn("const timestampNote=at>0?' · encerramento Deriv':' · aguardando exit_spot_time da Deriv'", self.html)
+        self.assertNotIn("details.settled_epoch||item.at", self.html)
         self.assertIn("state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0))", self.html)
         self.assertIn("timeZone:'America/Sao_Paulo'", self.html)
 

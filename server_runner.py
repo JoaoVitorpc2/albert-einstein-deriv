@@ -158,15 +158,6 @@ def finite_number(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
-def deriv_trade_is_eligible(result: Any) -> bool:
-    """Only an explicit, cadence-valid engine authorization may launch a DEMO order."""
-    return (
-        isinstance(result, dict)
-        and result.get("cadence_valid") is True
-        and result.get("eligible_for_demo_trade") is True
-    )
-
-
 def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
     value = finite_number(quote)
     precision = finite_number(pip_size)
@@ -1027,7 +1018,6 @@ class DemoRunner:
         dispatch_allowed = (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
-            and deriv_trade_is_eligible(result)
             and not state.get("buyUncertain")
             and bool(self.settings().get("enabled", True))
         )
@@ -1040,9 +1030,9 @@ class DemoRunner:
         elif not bool(self.settings().get("enabled", True)):
             entry_reason_code = "worker_trading_disabled"
             entry_reason = "Execução do worker desativada nas configurações."
-        elif decision not in ("EVEN", "ODD") or not deriv_trade_is_eligible(result):
-            entry_reason_code = "signal_not_eligible"
-            entry_reason = str(result.get("trade_block_reason") or f"Previsão {decision}; somente PAR/ÍMPAR elegível gera proposta.")[:180]
+        elif decision not in ("EVEN", "ODD"):
+            entry_reason_code = "no_final_direction"
+            entry_reason = f"Previsão {decision}; somente a direção final PAR/ÍMPAR pode gerar proposta."
         elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:
             entry_reason_code = "pending_proposal_capacity"
             entry_reason = "Fila de propostas pendentes atingiu o limite de segurança."
@@ -1118,19 +1108,24 @@ class DemoRunner:
         """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
         prediction_epoch = finite_number(prediction.get("derivEpoch"))
+        forecast = result.get("new_forecast") if isinstance(result, dict) else None
+        forecast_id = str(forecast.get("forecast_id") or "") if isinstance(forecast, dict) else ""
+        prediction_forecast_id = str(prediction.get("forecastId") or "")
         if (
-            not deriv_trade_is_eligible(result)
-            or prediction.get("eligible") is not True
-            or not isinstance(result.get("new_forecast"), dict)
+            not isinstance(result, dict)
+            or result.get("cadence_valid") is not True
+            or not isinstance(forecast, dict)
+            or not forecast_id
+            or forecast_id != prediction_forecast_id
             or prediction_seq <= 0
             or prediction.get("decision") not in ("EVEN", "ODD")
         ):
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Entrada não iniciada: previsão deixou de ser elegível antes da proposta.",
+                "Entrada não iniciada: sem tick válido, forecast_id correspondente ou direção final PAR/ÍMPAR.",
                 seq=prediction_seq,
-                forecast_id=prediction.get("forecastId"),
-                reason_code="prediction_not_eligible",
+                forecast_id=forecast_id or prediction_forecast_id or None,
+                reason_code="final_forecast_not_executable",
                 event_at=prediction_epoch,
             )
             return
@@ -1598,6 +1593,8 @@ class DemoRunner:
         actual_stake = finite_number(buy.get("buy_price"))
         payout = finite_number(buy.get("payout"))
         purchase_epoch = finite_number(buy.get("purchase_time"))
+        if purchase_epoch is not None and purchase_epoch <= 0:
+            purchase_epoch = None
         contract_start_epoch = finite_number(buy.get("start_time"))
         buy_subscription = purchased.get("subscription")
         buy_subscription_id = (
@@ -1608,6 +1605,7 @@ class DemoRunner:
         meta["askPrice"] = actual_stake if actual_stake is not None else amount
         meta["payout"] = payout
         meta["purchaseEpoch"] = purchase_epoch
+        meta["purchaseTimeMissing"] = purchase_epoch is None
         meta["contractStartEpoch"] = contract_start_epoch
         if buy_subscription_id:
             meta["subscriptionId"] = buy_subscription_id
@@ -1620,9 +1618,20 @@ class DemoRunner:
         state["trades"] = int(state.get("trades", 0)) + 1
         state["lastStake"] = float(meta["amount"])
         self._sync_active_contract_state()
+        purchase_time_missing = purchase_epoch is None
+        purchase_time_pause_reason = (
+            f"A Deriv confirmou o contrato {contract_id}, mas omitiu purchase_time. "
+            "O contrato continuará em acompanhamento; novas entradas ficam pausadas até revisão."
+            if purchase_time_missing else None
+        )
         self.record_event(
             "TRADE_OPENED",
-            f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}.",
+            (
+                f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}. "
+                "purchase_time ausente; horário do evento ancorado ao tick de origem."
+                if purchase_time_missing
+                else f"Entrada confirmada na Deriv: {contract_type} · contrato {contract_id}."
+            ),
             seq=prediction_seq,
             proposal_latency_ms=meta.get("proposalLatencyMs"),
             buy_latency_ms=(
@@ -1637,13 +1646,25 @@ class DemoRunner:
             votes_for=votes_for,
             prediction_epoch=prediction_epoch,
             purchase_epoch=purchase_epoch,
+            timestamp_source=(
+                "DERIV_PREDICTION_EPOCH" if purchase_time_missing
+                else "DERIV_BUY_PURCHASE_TIME"
+            ),
             proposal_spot_epoch=meta.get("proposalSpotEpoch"),
             contract_start_epoch=contract_start_epoch,
             deriv_tick_id=meta.get("derivTickId"),
-            event_at=purchase_epoch,
+            event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
             timing=meta.get("timing"),
         )
-        await self.update("CONTRACT_OPEN")
+        if purchase_time_missing:
+            self.desired_state = "PAUSED"
+            await self.update(
+                "PAUSED",
+                error=purchase_time_pause_reason,
+                desired_state="PAUSED",
+            )
+        else:
+            await self.update("CONTRACT_OPEN")
 
         subscription_response = None
         if not buy_subscription_id:
@@ -1663,15 +1684,24 @@ class DemoRunner:
                     forecast_id=meta.get("forecastId"),
                     contract_id=contract_id,
                     error=str(exc)[:160],
-                    event_at=purchase_epoch,
+                    event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
                 )
-                await self.update("CONTRACT_OPEN", error="Compra confirmada; recuperando acompanhamento do contrato.")
+                current_status = "PAUSED" if self.desired_state == "PAUSED" else "CONTRACT_OPEN"
+                await self.update(
+                    current_status,
+                    error="Compra confirmada; recuperando acompanhamento do contrato.",
+                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+                )
                 raise
             subscription = subscription_response.get("subscription")
             if isinstance(subscription, dict) and subscription.get("id"):
                 meta["subscriptionId"] = str(subscription["id"])
                 self._sync_active_contract_state()
-                await self.update("CONTRACT_OPEN")
+                current_status = "PAUSED" if self.desired_state == "PAUSED" else "CONTRACT_OPEN"
+                await self.update(
+                    current_status,
+                    desired_state="PAUSED" if self.desired_state == "PAUSED" else None,
+                )
             open_contract = subscription_response.get("proposal_open_contract")
             if isinstance(open_contract, dict):
                 await self.handle_contract(open_contract)
