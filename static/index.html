@@ -1204,7 +1204,10 @@
         tickAuditParts.push('tick_count Deriv '+String(contractTickAudit.api_tick_count));
       }
       if(contractTickAudit.contract_status)tickAuditParts.push('status Deriv '+String(contractTickAudit.contract_status));
-      tickAuditParts.push('is_expired='+String(Boolean(contractTickAudit.is_expired))+' · is_sold='+String(Boolean(contractTickAudit.is_sold)));
+      if(Object.prototype.hasOwnProperty.call(contractTickAudit,'is_expired')
+        ||Object.prototype.hasOwnProperty.call(contractTickAudit,'is_sold')){
+        tickAuditParts.push('is_expired='+String(Boolean(contractTickAudit.is_expired))+' · is_sold='+String(Boolean(contractTickAudit.is_sold)));
+      }
       if(contractTickAudit.tick_stream_source){
         tickAuditParts.push('evidência de ticks '+String(contractTickAudit.tick_stream_source));
       }
@@ -4928,7 +4931,6 @@
           expected_settlement_epoch:expectedSettlementEpoch,
           settlement_matches_target:settlementMatchesObservedNextTick,
           settled_epoch:settledEpoch,
-          contract_tick_audit:contractTickAudit,
           tick_to_purchase_ms:tickToPurchaseMs,
           entry_to_settlement_ms:entryToSettlementMs,
           purchase_to_settlement_ms:purchaseToSettlementMs
@@ -4956,16 +4958,22 @@
     }else if(state.session.martingaleStep>MAX_MARTINGALE_LEVELS){
       pauseBot(`Limite configurado de ${MAX_MARTINGALE_LEVELS} nível(is) do martingale atingido. Revise a configuração antes de reiniciar.`);
     }else if(settledEpoch===null
-      ||(expectedSettlementEpoch!==null&&settlementMatchesObservedNextTick===false)){
+      ||(expectedSettlementEpoch!==null&&settlementMatchesObservedNextTick===false)
+      ||contractTickAudit.api_tick_count_matches_request===false
+      ||contractTickAudit.api_tick_stream_matches_requested_duration===false){
       const deltaFromObservedMs=expectedSettlementEpoch!==null&&settledEpoch!==null
         ?(settledEpoch-expectedSettlementEpoch)*1000:null;
       const auditReason=settledEpoch===null
         ?'A Deriv não informou exit_spot_time/sell_time; não é possível confirmar o tick de liquidação.'
-        :'O encerramento real '+formatSaoPauloDateTime(settledEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick posterior à entrada observado '+formatSaoPauloDateTime(expectedSettlementEpoch)+'.';
-      addLog('AUDITORIA DE LIQUIDAÇÃO · '+auditReason+' A comparação usa os epochs oficiais e a sequência contínua de ticks recebidos; nenhum horário é projetado.','warn');
+        :contractTickAudit.api_tick_count_matches_request===false
+          ?'tick_count da Deriv diverge da duração solicitada de 1 tick.'
+          :contractTickAudit.api_tick_stream_matches_requested_duration===false
+            ?'a distância entre entry_spot_time e exit_spot_time no tick_stream diverge da duração solicitada.'
+            :'O encerramento real '+formatSaoPauloDateTime(settledEpoch)+' diferiu em '+Math.round(deltaFromObservedMs/1000)+' s do tick posterior à entrada observado '+formatSaoPauloDateTime(expectedSettlementEpoch)+'.';
+      addLog('AUDITORIA DE LIQUIDAÇÃO · '+auditReason+' A divergência foi registrada sem alterar a proteção de liquidação.','warn');
     }else if(expectedSettlementEpoch===null
       &&contractTickAudit.api_tick_stream_matches_requested_duration===true){
-      addLog('AUDITORIA CONFIRMADA PELA DERIV · tick_stream contém entry_spot_time e exit_spot_time com a distância correspondente à duração solicitada de 1 tick.','info');
+      addLog('AUDITORIA CONFIRMADA PELA DERIV · tick_stream contém entry_spot_time e exit_spot_time com a distância correspondente à duração solicitada de 1 tick, sem divergência em tick_count.','info');
     }else if(expectedSettlementEpoch===null){
       addLog('AUDITORIA PARCIAL · a Deriv confirmou a liquidação, mas não foi possível associar entry_spot_time a uma sequência local contínua nem ao tick_stream. Nenhum horário foi projetado.','info');
     }else{
