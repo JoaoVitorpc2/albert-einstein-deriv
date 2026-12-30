@@ -1018,7 +1018,6 @@ class DemoRunner:
         dispatch_allowed = (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
-            and deriv_trade_is_eligible(result)
             and not state.get("buyUncertain")
             and bool(self.settings().get("enabled", True))
         )
@@ -1031,9 +1030,9 @@ class DemoRunner:
         elif not bool(self.settings().get("enabled", True)):
             entry_reason_code = "worker_trading_disabled"
             entry_reason = "Execução do worker desativada nas configurações."
-        elif decision not in ("EVEN", "ODD") or not deriv_trade_is_eligible(result):
-            entry_reason_code = "signal_not_eligible"
-            entry_reason = str(result.get("trade_block_reason") or f"Previsão {decision}; somente PAR/ÍMPAR elegível gera proposta.")[:180]
+        elif decision not in ("EVEN", "ODD"):
+            entry_reason_code = "no_final_direction"
+            entry_reason = f"Previsão {decision}; somente a direção final PAR/ÍMPAR pode gerar proposta."
         elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:
             entry_reason_code = "pending_proposal_capacity"
             entry_reason = "Fila de propostas pendentes atingiu o limite de segurança."

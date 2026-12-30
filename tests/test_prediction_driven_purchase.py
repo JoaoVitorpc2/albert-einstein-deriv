@@ -502,6 +502,18 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("if amount > self.balance", body)
         self.assertIn('contract_type = "DIGITEVEN" if prediction["decision"] == "EVEN" else "DIGITODD"', body)
 
+        handle_tick = source_block(
+            RUNNER,
+            "async def handle_tick(",
+            "def _observe_trade_task",
+        )
+        self.assertNotIn("deriv_trade_is_eligible", RUNNER)
+        self.assertNotIn("deriv_trade_is_eligible", handle_tick)
+        self.assertNotIn("eligible_for_demo_trade", handle_tick)
+        self.assertIn('and decision in ("EVEN", "ODD")', handle_tick)
+        self.assertIn('elif decision not in ("EVEN", "ODD"):', handle_tick)
+        self.assertIn("asyncio.create_task(self.maybe_trade(result, prediction))", handle_tick)
+
     def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
         trade = source_block(
             RUNNER,
