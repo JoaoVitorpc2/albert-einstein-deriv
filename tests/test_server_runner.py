@@ -322,7 +322,9 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         proposal = next(item for item in runner.connection.requests if item.get("proposal") == 1)
         buy = next(item for item in runner.connection.requests if item.get("buy") == "proposal-900001")
-        self.assertEqual(proposal["req_id"], proposal.get("req_id"))
+        self.assertIsInstance(proposal.get("req_id"), int)
+        self.assertIsInstance(buy.get("req_id"), int)
+        self.assertNotEqual(proposal["req_id"], buy["req_id"])
         self.assertEqual(buy["buy"], "proposal-900001")
         self.assertEqual(runner.active_contract, "900001")
         self.assertIn("900001", runner.active_contracts)
