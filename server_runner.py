@@ -1343,7 +1343,7 @@ class DemoRunner:
             entry_reason_code = "automation_paused"
             entry_reason = "Automação pausada; o tick foi analisado, mas nenhuma proposta foi enviada."
         elif settlement_pending:
-            entry_reason_code = "settlement_or_contract_reconciliation_pending"
+            entry_reason_code = "settlement_persistence_pending"
             entry_reason = "Existe contrato em revisão de carteira ou liquidação financeira pendente; novas entradas permanecem protegidas até a confirmação da Deriv."
         elif state.get("buyUncertain"):
             entry_reason_code = "buy_confirmation_uncertain"
