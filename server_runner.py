@@ -462,6 +462,8 @@ class DemoRunner:
             or any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())
         ):
             return "SETTLEMENT_REVIEW"
+        if self.has_open_contracts() and self.desired_state == "PAUSED":
+            return "PAUSED"
         if self.has_open_contracts():
             return "CONTRACT_OPEN"
         if self.desired_state in {"DISCONNECT", "STOPPED"}:
