@@ -327,10 +327,12 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         proposal = next(item for item in runner.connection.requests if item.get("proposal") == 1)
         buy = next(item for item in runner.connection.requests if item.get("buy") == "proposal-900001")
-        self.assertIsInstance(proposal.get("req_id"), int)
-        self.assertIsInstance(buy.get("req_id"), int)
-        self.assertNotEqual(proposal["req_id"], buy["req_id"])
+        # This fake transport does not inject req_id; DerivConnection has its own
+        # reverse-order req_id routing regression above. Here we verify the exact
+        # proposal id returned by the quote is the one used for buy.
+        self.assertEqual(proposal.get("proposal"), 1)
         self.assertEqual(buy["buy"], "proposal-900001")
+        self.assertNotIn("subscribe", buy)
         self.assertEqual(runner.active_contract, "900001")
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
@@ -463,7 +465,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_results[0]["settled_epoch"], 1700000002)
         self.assertNotIn("101", runner.active_contracts)
         self.assertIn("202", runner.active_contracts)
-        self.assertEqual(runner.session["state"]["pl"], 0.31)
+        self.assertAlmostEqual(runner.session["state"]["pl"], 0.31, places=8)
         settled_event = next(
             event for event in runner.session["state"]["events"]
             if event["type"] == "TRADE_SETTLED"
@@ -537,8 +539,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             "exit_spot_time": 1700000001,
         })
         self.assertEqual(len(expired_results), 1)
-        self.assertEqual(expired_results[0]["profit"], 0.31)
-        self.assertEqual(expired_runner.session["state"]["pl"], 0.31)
+        self.assertAlmostEqual(expired_results[0]["profit"], 0.31, places=8)
+        self.assertAlmostEqual(expired_runner.session["state"]["pl"], 0.31, places=8)
         self.assertNotIn("900002", expired_runner.active_contracts)
         self.assertIn({"forget": "contract-subscription-900002"}, expired_runner.connection.requests)
 
@@ -555,8 +557,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             "entry_spot_time": 1700000000,
         })
         self.assertEqual(len(sold_results), 1)
-        self.assertEqual(sold_results[0]["profit"], 0.31)
-        self.assertEqual(sold_runner.session["state"]["pl"], 0.31)
+        self.assertAlmostEqual(sold_results[0]["profit"], 0.31, places=8)
+        self.assertAlmostEqual(sold_runner.session["state"]["pl"], 0.31, places=8)
         self.assertNotIn("900003", sold_runner.active_contracts)
         self.assertIn({"forget": "contract-subscription-900003"}, sold_runner.connection.requests)
 
