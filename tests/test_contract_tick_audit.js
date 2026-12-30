@@ -142,14 +142,29 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(audit.api_tick_stream_matches_requested_duration, true);
 }
 
-// Expiry flags alone are not terminal confirmation in the current New API.
-// The release path remains tied to a terminal status and financial protection.
+// New API lifecycle flags may confirm settlement even when status remains "open".
+// An ordinary open snapshot with both flags false must stay open.
 {
   assert.equal(context.isContractSettled({
     status: "open",
-    is_expired: 1,
-    is_sold: 1,
+    is_expired: 0,
+    is_sold: 0,
   }), false);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: 1,
+    is_sold: 0,
+  }), true);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: 0,
+    is_sold: 1,
+  }), true);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: "1",
+    is_sold: "0",
+  }), true);
   assert.equal(context.isContractSettled({ status: "won" }), true);
   assert.equal(context.isContractSettled({ status: "lost" }), true);
   assert.equal(context.isContractSettled({ status: "sold" }), true);
@@ -157,8 +172,8 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
 }
 
 
-// Contract lifecycle telemetry records state transitions, but ignores repeated
-// identical subscription updates and never treats expiry flags as terminal status.
+// Contract lifecycle telemetry records state transitions and ignores repeated
+// identical subscription updates, including the expiry transition itself.
 {
   const meta = newMeta(3000);
   const open = {
@@ -176,7 +191,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(context.recordContractLifecycleUpdate(meta, open), false);
   assert.equal(meta.contractLifecycleUpdates.length, 1);
 
-  const expiredButNotTerminal = {
+  const expiredSnapshot = {
     status: "open",
     is_expired: 1,
     is_sold: 0,
@@ -185,12 +200,12 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     exit_spot_time: 3004,
   };
   context.state.lastLiveTickMeta.epoch = 3004;
-  assert.equal(context.recordContractLifecycleUpdate(meta, expiredButNotTerminal), true);
+  assert.equal(context.recordContractLifecycleUpdate(meta, expiredSnapshot), true);
   assert.equal(meta.contractLifecycleUpdates.length, 2);
   assert.equal(meta.contractLifecycleUpdates[1].current_market_tick_epoch, 3004);
-  assert.equal(context.isContractSettled(expiredButNotTerminal), false);
+  assert.equal(context.isContractSettled(expiredSnapshot), true);
 
-  const terminal = { ...expiredButNotTerminal, status: "won" };
+  const terminal = { ...expiredSnapshot, status: "won" };
   context.state.lastLiveTickMeta.epoch = 3006;
   assert.equal(context.recordContractLifecycleUpdate(meta, terminal), true);
   assert.equal(meta.contractLifecycleUpdates.length, 3);
