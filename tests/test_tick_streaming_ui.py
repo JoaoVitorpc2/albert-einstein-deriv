@@ -214,7 +214,7 @@ class TickStreamingUiTests(unittest.TestCase):
         purchase_time_missing_end = buy.index("subscribeActiveContract();", purchase_time_missing_start)
         purchase_time_missing = buy[purchase_time_missing_start:purchase_time_missing_end]
         self.assertNotIn("pauseBot(reason)", purchase_time_missing)
-        self.assertIn("purchase_time ausente", purchase_time_missing)
+        self.assertIn("sem purchase_time", purchase_time_missing)
         self.assertIn("sem pausar novas previsões", purchase_time_missing)
         self.assertIn("else if(!state.activeContractMeta.proposalMatchesPrediction)", purchase_time_missing)
         self.assertIn("a automação permanece ativa", purchase_time_missing)
@@ -446,7 +446,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertNotIn("state.lastLiveTickIdentity", freshness)
         self.assertIn("MAX_EXECUTABLE_TICK_AGE_MS", freshness)
         self.assertNotIn("EXECUTABLE_TICK_AGE_RATIO", freshness)
-        self.assertIn("String(responseReqId)===String(pending.proposalReqId)", proposal)
+        self.assertIn("responseReqId===undefined", proposal)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
         self.assertIn("proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
         self.assertNotIn("String(pending.derivTickId)!==String(state.lastLiveTickIdentity", proposal)
         self.assertNotIn("const signalCurrentness=liveSignalCurrentness(pending)", proposal)
@@ -468,8 +469,8 @@ class TickStreamingUiTests(unittest.TestCase):
         ]
         self.assertIn("if(profit===null)", handler)
         self.assertIn("settlementReviewPending:true", handler)
-        self.assertIn("if(profit===null&&(String(c.status", handler)
-        self.assertIn("||isApiTrue(c.is_sold)", handler)
+        self.assertIn("if(String(c.status||'').trim().toLowerCase()==='sold'||isApiTrue(c.is_sold))", handler)
+        self.assertIn("if(profit===null)", handler)
         self.assertIn("if(!protectedLocally)", handler)
         self.assertLess(
             handler.index("if(profit===null)"),
