@@ -24,7 +24,8 @@ function extractFunction(name) {
 }
 
 const context = {
-  state: { symbol: "R_10" },
+  state: { symbol: "R_10", lastLiveTickMeta: { symbol: "R_10", epoch: 1002 } },
+  performance: { now: () => 123.5 },
   DERIV_TICK_INTERVAL_MS: 2000,
   positiveDerivEpoch(value) {
     const parsed = Number(value);
@@ -43,6 +44,7 @@ const context = {
 const functions = [
   "recordContractTickObservation",
   "buildContractTickAudit",
+  "recordContractLifecycleUpdate",
   "isContractSettled",
 ].map(extractFunction).join("\n");
 vm.createContext(context);
@@ -148,6 +150,44 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
   assert.equal(context.isContractSettled({ status: "lost" }), true);
   assert.equal(context.isContractSettled({ status: "sold" }), true);
   assert.equal(context.isContractSettled({ status: "cancelled" }), true);
+}
+
+
+// Contract lifecycle telemetry records state transitions, but ignores repeated
+// identical subscription updates and never treats expiry flags as terminal status.
+{
+  const meta = {};
+  const open = {
+    status: "open",
+    is_expired: 0,
+    is_sold: 0,
+    tick_count: 0,
+    entry_spot_time: 3002,
+    exit_spot_time: null,
+  };
+  assert.equal(context.recordContractLifecycleUpdate(meta, open), true);
+  assert.equal(meta.contractLifecycleUpdates.length, 1);
+  assert.equal(meta.contractLifecycleUpdates[0].current_market_tick_epoch, 1002);
+  assert.equal(context.recordContractLifecycleUpdate(meta, open), false);
+  assert.equal(meta.contractLifecycleUpdates.length, 1);
+
+  const expiredButNotTerminal = {
+    status: "open",
+    is_expired: 1,
+    is_sold: 0,
+    tick_count: 1,
+    entry_spot_time: 3002,
+    exit_spot_time: 3004,
+  };
+  assert.equal(context.recordContractLifecycleUpdate(meta, expiredButNotTerminal), true);
+  assert.equal(meta.contractLifecycleUpdates.length, 2);
+  assert.equal(context.isContractSettled(expiredButNotTerminal), false);
+
+  const terminal = { ...expiredButNotTerminal, status: "won" };
+  assert.equal(context.recordContractLifecycleUpdate(meta, terminal), true);
+  assert.equal(meta.contractLifecycleUpdates.length, 3);
+  assert.equal(meta.contractLifecycleUpdates[2].status, "won");
+  assert.equal(context.isContractSettled(terminal), true);
 }
 
 console.log("One-tick contract audit regression tests passed.");
