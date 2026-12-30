@@ -14,6 +14,7 @@ from server_runner import (
     CONTROL_POLL_SECONDS,
     account_records,
     is_demo_account,
+    is_contract_settled,
     last_digit_from_quote,
     validate_demo_ws_url,
     RunnerError,
@@ -432,8 +433,9 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.api_post = fake_api_post
         await runner.handle_contract({
             "contract_id": 101,
-            "status": "sold",
-            "is_sold": 1,
+            "status": "open",
+            "is_expired": 1,
+            "is_sold": 0,
             "profit": "0.31",
             "buy_price": "0.35",
             "sell_price": "0.66",
@@ -458,6 +460,15 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ServerRunnerTests(unittest.TestCase):
+    def test_new_api_terminal_flags_are_recognized(self):
+        self.assertTrue(is_contract_settled({"status": "open", "is_expired": 1, "is_sold": 0}))
+        self.assertTrue(is_contract_settled({"status": "open", "is_expired": 0, "is_sold": 1}))
+        self.assertTrue(is_contract_settled({"status": "open", "is_expired": "1", "is_sold": "0"}))
+        self.assertTrue(is_contract_settled({"status": "open", "is_expired": False, "is_sold": True}))
+        self.assertTrue(is_contract_settled({"status": "won", "is_expired": 0, "is_sold": 0}))
+        self.assertFalse(is_contract_settled({"status": "open", "is_expired": 0, "is_sold": 0}))
+        self.assertFalse(is_contract_settled({"status": "open", "is_expired": "0", "is_sold": "false"}))
+
     def test_last_digit_uses_market_precision(self):
         self.assertEqual(last_digit_from_quote("1234.5678", 2), 7)
         self.assertEqual(last_digit_from_quote("101.20", 2), 0)
@@ -596,7 +607,7 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def _runner_with_contract(self, status, portfolio_has_contract):
+    async def _runner_with_contract(self, status, portfolio_has_contract, flags=None):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-contract-recovery-test",
@@ -633,14 +644,22 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     rows = [{"contract_id": 900001}] if portfolio_has_contract else []
                     return {"msg_type": "portfolio", "portfolio": {"contracts": rows}}
                 if payload.get("proposal_open_contract") == 1:
+                    flags = flags or {}
+                    flag_settled = (
+                        flags.get("is_expired") in (True, 1, "1")
+                        or flags.get("is_sold") in (True, 1, "1")
+                    )
+                    settled_snapshot = status in {"won", "lost", "sold", "cancelled"} or flag_settled
                     contract = {
                         "contract_id": 900001,
                         "status": status,
-                        "profit": "0.31" if status == "won" else "0",
+                        "is_expired": flags.get("is_expired", 0),
+                        "is_sold": flags.get("is_sold", 0),
+                        "profit": "0.31" if settled_snapshot else "0",
                         "buy_price": "0.35",
                         "sell_price": None,
                         "entry_spot_time": 1700000001,
-                        "exit_spot_time": 1700000002 if status == "won" else None,
+                        "exit_spot_time": 1700000002 if settled_snapshot else None,
                     }
                     response = {
                         "msg_type": "proposal_open_contract",
@@ -689,6 +708,21 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         forgotten = [item.get("forget") for item in sent if item.get("forget")]
         self.assertEqual(forgotten, ["old-subscription"])
         self.assertFalse(any(item.get("subscribe") == 1 for item in sent if item.get("proposal_open_contract") == 1))
+        self.assertEqual(runner.runtime_status(), "RUNNING")
+
+    async def test_portfolio_missing_contract_plus_expired_flag_snapshot_releases_stale_active_state(self):
+        runner = await self._runner_with_contract("open", False, flags={"is_expired": 1})
+        runner._schedule_contract_reconciliation("900001", immediate=True)
+        recovery = runner.contract_recovery_tasks["900001"]
+        await asyncio.wait_for(recovery, timeout=2.0)
+        await asyncio.sleep(0)
+        settlement_tasks = list(runner.settlement_tasks.values())
+        if settlement_tasks:
+            await asyncio.wait_for(asyncio.gather(*settlement_tasks), timeout=2.0)
+
+        self.assertNotIn("900001", runner.active_contracts)
+        self.assertIn("900001", runner.session["state"]["settledIds"])
+        self.assertEqual(runner.session["state"]["pl"], 0.31)
         self.assertEqual(runner.runtime_status(), "RUNNING")
 
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
