@@ -1015,10 +1015,12 @@
     return Number.isFinite(parsed)&&parsed>0?parsed:null;
   }
   function isContractSettled(contract){
-    // New API: status é a fonte autoritativa do estado terminal.
-    // is_expired apenas informa que o vencimento ocorreu; não confirma liquidação.
+    // A Deriv confirma a liquidação pelo status terminal e pelas flags do contrato.
+    // Para contratos por tick, is_expired/is_sold também sinalizam o encerramento.
     const status=String(contract?.status||'').trim().toLowerCase();
-    return ['won','lost','sold','cancelled'].includes(status);
+    return ['won','lost','sold','cancelled'].includes(status)
+      ||isApiTrue(contract?.is_sold)
+      ||isApiTrue(contract?.is_expired);
   }
   function finiteDerivMoney(value){
     if(value===null||value===undefined||value==='')return null;
@@ -5269,7 +5271,7 @@
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
     let profit=finiteDerivMoney(c.profit);
-    if(profit===null&&String(c.status||'').trim().toLowerCase()==='sold'){
+    if(profit===null&&(String(c.status||'').trim().toLowerCase()==='sold'||isApiTrue(c.is_sold))){
       const buyPrice=finiteDerivMoney(c.buy_price??state.activeContractMeta?.amount);
       const sellPrice=finiteDerivMoney(c.sell_price);
       if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
