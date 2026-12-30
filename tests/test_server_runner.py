@@ -48,7 +48,17 @@ class FakeDerivTradeConnection:
 
     async def request(self, payload, timeout=15.0):
         self.requests.append(dict(payload))
-        if payload.get("buy") == "1":
+        if payload.get("proposal") == 1:
+            return {
+                "msg_type": "proposal",
+                "proposal": {
+                    "id": "proposal-900001",
+                    "spot_time": 1700000000,
+                    "ask_price": "0.35",
+                    "payout": "0.66",
+                },
+            }
+        if payload.get("buy") == "proposal-900001":
             return {
                 "msg_type": "buy",
                 "buy": {
@@ -138,13 +148,18 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await runner.maybe_trade(
             {
                 "cadence_valid": True,
-                "eligible_for_demo_trade": True,
+                "eligible_for_demo_trade": False,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 2000.0,
                 "new_forecast": {"forecast_id": "forecast-12"},
             },
             {
                 "seq": 12,
-                "eligible": True,
+                "eligible": False,
                 "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
+                "tickIntervalMs": 2000.0,
+                "tickReceivedMonotonic": time.perf_counter(),
                 "decision": "EVEN",
                 "receiveCounter": 44,
                 "forecastId": "forecast-12",
@@ -155,14 +170,16 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        buy_calls = [item for item in runner.connection.requests if item.get("buy") == "1"]
+        proposal_calls = [item for item in runner.connection.requests if item.get("proposal") == 1]
+        buy_calls = [item for item in runner.connection.requests if item.get("buy") == "proposal-900001"]
+        self.assertEqual(len(proposal_calls), 1)
+        self.assertEqual(proposal_calls[0]["contract_type"], "DIGITEVEN")
+        self.assertEqual(proposal_calls[0]["duration"], 1)
+        self.assertEqual(proposal_calls[0]["duration_unit"], "t")
+        self.assertEqual(proposal_calls[0]["underlying_symbol"], "R_10")
         self.assertEqual(len(buy_calls), 1)
-        self.assertEqual(buy_calls[0]["parameters"]["contract_type"], "DIGITEVEN")
-        self.assertEqual(buy_calls[0]["parameters"]["duration"], 1)
-        self.assertEqual(buy_calls[0]["parameters"]["duration_unit"], "t")
-        self.assertEqual(buy_calls[0]["parameters"]["underlying_symbol"], "R_10")
+        self.assertEqual(buy_calls[0]["price"], 0.35)
         self.assertEqual(buy_calls[0]["subscribe"], 1)
-        self.assertFalse(any(item.get("proposal") == 1 for item in runner.connection.requests))
         self.assertFalse(any(item.get("proposal_open_contract") == 1 for item in runner.connection.requests))
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.active_contracts["900001"]["predictionEpoch"], 1700000000)
