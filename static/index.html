@@ -3649,7 +3649,9 @@
           state.contractStatusReqId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
-          scheduleContractSubscriptionRetry(retryDelay||5000);
+          if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
+            scheduleContractSubscriptionRetry(retryDelay||5000);
+          }
           scheduleContractReconciliation(retryDelay||5000);
           updateResetPLButton();
           return;
@@ -3657,7 +3659,9 @@
         if(isContractStreamError&&state.activeContract){
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
-          scheduleContractSubscriptionRetry(retryDelay||5000);
+          if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
+            scheduleContractSubscriptionRetry(retryDelay||5000);
+          }
           scheduleContractReconciliation(retryDelay||2000);
         }
         const matchesProposalError=Boolean(state.pendingProposal&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingProposal.proposalReqId));
