@@ -1113,10 +1113,11 @@
     const identity=String(signal.derivTickId||signal.tickIdentity||signalOrIdentity||'');
     if(!identity)return;
     const epoch=Number(signal.derivEpoch??signal.epoch);
-    const seq=Number(signal.seq||state.neuralSeq||0);
+    const seq=Number(signal.seq);
+    const seqLabel=Number.isSafeInteger(seq)&&seq>0?'#'+seq:identity;
     const digit=Number(signal.digit);
     const interval=Number(signal.derivTickIntervalMs??signal.tickIntervalMs??signal.intervalMs);
-    const parts=['Tick '+(Number.isFinite(seq)&&seq>0?'#'+seq:identity)];
+    const parts=['Tick '+seqLabel];
     if(Number.isFinite(digit)&&digit>=0&&digit<=9)parts.push('dígito '+digit);
     if(Number.isFinite(interval)&&interval>0)parts.push('intervalo '+Math.round(interval)+' ms');
     if(signal.decision){
@@ -1165,9 +1166,10 @@
       return bt-at;
     }).slice(0,300);
     try{localStorage.setItem(tradeResultsStorageKey(),JSON.stringify(state.tradeResults));}catch(_){}
-    const wins=state.tradeResults.filter(item=>String(item.details?.outcome||'').toUpperCase()==='WIN').length;
-    const losses=state.tradeResults.filter(item=>String(item.details?.outcome||'').toUpperCase()==='LOSS').length;
-    const net=state.tradeResults.reduce((sum,item)=>{
+    const confirmedRows=state.tradeResults.filter(item=>String(item.details?.protection_status||'CONFIRMED')!=='PENDING_LOCAL_SAVE');
+    const wins=confirmedRows.filter(item=>String(item.details?.outcome||'').toUpperCase()==='WIN').length;
+    const losses=confirmedRows.filter(item=>String(item.details?.outcome||'').toUpperCase()==='LOSS').length;
+    const net=confirmedRows.reduce((sum,item)=>{
       const value=Number(item.details?.profit);
       return sum+(Number.isFinite(value)?value:0);
     },0);
@@ -1293,8 +1295,13 @@
         :Number.isFinite(legacyOfficialEpoch)&&legacyOfficialEpoch>0?legacyOfficialEpoch:0;
       const when=at>0?formatSaoPauloDateTime(at):'Horário oficial de encerramento ausente';
       const timestampNote=at>0?' · encerramento Deriv':' · aguardando exit_spot_time da Deriv';
+      const protectionStatus=String(details.protection_status||'');
+      const protectionNote=protectionStatus==='PENDING_LOCAL_SAVE'
+        ?'<small class="log-telemetry">Resultado recebido da Deriv · protegendo gravação local; ainda fora do P/L confirmado.</small>'
+        :protectionStatus==='CONFIRMED'
+          ?'<small class="log-telemetry">Resultado confirmado e protegido.</small>':'';
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when+timestampNote)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      return `<div class="logitem"><span class="muted">${escapeHtml(when+timestampNote)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}${protectionNote}</span><b class="${klass}">${result} ${profitText}</b></div>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2326,7 +2333,7 @@
     if(persistence)state.persistenceStatus=persistence;
     const list=$('savedForecastList');
     const rows=state.savedForecasts
-      .filter(item=>item?.execution_status!=='DISCARDED_LATE_SIGNAL'&&!state.forecastVisualHiddenKeys.has(forecastVisualKey(item)))
+      .filter(item=>!state.forecastVisualHiddenKeys.has(forecastVisualKey(item)))
       .slice(0,30);
     $('forecastSavedCount').textContent=`${state.forecastTotal} salvas`;
     if(!rows.length){
@@ -2368,6 +2375,9 @@
           tickClockNotes.push('sucessor recebido '+Math.round(successorReceivedMonotonic-sourceReceivedMonotonic)+' ms após a origem');
         }
         const tickAgeNote=tickClockNotes.length?' · '+tickClockNotes.join(' · '):'';
+        const executionNote=item.execution_status==='DISCARDED_LATE_SIGNAL'
+          ?' · NÃO OPERÁVEL: '+(item.execution_reason==='newer_tick_received'?'tick sucessor já recebido':'janela de execução encerrada')
+          :'';
         const liveSource=item.timestamp_source==='DERIV_LIVE_TICK';
         const sourceLabel=liveSource?'DERIV AO VIVO':'ORIGEM ANTIGA NÃO VERIFICADA';
         let result='PENDENTE',klass='muted';
@@ -2380,7 +2390,7 @@
         const brier=item.brier!==null&&item.brier!==undefined&&Number.isFinite(Number(item.brier))?`Brier ${Number(item.brier).toFixed(5).replace('.',',')}`:'Sem Brier ainda';
         const telemetry=item.timing&&typeof item.timing==='object'
           ?`<small class="forecast-telemetry">${escapeHtml(telemetrySummary(item.timing))}</small>`:'';
-        return `<div class="forecast-row"><div><b>${side}</b><small>${escapeHtml(sourceLabel)} · ${when} · tick ${Number(item.seq)||'—'}${escapeHtml(identityNote)}${escapeHtml(tickAgeNote)}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
+        return `<div class="forecast-row"><div><b>${side}</b><small>${escapeHtml(sourceLabel)} · ${when} · tick ${Number(item.seq)||'—'}${escapeHtml(identityNote)}${escapeHtml(tickAgeNote+executionNote)}</small></div><div><b>${probability}</b><small>${actual} · ${brier}</small></div><div class="forecast-result ${klass}">${result}</div>${telemetry}</div>`;
       }).join('');
     }
     const status=$('forecastStorageStatus');
@@ -2842,93 +2852,10 @@
       while(state.neuralPendingDigits.length){
         if(generation!==state.neuralGeneration||symbol!==state.symbol||state.neuralBlocked)return;
 
-        // Se a fila acumulou ticks que já foram sucedidos por ticks reais mais novos,
-        // atualiza o contexto neural em lote sem criar sinais retroativos. O último
-        // tick continua passando pelo endpoint completo e é o único candidato a compra.
-        if(state.neuralPendingDigits.length>1){
-          const batchCount=Math.min(30,state.neuralPendingDigits.length-1);
-          const batchTicks=state.neuralPendingDigits.splice(0,batchCount);
-          const batchIsValid=batchTicks.every(item=>
-            item&&Number.isInteger(item.digit)&&item.digit>=0&&item.digit<=9
-            &&Number.isSafeInteger(item.epoch)
-            &&String(item.tickSource)==='live_subscription'
-            &&String(item.tickIdentity)===symbol+':'+String(item.epoch)
-          );
-          if(!batchIsValid){
-            state.neuralBlocked=true;
-            addLog('Lote neural interrompido: um dos ticks não possui identidade ao vivo válida. Entradas bloqueadas até a ressincronização.','warn');
-            return;
-          }
-          const batchSeqStart=state.neuralSeq+1;
-          const batchStarted=performance.now();
-          let batchResult;
-          try{
-            batchResult=await apiPost('/api/neural/tick_batch',{
-              client_id:state.neuralClientId,
-              symbol,
-              seq_start:batchSeqStart,
-              digits:batchTicks.map(item=>item.digit)
-            });
-          }catch(error){
-            batchTicks.reverse().forEach(item=>state.neuralPendingDigits.unshift(item));
-            throw error;
-          }
-          const batchRoundTripMs=Math.max(0,performance.now()-batchStarted);
-          if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
-          if(batchResult?.duplicate){
-            state.neuralBlocked=true;
-            state.neuralPendingDigits=[];
-            beginNeuralRecovery(new Error('Resposta duplicada ou fora de sequência no lote neural.'),generation,symbol);
-            return;
-          }
-          const batchLastSeq=Number(batchResult?.seq);
-          if(!Number.isSafeInteger(batchLastSeq)||batchLastSeq!==batchSeqStart+batchTicks.length-1){
-            state.neuralBlocked=true;
-            state.neuralPendingDigits=[];
-            beginNeuralRecovery(new Error('O servidor não confirmou a sequência completa do lote neural.'),generation,symbol);
-            return;
-          }
-          state.neuralSeq=batchLastSeq;
-          if(batchResult.persistence)state.persistenceStatus=batchResult.persistence;
-          updateSavedForecastsFromTick(batchResult);
-          state.lastPrediction=null;
-          updatePredictionUI(null,'Sincronizando ticks anteriores em lote; aguardando a previsão do tick mais recente.');
-          const batchTelemetry=batchResult.tick_timing&&typeof batchResult.tick_timing==='object'
-            ?batchResult.tick_timing:{};
-          for(let index=0;index<batchTicks.length;index++){
-            const item=batchTicks[index];
-            const queueWaitMs=Number.isFinite(Number(item.receivedMonotonic))
-              ?Math.max(0,batchStarted-Number(item.receivedMonotonic)):null;
-            updateLocalTickAudit({
-              derivTickId:item.tickIdentity,
-              derivEpoch:item.epoch,
-              seq:batchSeqStart+index,
-              digit:item.digit,
-              derivTickIntervalMs:item.intervalMs,
-              tickClock:item.tickClock
-            },'CONTEXTO ATUALIZADO',
-            'tick antigo processado em lote para manter a sequência neural; nenhum sinal ou compra retroativa',
-            'info',
-            {timing:{
-              deriv_tick_interval_ms:item.intervalMs??null,
-              queue_wait_ms:queueWaitMs,
-              lock_wait_ms:batchTelemetry.lock_wait_ms??batchResult.lock_wait_ms??null,
-              model_ms:batchTelemetry.model_ms??batchResult.model_processing_ms??null,
-              server_compute_ms:batchTelemetry.server_compute_ms??null,
-              persistence_ms:batchTelemetry.persistence_ms??batchResult.persistence_ms??null,
-              server_total_ms:batchTelemetry.server_total_ms??batchResult.server_processing_ms??null,
-              api_round_trip_ms:batchRoundTripMs,
-              batch_size:batchTicks.length
-            }});
-          }
-          $('neuralLatency').textContent='Sincronização em lote: '+batchTicks.length+
-            ' tick(s) · servidor '+Number(batchResult.server_processing_ms||0).toFixed(1)+
-            ' ms · ida/volta '+batchRoundTripMs.toFixed(0)+' ms · fila restante '+
-            state.neuralPendingDigits.length;
-          continue;
-        }
-
-        // O tick mais recente recebe a previsão completa e pode ser executável.
+        // Cada tick ao vivo passa pelo endpoint completo, em ordem, com seu próprio
+        // epoch, identidade e forecast_id. Ticks cuja janela já expirou continuam
+        // registrados como não operáveis; nenhum deles pode gerar compra atrasada.
+        // Processa o tick individual atualmente no início da fila.
         const tick=state.neuralPendingDigits.shift();
         const digit=tick&&typeof tick==="object"?tick.digit:null;
         const derivEpoch=tick&&Number.isSafeInteger(tick.epoch)?tick.epoch:null;
@@ -3067,6 +2994,7 @@
         let staleSignalMessage=null;
         if(freshness.fresh){
           state.lastPrediction=candidatePrediction;
+          updateLocalTickAudit(candidatePrediction,'PREVISÃO PRONTA','direção calculada para este tick de origem','info');
           if(state.auto&&state.mode==="demo"&&!state.paused){
             maybeRequestTrade(state.lastPrediction);
           }else{
@@ -3086,9 +3014,9 @@
           // neural. Só o sinal operacional atrasado é ocultado e impedido de comprar.
           state.lastPrediction=null;
           if(latestCreatedForecast&&latestCreatedForecast.forecast_id){
+            // Preserva a previsão na linha do tempo, mas nunca a disponibiliza para compra.
             latestCreatedForecast.execution_status='DISCARDED_LATE_SIGNAL';
             latestCreatedForecast.execution_reason=freshness.reason;
-            state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast));
             if(Array.isArray(result.batch_events)){
               for(const event of result.batch_events){
                 if(event?.kind==='created'&&String(event.forecast?.forecast_id||'')===String(latestCreatedForecast.forecast_id)){
@@ -4991,6 +4919,7 @@
         settlement_matches_target:settlementMatchesObservedNextTick,
         settled_epoch:settledEpoch,
         timestamp_source:settledEpoch!==null?'deriv':'missing_deriv',
+        protection_status:'CONFIRMED',
         tick_audit:{
           prediction_epoch:predictionEpoch,
           observed_next_tick_epoch:nextTickEpoch,
@@ -5099,6 +5028,32 @@
         contractTickAudit:settledMeta.contractTickAudit
       }
     };
+    const immediateSettledEpoch=positiveDerivEpoch(c.exit_spot_time)||positiveDerivEpoch(c.sell_time);
+    const immediateOutcome=profit>0.0000001?'WIN':profit< -0.0000001?'LOSS':'BREAKEVEN';
+    // A interface mostra o valor final publicado pela Deriv imediatamente.
+    // O rótulo PENDING_LOCAL_SAVE impede contabilização antes da proteção durável.
+    renderTradeResults([...state.tradeResults,{
+      id:contractId,
+      event_id:'local:'+contractId,
+      at:immediateSettledEpoch,
+      details:{
+        contract_id:contractId,
+        forecast_id:settledMeta.forecastId||null,
+        direction:settledMeta.direction||settledMeta.type||'',
+        stake:Number(settledMeta.amount??state.session.lastStake),
+        profit:Number(profit),
+        outcome:immediateOutcome,
+        symbol:settledMeta.symbol||state.symbol,
+        prediction_epoch:positiveDerivEpoch(settledMeta.predictionEpoch??settledMeta.derivEpoch),
+        purchase_epoch:positiveDerivEpoch(settledMeta.purchaseEpoch),
+        proposal_spot_epoch:positiveDerivEpoch(settledMeta.proposalSpotEpoch),
+        entry_epoch:positiveDerivEpoch(c.entry_spot_time),
+        settled_epoch:immediateSettledEpoch,
+        timestamp_source:immediateSettledEpoch!==null?'deriv':'missing_deriv',
+        contract_tick_audit:settledMeta.contractTickAudit,
+        protection_status:'PENDING_LOCAL_SAVE'
+      }
+    }]);
     renderTradeOutboxStatus();
     try{
       const protectedLocally=await recordDemoTradeOutcome(settledMeta,contractId,profit);
