@@ -1967,9 +1967,12 @@ class DemoRunner:
                 profit = sell_price - buy_price
         if profit is None:
             self.settlement_retry_contracts.add(contract_id)
-            await self.update("SETTLEMENT_REVIEW", error="Contrato encerrado sem P/L numérico confirmado; progressão pausada.")
             self.desired_state = "PAUSED"
-            await self._pause_on_server()
+            await self.update(
+                "SETTLEMENT_REVIEW",
+                error="Contrato encerrado sem P/L numérico confirmado; progressão pausada.",
+                desired_state="PAUSED",
+            )
             self._schedule_contract_reconciliation(contract_id)
             return
         direction = str(meta.get("direction") or ("EVEN" if meta.get("type") == "DIGITEVEN" else "ODD"))

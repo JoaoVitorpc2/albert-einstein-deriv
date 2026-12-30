@@ -702,6 +702,7 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('self.api_post("/api/neural/tick", neural_payload, internal=True)', source)
         self.assertIn('identity.get("deriv_tick_source") or "") == "worker_live_subscription"', source)
         self.assertIn('result["duplicate"] = False', source)
+        self.assertIn("forecast is None", source)
 
     async def test_worker_marks_a_failed_contract_stream_for_portfolio_reconciliation(self):
         source = Path(__file__).resolve().parents[1] / "server_runner.py"
