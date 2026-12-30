@@ -349,6 +349,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("contractStatusReqId", contract_updates)
         self.assertIn("const subscriptionConfirmed=Boolean(data.subscription?.id)&&(", contract_updates)
         self.assertIn("if(subscriptionConfirmed){", contract_updates)
+        self.assertIn("String(responseReqId)===String(state.contractSubscribeReqId)", contract_updates)
         self.assertIn("isStatusSnapshotResponse", contract_updates)
         self.assertIn("String(data.proposal_open_contract.contract_id||'')", contract_updates)
         self.assertNotIn("String(data.proposal_open_contract.contract_id||state.activeContract", contract_updates)

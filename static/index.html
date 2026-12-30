@@ -3839,10 +3839,10 @@
           state.contractReconcileForId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
         }
-        const subscriptionConfirmed=Boolean(data.subscription?.id)&&(
-          state.contractSubscribePendingForId===contractId
-          ||(state.contractSubscribeReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractSubscribeReqId))
-        );
+        const subscriptionConfirmed=Boolean(data.subscription?.id)
+          &&state.contractSubscribeReqId!==null
+          &&responseReqId!==undefined
+          &&String(responseReqId)===String(state.contractSubscribeReqId);
         if(subscriptionConfirmed){
           state.contractSubscribePendingForId=null;
           state.contractSubscribeReqId=null;
