@@ -3011,7 +3011,7 @@
           }
         }else{
           // O tick continua sendo processado e auditado para preservar a sequência
-          // neural. Só o sinal operacional atrasado é ocultado e impedido de comprar.
+          // neural. O sinal atrasado é invalidado para execução, mas a previsão permanece visível no histórico.
           state.lastPrediction=null;
           if(latestCreatedForecast&&latestCreatedForecast.forecast_id){
             // Preserva a previsão na linha do tempo, mas nunca a disponibiliza para compra.
