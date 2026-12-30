@@ -503,18 +503,24 @@ class DemoRunner:
                         contract_id, str(exc)[:160],
                     )
 
-                restored = await self.connection.request({
+                meta = self.active_contracts.get(contract_id)
+                if not isinstance(meta, dict):
+                    return
+                had_subscription = bool(meta.get("subscriptionId"))
+                contract_request = {
                     "proposal_open_contract": 1,
                     "contract_id": int(contract_id),
-                    "subscribe": 1,
-                }, timeout=8.0)
+                }
+                if not had_subscription:
+                    contract_request["subscribe"] = 1
+                restored = await self.connection.request(contract_request, timeout=8.0)
                 meta = self.active_contracts.get(contract_id)
                 if not isinstance(meta, dict):
                     return
                 subscription = restored.get("subscription")
                 if isinstance(subscription, dict) and subscription.get("id"):
                     meta["subscriptionId"] = str(subscription["id"])
-                else:
+                elif not had_subscription:
                     meta["subscriptionId"] = None
                 contract = restored.get("proposal_open_contract")
                 if isinstance(contract, dict):
@@ -533,7 +539,10 @@ class DemoRunner:
                         if not meta.get("subscriptionId"):
                             retry = True
                         if not retry:
-                            self.contract_recovery_attempts.pop(contract_id, None)
+                            # Mesmo com a assinatura ativa, fazemos snapshots periódicos:
+                            # a stream pode ficar silenciosa sem fechar o WebSocket.
+                            self.contract_recovery_attempts[contract_id] = 4
+                            retry = True
                         return
                 retry = True
                 log.warning(
@@ -785,7 +794,10 @@ class DemoRunner:
                             "A posição permanece protegida até a Deriv confirmar o estado terminal.",
                             contract_id,
                         )
-                    if not meta.get("subscriptionId"):
+                    if not meta.get("subscriptionId") or portfolio_ids is None or str(contract_id) not in portfolio_ids:
+                        self._schedule_contract_reconciliation(contract_id)
+                    else:
+                        self.contract_recovery_attempts[contract_id] = 4
                         self._schedule_contract_reconciliation(contract_id)
             else:
                 self._schedule_contract_reconciliation(contract_id)

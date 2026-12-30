@@ -3794,6 +3794,10 @@
           state.contractReconcileForId=null;
           if(state.contractSubscribedForId!==contractId||!state.contractSubscriptionId){
             subscribeActiveContract();
+          }else{
+            // A carteira continua aberta. Confere também o estado individual:
+            // uma assinatura pode parar de atualizar sem derrubar o WebSocket.
+            requestContractStatusSnapshot(contractId);
           }
           scheduleContractReconciliation(15000);
         }else{
@@ -3828,7 +3832,8 @@
           addLog('Atualização de contrato ignorada: contract_id ausente ou diferente da posição DEMO atualmente conciliada.','warn');
           return;
         }
-        if(state.contractStatusReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractStatusReqId)){
+        const isStatusSnapshotResponse=state.contractStatusReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractStatusReqId);
+        if(isStatusSnapshotResponse){
           state.contractStatusReqId=null;
           state.contractReconcileForId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
@@ -3843,7 +3848,7 @@
           resetDerivRateLimitBackoff();
         }
         const terminal=isContractSettled(data.proposal_open_contract);
-        if(!terminal)scheduleContractReconciliation(data.subscription?.id?15000:3000);
+        if(!terminal)scheduleContractReconciliation(isStatusSnapshotResponse||data.subscription?.id?15000:3000);
         handleContract(data.proposal_open_contract).catch(error=>{
           pauseBot('Falha inesperada ao proteger a liquidação financeira.');
           addLog('Erro ao processar a liquidação do contrato: '+String(error&&error.message||error),'warn');
