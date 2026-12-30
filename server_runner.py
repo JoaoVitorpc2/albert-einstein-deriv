@@ -652,9 +652,14 @@ class DemoRunner:
                 )
             finally:
                 current_task = asyncio.current_task()
+                task_cancelled = bool(current_task and current_task.cancelling())
                 if self.contract_recovery_tasks.get(contract_id) is current_task:
                     self.contract_recovery_tasks.pop(contract_id, None)
-                if retry and contract_id in self.active_contracts and not self.shutdown_requested:
+                if (
+                    retry and not task_cancelled
+                    and contract_id in self.active_contracts
+                    and not self.shutdown_requested
+                ):
                     self._schedule_contract_reconciliation(contract_id)
 
         task = asyncio.create_task(reconcile())
