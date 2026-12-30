@@ -489,8 +489,6 @@
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
   // Limite de segurança para descartar previsões antigas sem inventar o epoch do próximo tick.
   const MAX_EXECUTABLE_TICK_AGE_MS = 10000;
-  // Preserve a safety margin before the next Deriv tick; a valid signal is not an evergreen quote.
-  const EXECUTABLE_TICK_AGE_RATIO = 0.85;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
   const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
@@ -1015,10 +1013,13 @@
     return Number.isFinite(parsed)&&parsed>0?parsed:null;
   }
   function isContractSettled(contract){
-    // New API: status é a fonte autoritativa do estado terminal.
-    // is_expired apenas informa que o vencimento ocorreu; não confirma liquidação.
+    // Deriv publishes both terminal status and explicit expiry/sale flags.
+    // Either flag moves the contract out of the ordinary open state; P/L must
+    // still be numeric before any financial or martingale state is changed.
     const status=String(contract?.status||'').trim().toLowerCase();
-    return ['won','lost','sold','cancelled'].includes(status);
+    return ['won','lost','sold','cancelled'].includes(status)
+      ||isApiTrue(contract?.is_expired)
+      ||isApiTrue(contract?.is_sold);
   }
   function finiteDerivMoney(value){
     if(value===null||value===undefined||value==='')return null;
@@ -4524,9 +4525,6 @@
 
   function liveSignalFreshness(signal){
     if(!isValidLiveDerivSignal(signal))return {fresh:false,reason:'invalid_source',ageMs:null};
-    if(String(signal.derivTickId)!==String(state.lastLiveTickIdentity||'')){
-      return {fresh:false,reason:'newer_tick_received',ageMs:null};
-    }
     const receivedMonotonic=Number(signal.tickReceivedMonotonic);
     if(!Number.isFinite(receivedMonotonic)){
       return {fresh:false,reason:'receive_time_missing',ageMs:null};
@@ -4541,13 +4539,14 @@
     const sourceAgeMs=Number.isFinite(rawSourceAge)?Math.max(0,rawSourceAge+uncertaintyMs):null;
     const ageMs=elapsedMs;
     const intervalMs=Number(signal.derivTickIntervalMs);
-    const cadenceWindowMs=Number.isFinite(intervalMs)&&intervalMs>0
-      ?intervalMs*EXECUTABLE_TICK_AGE_RATIO:0;
-    const freshnessLimitMs=Math.min(MAX_EXECUTABLE_TICK_AGE_MS,cadenceWindowMs);
-    const fresh=Number.isFinite(ageMs)&&freshnessLimitMs>0&&ageMs<freshnessLimitMs;
+    // O sinal permanece preso ao seu tick original; a proposta será aceita
+    // somente se a Deriv devolver o mesmo spot_time. A idade limita apenas
+    // sinais realmente antigos, não a chegada normal do próximo tick.
+    const freshnessLimitMs=MAX_EXECUTABLE_TICK_AGE_MS;
+    const fresh=Number.isFinite(ageMs)&&ageMs<freshnessLimitMs;
     return {
       fresh,
-      reason:fresh?'fresh':freshnessLimitMs>0?'tick_execution_window_elapsed':'invalid_tick_interval',
+      reason:fresh?'fresh':'tick_execution_window_elapsed',
       ageMs,
       sourceTimestampAgeMs:sourceAgeMs,
       maxAgeMs:freshnessLimitMs,
@@ -4668,17 +4667,6 @@
       addLog('Proposta descartada: a identidade original do tick ou a cadência da fonte não pôde ser confirmada.','warn');
       return;
     }
-    if(String(pending.derivTickId)!==String(state.lastLiveTickIdentity||'')){
-      releaseDerivTradeReservation();
-      updateLocalTickAudit(
-        pending,'PROPOSTA ATRASADA',
-        'um tick mais recente chegou antes da resposta; compra cancelada',
-        'warn',
-        {timing:{proposal_latency_ms:proposalLatencyMs}}
-      );
-      addLog('Proposta descartada: a Deriv já publicou um tick mais recente. O sinal anterior não será comprado; aguardando a previsão do tick atual.','warn');
-      return;
-    }
     const proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
     if(proposalSpotEpoch===null){
       releaseDerivTradeReservation();
@@ -4705,25 +4693,8 @@
         '. Nenhuma compra será enviada com horário ou tick diferente da previsão.','warn');
       return;
     }
-    const signalCurrentness=liveSignalCurrentness(pending);
-    if(!signalCurrentness.fresh){
-      releaseDerivTradeReservation();
-      updateLocalTickAudit(
-        pending,'PROPOSTA ATRASADA',
-        signalCurrentness.reason==='newer_tick_received'
-          ?'tick mais recente recebido antes da validação; nenhuma compra enviada'
-          :'janela de execução do tick expirou antes do envio da compra',
-        'warn',
-        {timing:{proposal_latency_ms:proposalLatencyMs,signal_age_ms:signalCurrentness.ageMs,execution_window_ms:signalCurrentness.maxAgeMs}}
-      );
-      addLog(
-        signalCurrentness.reason==='newer_tick_received'
-          ?'Proposta descartada: um tick real mais recente já chegou. Nenhuma entrada atrasada será feita.'
-          :'Proposta descartada: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma entrada atrasada será feita.',
-        'warn'
-      );
-      return;
-    }
+    // O spot_time da proposta foi validado contra o tick previsto acima.
+    // Um tick sucessor que chegou durante a cotação não invalida essa proposta.
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){
       releaseDerivTradeReservation();
@@ -4755,20 +4726,12 @@
       addLog('Compra cancelada: a tentativa não pôde ser salva de forma durável antes do envio. Nenhum buy foi enviado à Deriv.','warn');
       return;
     }
-    const finalSignalCurrentness=liveSignalCurrentness(pending);
-    if(String(state.pendingBuyMeta?.buyReqId||'')!==String(buyReqId)||!finalSignalCurrentness.fresh){
-      if(String(state.pendingBuyMeta?.buyReqId||'')===String(buyReqId)){
-        state.pendingBuyMeta=null;
-        await persistMartingaleState();
-      }
+    // A identidade e o req_id do buy já estão persistidos. Não repetir a
+    // verificação contra o último tick: spot_time já amarrou esta compra à previsão.
+    if(String(state.pendingBuyMeta?.buyReqId||'')!==String(buyReqId)){
       releaseDerivTradeReservation();
       updateResetPLButton();
-      addLog(
-        finalSignalCurrentness.reason==='newer_tick_received'
-          ?'Compra cancelada antes do envio: um tick real mais recente chegou ou o sinal deixou de ser o atual. Nenhuma compra será enviada em um tick posterior.'
-          :'Compra cancelada antes do envio: a idade conservadora do sinal ultrapassou o limite de segurança. Nenhuma compra será enviada em um tick posterior.',
-        'warn'
-      );
+      addLog('Compra cancelada: a tentativa pendente mudou antes do envio. Nenhum buy será vinculado a outra previsão.','warn');
       return;
     }
     if(!state.auto||state.paused||state.mode!=='demo'){
@@ -4912,9 +4875,7 @@
       purchaseEpoch!==null?purchaseEpoch:predictionEpoch
     );
     if(purchaseEpoch===null){
-      const reason='A Deriv confirmou o contrato '+contractId+' sem purchase_time. O horário oficial da compra não pôde ser confirmado; novas entradas ficam pausadas até revisão.';
-      pauseBot(reason);
-      addLog('O contrato '+contractId+' foi confirmado e continuará em acompanhamento. purchase_time não foi informado; start_time e entry_spot_time serão registrados separadamente, sem estimar ou substituir o campo ausente.','warn');
+      addLog('A Deriv confirmou o contrato '+contractId+' sem purchase_time. O contrato continua acompanhado; o horário de compra ficará marcado como ausente, sem estimativa e sem pausar novas previsões.','warn');
     }else if(!state.activeContractMeta.proposalMatchesPrediction){
       addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
@@ -5269,7 +5230,7 @@
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
     let profit=finiteDerivMoney(c.profit);
-    if(profit===null&&String(c.status||'').trim().toLowerCase()==='sold'){
+    if(String(c.status||'').trim().toLowerCase()==='sold'||isApiTrue(c.is_sold)){
       const buyPrice=finiteDerivMoney(c.buy_price??state.activeContractMeta?.amount);
       const sellPrice=finiteDerivMoney(c.sell_price);
       if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
@@ -5278,7 +5239,9 @@
       state.activeContractMeta={
         ...(state.activeContractMeta||{}),
         settlementReviewPending:true,
-        settlementReviewStatus:String(c.status||'').trim().toLowerCase()||null,
+        settlementReviewStatus:['won','lost','sold','cancelled'].includes(String(c.status||'').trim().toLowerCase())
+          ?String(c.status).trim().toLowerCase()
+          :isApiTrue(c.is_sold)?'sold_flag':isApiTrue(c.is_expired)?'expired_flag':String(c.status||'').trim().toLowerCase()||null,
         settlementReviewSeenAt:Date.now()
       };
       persistMartingaleState();

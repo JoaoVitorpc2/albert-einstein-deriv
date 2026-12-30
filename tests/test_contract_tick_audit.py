@@ -76,14 +76,16 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         terminal = source_block("function isContractSettled(contract){", "function finiteDerivMoney(value){")
         self.assertIn("['won','lost','sold','cancelled'].includes(status)", terminal)
         terminal_code = "\\n".join(line.split("//", 1)[0] for line in terminal.splitlines())
-        self.assertNotIn("is_expired", terminal_code)
-        self.assertNotIn("is_sold", terminal_code)
+        self.assertIn("isApiTrue(contract?.is_expired)", terminal_code)
+        self.assertIn("isApiTrue(contract?.is_sold)", terminal_code)
 
         handler = source_block("async function handleContract(c){", "function renderAutomationStatus(message=null){")
         self.assertIn("const terminalStatus=isContractSettled(c)", handler)
         self.assertIn("if(!terminalStatus)return", handler)
         self.assertLess(handler.index("const terminalStatus=isContractSettled(c)"), handler.index("if(!terminalStatus)return"))
         self.assertLess(handler.index("if(!terminalStatus)return"), handler.index("const contractId=String(c.contract_id)"))
+        self.assertIn("if(profit===null)", handler)
+        self.assertIn("settlementReviewPending:true", handler)
         self.assertIn("await recordDemoTradeOutcome(settledMeta,contractId,profit)", handler)
         self.assertIn("await finalizeDemoContractSettlement(contractId,profit,c)", handler)
         self.assertLess(

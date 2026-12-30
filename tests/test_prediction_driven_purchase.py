@@ -156,7 +156,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn("deriv_trade_is_eligible", handle_tick)
         self.assertIn("result.get(\"new_forecast\")", trade)
         self.assertIn("prediction_seq = int(prediction.get(\"seq\", 0) or 0)", trade)
-        self.assertIn("self.seq != prediction_seq", trade)
+        self.assertNotIn("self.seq != prediction_seq", trade)
+        self.assertIn("int(proposal_spot_time) != int(prediction_epoch or 0)", trade)
 
     def test_cloud_panel_uses_live_websocket_instead_of_fast_snapshot_polling(self):
         backend = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -256,7 +257,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"deriv_epoch": deriv_epoch', tick)
         self.assertIn('"deriv_tick_id": tick_id', tick)
         self.assertIn('"worker_received_at": received_at', tick)
-        self.assertIn("self.seq != prediction_seq", trade)
+        self.assertNotIn("self.seq != prediction_seq", trade)
+        self.assertIn("int(proposal_spot_time) != int(prediction_epoch or 0)", trade)
         self.assertIn("latest_received_tick_counter", trade)
         self.assertIn('"buy": str(proposal_id)', trade)
         self.assertIn('"proposal": 1', trade)
@@ -380,10 +382,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "function finiteDerivMoney(value){",
         )
         self.assertIn("['won','lost','sold','cancelled'].includes(status)", settlement_gate)
-        # Ignore explanatory comments; verify the executable code does not inspect flags.
         settlement_code = "\n".join(line.split("//", 1)[0] for line in settlement_gate.splitlines())
-        self.assertNotIn("is_expired", settlement_code)
-        self.assertNotIn("is_sold", settlement_code)
+        self.assertIn("isApiTrue(contract?.is_expired)", settlement_code)
+        self.assertIn("isApiTrue(contract?.is_sold)", settlement_code)
         self.assertNotIn("'expired'", settlement_code)
 
     def test_browser_requires_authoritative_profit_and_only_falls_back_for_sold_contracts(self):
@@ -456,10 +457,10 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async def handle_contract(self, contract:",
             "async def main()",
         )
-        self.assertIn('status in {"won", "lost", "sold", "cancelled"}', settlement)
-        self.assertNotIn('contract.get("is_expired")', settlement)
-        self.assertNotIn('contract.get("is_sold")', settlement)
-        self.assertIn('if profit is None and status == "sold":', settlement)
+        self.assertIn("settled = deriv_contract_is_terminal(contract)", settlement)
+        self.assertIn('if status == "sold" or finite_number(contract.get("is_sold")) == 1:', settlement)
+        self.assertIn('finite_number(contract.get("is_expired"))', RUNNER)
+        self.assertIn('finite_number(contract.get("is_sold"))', RUNNER)
         self.assertNotIn('contract.get("date_expiry")', settlement)
         self.assertIn('contract.get("exit_spot_time")', settlement)
         self.assertIn('contract.get("sell_time")', settlement)
@@ -591,8 +592,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("signal?.symbol===state.symbol", current_signal)
         freshness = source_block(UI, "function liveSignalFreshness(signal){", "function maybeRequestTrade(pred){")
         self.assertIn("signal?.derivTickId===state.symbol+':'+String(sourceEpoch)", current_signal)
-        self.assertIn("state.lastLiveTickIdentity", freshness)
-        self.assertIn("intervalMs*EXECUTABLE_TICK_AGE_RATIO", freshness)
+        self.assertNotIn("state.lastLiveTickIdentity", freshness)
+        self.assertNotIn("EXECUTABLE_TICK_AGE_RATIO", freshness)
         self.assertIn("MAX_EXECUTABLE_TICK_AGE_MS", freshness)
         self.assertIn("performance.now()", freshness)
         self.assertIn("liveSignalCurrentness(pred)", request)
@@ -600,7 +601,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
         self.assertNotIn("liveSignalFreshness(pending)", proposal)
-        self.assertIn("state.lastLiveTickIdentity", proposal)
+        self.assertNotIn("state.lastLiveTickIdentity", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)

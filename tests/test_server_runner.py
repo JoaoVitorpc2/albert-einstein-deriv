@@ -195,7 +195,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opened["at"], 1700000000)
         self.assertTrue(captured_updates)
 
-    async def test_missing_purchase_time_pauses_new_entries_but_keeps_contract_tracked(self):
+    async def test_missing_purchase_time_is_audit_only_for_a_confirmed_buy(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-missing-purchase-time-test",
@@ -254,7 +254,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runner.active_contracts["900001"]["purchaseEpoch"])
         self.assertTrue(runner.active_contracts["900001"]["purchaseTimeMissing"])
         self.assertFalse(runner.session["state"]["buyUncertain"])
-        self.assertEqual(runner.desired_state, "PAUSED")
+        self.assertEqual(runner.desired_state, "RUNNING")
         opened = next(
             event for event in runner.session["state"]["events"]
             if event["type"] == "TRADE_OPENED"
@@ -265,11 +265,15 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("purchase_time ausente", opened["message"])
         self.assertTrue(captured_updates)
         last_update = captured_updates[-1]
-        self.assertEqual(last_update["status"], "PAUSED")
-        self.assertEqual(last_update["desired_state"], "PAUSED")
+        self.assertEqual(last_update["status"], "CONTRACT_OPEN")
         self.assertEqual(last_update["active_contract"], "900001")
+        recovery_tasks = list(runner.contract_recovery_tasks.values())
+        for task in recovery_tasks:
+            task.cancel()
+        if recovery_tasks:
+            await asyncio.gather(*recovery_tasks, return_exceptions=True)
 
-    async def test_tick_is_discarded_if_a_newer_tick_arrives_during_persistence(self):
+    async def test_tick_bound_proposal_is_bought_even_if_a_successor_tick_arrives_during_network_wait(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-stale-buy-test",
@@ -311,6 +315,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 "derivEpoch": 1700000000,
                 "decision": "ODD",
                 "receiveCounter": 44,
+                "tickReceivedMonotonic": time.perf_counter(),
+                "tickIntervalMs": 2000.0,
                 "forecastId": "forecast-stale",
                 "votesEven": 2,
                 "votesOdd": 4,
@@ -319,10 +325,23 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        self.assertFalse(any(item.get("buy") == "1" for item in runner.connection.requests))
-        self.assertEqual(runner.active_contracts, {})
+        proposal = next(item for item in runner.connection.requests if item.get("proposal") == 1)
+        buy = next(item for item in runner.connection.requests if item.get("buy") == "proposal-900001")
+        # This fake transport does not inject req_id; DerivConnection has its own
+        # reverse-order req_id routing regression above. Here we verify the exact
+        # proposal id returned by the quote is the one used for buy.
+        self.assertEqual(proposal.get("proposal"), 1)
+        self.assertEqual(buy["buy"], "proposal-900001")
+        self.assertNotIn("subscribe", buy)
+        self.assertEqual(runner.active_contract, "900001")
+        self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
-        self.assertTrue(any(event["type"] == "ENTRY_SKIPPED" for event in runner.session["state"]["events"]))
+        self.assertTrue(any(event["type"] == "TRADE_OPENED" for event in runner.session["state"]["events"]))
+        recovery_tasks = list(runner.contract_recovery_tasks.values())
+        for task in recovery_tasks:
+            task.cancel()
+        if recovery_tasks:
+            await asyncio.gather(*recovery_tasks, return_exceptions=True)
 
 
     async def test_contract_updates_are_scheduled_without_blocking_stream_loop(self):
@@ -446,7 +465,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_results[0]["settled_epoch"], 1700000002)
         self.assertNotIn("101", runner.active_contracts)
         self.assertIn("202", runner.active_contracts)
-        self.assertEqual(runner.session["state"]["pl"], 0.31)
+        self.assertAlmostEqual(runner.session["state"]["pl"], 0.31, places=8)
         settled_event = next(
             event for event in runner.session["state"]["events"]
             if event["type"] == "TRADE_SETTLED"
@@ -455,6 +474,114 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runner.active_contract, "202")
         forgotten = [item.get("forget") for item in runner.connection.requests if item.get("forget")]
         self.assertEqual(forgotten, ["subscription-101"])
+
+
+    async def test_expiry_and_sale_flags_finalize_contract_without_premature_financial_update(self):
+        async def make_runner(contract_id):
+            runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+            runner.session = {
+                "runner_id": f"runner-terminal-{contract_id}",
+                "client_id": f"client-terminal-{contract_id}",
+                "symbol": "R_10",
+                "state": {},
+            }
+            runner.session["state"] = runner.state_defaults()
+            runner.config = {"max_loss": 35.0, "max_martingale_levels": 5}
+            runner.desired_state = "RUNNING"
+            runner.active_contracts[str(contract_id)] = {
+                "direction": "EVEN",
+                "type": "DIGITEVEN",
+                "amount": 0.35,
+                "symbol": "R_10",
+                "forecastId": f"forecast-{contract_id}",
+                "predictionEpoch": 1700000000,
+                "purchaseEpoch": 1700000000,
+                "subscriptionId": f"contract-subscription-{contract_id}",
+                "subscriptionSource": "proposal_open_contract",
+            }
+            runner._sync_active_contract_state()
+
+            class TrackingConnection:
+                def __init__(self):
+                    self.requests = []
+
+                async def request(self, payload, timeout=15.0):
+                    self.requests.append(dict(payload))
+                    return {"msg_type": "forget"}
+
+            runner.connection = TrackingConnection()
+            results = []
+
+            async def fake_api_post(path, payload, *, internal=False):
+                if path == "/api/neural/trade_result":
+                    results.append(dict(payload))
+                    return {"operation_prequential": {"status": "SAVED", "samples": 1}}
+                if path == "/api/runner/internal/update":
+                    state = payload.get("state", {})
+                    return {
+                        "persisted_event_seq": state.get("eventSeq", 0),
+                        "persisted_telemetry_seq": state.get("persistedTelemetrySeq", 0),
+                    }
+                raise AssertionError("Rota inesperada: " + path)
+
+            runner.api_post = fake_api_post
+            return runner, results
+
+        expired_runner, expired_results = await make_runner(900002)
+        await expired_runner.handle_contract({
+            "contract_id": 900002,
+            "status": "open",
+            "is_expired": 1,
+            "is_sold": 0,
+            "profit": "0.31",
+            "buy_price": "0.35",
+            "entry_spot_time": 1700000000,
+            "exit_spot_time": 1700000001,
+        })
+        self.assertEqual(len(expired_results), 1)
+        self.assertAlmostEqual(expired_results[0]["profit"], 0.31, places=8)
+        self.assertAlmostEqual(expired_runner.session["state"]["pl"], 0.31, places=8)
+        self.assertNotIn("900002", expired_runner.active_contracts)
+        self.assertIn({"forget": "contract-subscription-900002"}, expired_runner.connection.requests)
+
+        sold_runner, sold_results = await make_runner(900003)
+        await sold_runner.handle_contract({
+            "contract_id": 900003,
+            "status": "open",
+            "is_expired": 0,
+            "is_sold": 1,
+            "profit": "0",
+            "buy_price": "0.35",
+            "sell_price": "0.66",
+            "sell_time": 1700000002,
+            "entry_spot_time": 1700000000,
+        })
+        self.assertEqual(len(sold_results), 1)
+        self.assertAlmostEqual(sold_results[0]["profit"], 0.31, places=8)
+        self.assertAlmostEqual(sold_runner.session["state"]["pl"], 0.31, places=8)
+        self.assertNotIn("900003", sold_runner.active_contracts)
+        self.assertIn({"forget": "contract-subscription-900003"}, sold_runner.connection.requests)
+
+        review_runner, review_results = await make_runner(900004)
+        original_step = review_runner.session["state"]["martingaleStep"]
+        scheduled_reviews = []
+        review_runner._schedule_contract_reconciliation = lambda contract_id, **kwargs: scheduled_reviews.append(str(contract_id))
+        await review_runner.handle_contract({
+            "contract_id": 900004,
+            "status": "open",
+            "is_expired": 1,
+            "is_sold": 0,
+            "profit": None,
+            "buy_price": "0.35",
+        })
+        self.assertEqual(review_results, [])
+        self.assertEqual(review_runner.session["state"]["pl"], 0.0)
+        self.assertEqual(review_runner.session["state"]["martingaleStep"], original_step)
+        self.assertIn("900004", review_runner.active_contracts)
+        self.assertIn("900004", review_runner.settlement_retry_contracts)
+        self.assertEqual(review_runner.runtime_status(), "SETTLEMENT_REVIEW")
+        self.assertEqual(scheduled_reviews, ["900004"])
+        self.assertFalse(any(item.get("forget") for item in review_runner.connection.requests))
 
 
 class ServerRunnerTests(unittest.TestCase):
@@ -690,6 +817,35 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(forgotten, ["old-subscription"])
         self.assertFalse(any(item.get("subscribe") == 1 for item in sent if item.get("proposal_open_contract") == 1))
         self.assertEqual(runner.runtime_status(), "RUNNING")
+
+    async def test_portfolio_listed_open_contract_reconciles_without_status_name_error(self):
+        runner = await self._runner_with_contract("open", True)
+        runner._schedule_contract_reconciliation("900001", immediate=True)
+        first_reconciliation = runner.contract_recovery_tasks["900001"]
+        await asyncio.wait_for(first_reconciliation, timeout=2.0)
+
+        self.assertTrue(first_reconciliation.done())
+        self.assertIsNone(first_reconciliation.exception())
+        self.assertIn("900001", runner.active_contracts)
+        self.assertFalse(runner.active_contracts["900001"].get("portfolioReviewPending"))
+        self.assertEqual(runner.runtime_status(), "CONTRACT_OPEN")
+        self.assertIn(
+            {"proposal_open_contract": 1, "contract_id": 900001},
+            [
+                {key: value for key, value in item.items() if key != "req_id"}
+                for item in runner.connection.requests
+                if item.get("proposal_open_contract") == 1
+            ],
+        )
+
+        # The 15-second watchdog must be left scheduled once for an open position,
+        # but it must not keep this unit test's isolated event loop alive.
+        follow_up = runner.contract_recovery_tasks.get("900001")
+        self.assertIsNotNone(follow_up)
+        self.assertFalse(follow_up.done())
+        follow_up.cancel()
+        await asyncio.gather(follow_up, return_exceptions=True)
+        self.assertNotIn("900001", runner.contract_recovery_tasks)
 
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
         runner = await self._runner_with_contract("open", False)
