@@ -35,10 +35,11 @@ class DerivApiRateLimitFrontendTests(unittest.TestCase):
         )
 
     def test_open_contract_uses_one_guarded_subscription_helper(self):
-        self.assertEqual(
-            len(re.findall(r"proposal_open_contract\s*:", FRONTEND)),
-            1,
+        subscription_requests = re.findall(
+            r"send\(\{proposal_open_contract\s*:\s*1,\s*contract_id\s*:\s*Number\(contractId\),\s*subscribe\s*:\s*1",
+            FRONTEND,
         )
+        self.assertEqual(len(subscription_requests), 1)
         start = FRONTEND.index("function subscribeActiveContract(){")
         end = FRONTEND.index("function send(obj){", start)
         helper = FRONTEND[start:end]
@@ -46,11 +47,16 @@ class DerivApiRateLimitFrontendTests(unittest.TestCase):
         self.assertIn("state.contractSubscribePendingForId===contractId", helper)
         self.assertIn("Date.now()<state.rateLimitUntil", helper)
         self.assertIn("subscribe:1", helper)
+        status_start = FRONTEND.index("function requestContractStatusSnapshot(")
+        status_end = FRONTEND.index("function subscribeActiveContract(", status_start)
+        status_snapshot = FRONTEND[status_start:status_end]
+        self.assertIn("send({proposal_open_contract:1,contract_id:Number(id),req_id:requestId})", status_snapshot)
+        self.assertNotIn("subscribe:1", status_snapshot)
 
     def test_rate_limit_uses_exponential_backoff_and_retries_contract_stream(self):
         self.assertIn("DERIV_RATE_LIMIT_MAX_BACKOFF_MS=300000", FRONTEND)
         self.assertIn("DERIV_RATE_LIMIT_MAX_BACKOFF_MS,delay*2", FRONTEND)
-        self.assertIn("scheduleContractSubscriptionRetry(retryDelay)", FRONTEND)
+        self.assertIn("scheduleContractSubscriptionRetry(retryDelay||5000)", FRONTEND)
 
     def test_contract_subscription_is_released_after_settlement(self):
         self.assertIn("send({forget:state.contractSubscriptionId", FRONTEND)

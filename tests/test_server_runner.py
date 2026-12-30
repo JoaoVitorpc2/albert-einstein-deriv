@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import sys
 import time
@@ -585,6 +586,139 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timing["persistence_ms"], 4.0)
         self.assertGreaterEqual(timing["api_round_trip_ms"], 0.0)
         self.assertEqual(runner.session["state"]["lastTickTelemetry"]["forecast_id"], "forecast-telemetry-1")
+
+
+class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def _runner_with_contract(self, status, portfolio_has_contract):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-contract-recovery-test",
+            "client_id": "client-contract-recovery-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {"max_loss": 35.0, "max_martingale_levels": 5}
+        runner.desired_state = "RUNNING"
+        runner.active_contracts["900001"] = {
+            "direction": "EVEN",
+            "type": "DIGITEVEN",
+            "amount": 0.35,
+            "symbol": "R_10",
+            "forecastId": "forecast-900001",
+            "predictionEpoch": 1700000000,
+            "purchaseEpoch": 1700000000,
+            "proposalSpotEpoch": 1700000000,
+            "derivTickId": "R_10:1700000000",
+            "contextKey": "recovery-test",
+            "subscriptionId": "old-subscription",
+        }
+        runner._sync_active_contract_state()
+
+        class FakeRecoveryConnection:
+            def __init__(self):
+                self.requests = []
+
+            async def request(self, payload, timeout=15.0):
+                self.requests.append(dict(payload))
+                if payload.get("portfolio") == 1:
+                    rows = [{"contract_id": 900001}] if portfolio_has_contract else []
+                    return {"msg_type": "portfolio", "portfolio": {"contracts": rows}}
+                if payload.get("proposal_open_contract") == 1:
+                    contract = {
+                        "contract_id": 900001,
+                        "status": status,
+                        "profit": "0.31" if status == "won" else "0",
+                        "buy_price": "0.35",
+                        "sell_price": None,
+                        "entry_spot_time": 1700000001,
+                        "exit_spot_time": 1700000002 if status == "won" else None,
+                    }
+                    response = {
+                        "msg_type": "proposal_open_contract",
+                        "proposal_open_contract": contract,
+                    }
+                    if payload.get("subscribe") == 1:
+                        response["subscription"] = {"id": "restored-subscription"}
+                    return response
+                return {"msg_type": "forget"}
+
+        runner.connection = FakeRecoveryConnection()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            if path == "/api/neural/trade_result":
+                return {"operation_prequential": {"status": "SAVED", "samples": 1}}
+            if path == "/api/runner/internal/update":
+                state = payload.get("state", {})
+                return {
+                    "persisted_event_seq": state.get("eventSeq", 0),
+                    "persisted_telemetry_seq": state.get("persistedTelemetrySeq", 0),
+                }
+            raise AssertionError("Rota inesperada: " + path)
+
+        runner.api_post = fake_api_post
+        return runner
+
+    async def test_portfolio_missing_contract_plus_terminal_snapshot_releases_stale_active_state(self):
+        runner = await self._runner_with_contract("won", False)
+        runner._schedule_contract_reconciliation("900001", immediate=True)
+        recovery = runner.contract_recovery_tasks["900001"]
+        await asyncio.wait_for(recovery, timeout=2.0)
+        self.assertFalse(recovery.cancelled(), "A reconciliação não pode cancelar a si mesma durante a liquidação.")
+        await asyncio.sleep(0)
+        settlement_tasks = list(runner.settlement_tasks.values())
+        if settlement_tasks:
+            await asyncio.wait_for(asyncio.gather(*settlement_tasks), timeout=2.0)
+
+        sent = runner.connection.requests
+        self.assertTrue(any(item.get("portfolio") == 1 for item in sent))
+        self.assertTrue(any(item.get("proposal_open_contract") == 1 for item in sent))
+        recovery_source = inspect.getsource(DemoRunner._schedule_contract_reconciliation)
+        self.assertIn("await asyncio.shield(settlement_task)", recovery_source)
+        self.assertIn("if contract_id in self.active_contracts", recovery_source)
+        self.assertNotIn("900001", runner.active_contracts)
+        self.assertIn("900001", runner.session["state"]["settledIds"])
+        self.assertEqual(runner.runtime_status(), "RUNNING")
+
+    async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
+        runner = await self._runner_with_contract("open", False)
+        runner._schedule_contract_reconciliation("900001", immediate=True)
+        recovery = runner.contract_recovery_tasks["900001"]
+        await asyncio.wait_for(recovery, timeout=2.0)
+
+        self.assertIn("900001", runner.active_contracts)
+        self.assertEqual(
+            runner.active_contracts["900001"]["subscriptionId"],
+            "old-subscription",
+        )
+        one_shot = next(
+            item for item in runner.connection.requests
+            if item.get("proposal_open_contract") == 1
+        )
+        self.assertNotIn("subscribe", one_shot)
+        self.assertEqual(runner.runtime_status(), "CONTRACT_OPEN")
+        self.assertFalse(runner.settlement_retry_contracts)
+        for task in list(runner.contract_recovery_tasks.values()):
+            task.cancel()
+
+    async def test_worker_tick_transport_retry_uses_the_same_payload_and_validates_duplicate_identity(self):
+        source = inspect.getsource(DemoRunner.handle_tick)
+        self.assertIn("retry_delays = (0.25, 0.6, 1.2)", source)
+        self.assertIn('self.api_post("/api/neural/tick", neural_payload, internal=True)', source)
+        self.assertIn('identity.get("deriv_tick_source") or "") == "worker_live_subscription"', source)
+        self.assertIn('result["duplicate"] = False', source)
+        self.assertIn("forecast is None", source)
+        tick_source = Path(__file__).resolve().parents[1] / "server_runner.py"
+        tick_text = tick_source.read_text(encoding="utf-8")
+        self.assertIn('entry_reason_code = "settlement_persistence_pending"', tick_text)
+        self.assertIn("and not settlement_pending", tick_text)
+
+    async def test_worker_marks_a_failed_contract_stream_for_portfolio_reconciliation(self):
+        source = Path(__file__).resolve().parents[1] / "server_runner.py"
+        text = source.read_text(encoding="utf-8")
+        self.assertIn('if "proposal_open_contract" in echo:', text)
+        self.assertIn("self._schedule_contract_reconciliation(failed_contract_id)", text)
+        self.assertIn('return "SETTLEMENT_REVIEW"', text)
 
 
 class RunnerEventSyncTests(unittest.IsolatedAsyncioTestCase):

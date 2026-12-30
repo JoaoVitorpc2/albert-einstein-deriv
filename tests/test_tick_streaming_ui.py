@@ -15,7 +15,7 @@ class TickStreamingUiTests(unittest.TestCase):
     def test_live_queue_processes_every_tick_individually_without_batch_dropping_forecasts(self):
         self.assertNotIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
         self.assertNotIn("apiPost('/api/neural/tick_batch'", self.queue_processor)
-        self.assertIn('apiPost("/api/neural/tick"', self.queue_processor)
+        self.assertIn("apiPostNeuralTickWithRetry(neuralTickPayload)", self.queue_processor)
         self.assertIn("const tick=state.neuralPendingDigits.shift()", self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralSeq=seq;", self.queue_processor)
@@ -297,6 +297,75 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("const confirmedRows=state.tradeResults.filter", results)
         self.assertIn("PENDING_LOCAL_SAVE", results)
         self.assertIn("Resultado recebido da Deriv", results)
+
+
+    def test_neural_fetch_retries_the_same_tick_and_only_accepts_an_exact_server_replay(self):
+        retry = self.html[
+            self.html.index("function isRetryableNeuralTransportError("):
+            self.html.index("async function loadDemoAccounts(")
+        ]
+        processor = self.queue_processor
+        self.assertIn("apiPost('/api/neural/tick',payload)", retry)
+        self.assertIn("await new Promise(resolve=>setTimeout(resolve,delays[attempt]))", retry)
+        self.assertIn("function isExactNeuralTickReplay(result,payload)", retry)
+        self.assertIn("const forecastMatches=!forecast||Boolean(forecast.forecast_id", retry)
+        for field in ("client_id", "symbol", "seq", "digit", "deriv_epoch", "deriv_tick_id", "deriv_tick_source"):
+            self.assertIn("identity." + field, retry)
+        self.assertIn("apiPostNeuralTickWithRetry(neuralTickPayload)", processor)
+        self.assertIn("isExactNeuralTickReplay(result,neuralTickPayload)", processor)
+        self.assertIn("result={...result,duplicate:false,transport_replay:true}", processor)
+        self.assertIn("Resposta duplicada sem identidade idempotente correspondente", processor)
+
+    def test_contract_stream_errors_trigger_retry_and_portfolio_reconciliation(self):
+        helpers = self.html[
+            self.html.index("function resetContractSubscriptionRetry("):
+            self.html.index("function send(obj){")
+        ]
+        message_start = self.html.index("ws.onmessage=(event)=>{")
+        message_end = self.html.index("\n    };\n    ws.onerror=()=>{", message_start)
+        on_message = self.html[message_start:message_end]
+        portfolio = on_message[
+            on_message.index("if(data.msg_type==='portfolio')"):
+            on_message.index("if(data.msg_type==='statement'")
+        ]
+        contract_updates = on_message[
+            on_message.index("if(data.msg_type==='proposal_open_contract'"):
+        ]
+        self.assertIn("scheduleContractSubscriptionRetry(retryDelay||5000)", on_message)
+        self.assertIn("scheduleContractReconciliation(retryDelay||2000)", on_message)
+        self.assertIn("Math.min(60000,3000*Math.pow(2", helpers)
+        self.assertIn("subscribe:1", helpers)
+        self.assertIn("send({portfolio:1,req_id:requestId})", helpers)
+        self.assertIn("requestContractStatusSnapshot(contractId)", portfolio)
+        self.assertIn("data.portfolio?.contracts", portfolio)
+        status_snapshot = helpers[
+            helpers.index("function requestContractStatusSnapshot("):
+            helpers.index("function subscribeActiveContract(")
+        ]
+        self.assertIn("contract_id:Number(id)", status_snapshot)
+        self.assertNotIn("subscribe:1", status_snapshot)
+        self.assertIn("contractStatusReqId", contract_updates)
+        self.assertIn("const subscriptionConfirmed=Boolean(data.subscription?.id)", contract_updates)
+        self.assertIn("if(subscriptionConfirmed){", contract_updates)
+        self.assertIn("String(responseReqId)===String(state.contractSubscribeReqId)", contract_updates)
+        self.assertIn("isStatusSnapshotResponse", contract_updates)
+        self.assertIn("String(data.proposal_open_contract.contract_id||'')", contract_updates)
+        self.assertNotIn("String(data.proposal_open_contract.contract_id||state.activeContract", contract_updates)
+        self.assertIn("scheduleContractReconciliation(isStatusSnapshotResponse||data.subscription?.id?15000:3000)", contract_updates)
+        settlement_review = self.html[
+            self.html.index("async function handleContract(c){"):
+            self.html.index("function renderAutomationStatus(")
+        ]
+        self.assertIn("settlementReviewPending:true", settlement_review)
+        self.assertIn("LIQUIDAÇÃO EM REVISÃO", settlement_review)
+        trade_gate = self.html[
+            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function handleProposal(data){")
+        ]
+        self.assertIn("settlement-status-review", trade_gate)
+        self.assertIn("a Deriv já informou o encerramento do contrato", trade_gate)
+        self.assertIn("DEMO PROTEGIDA · a Deriv informou encerramento", self.html)
+        self.assertIn("contractReconcileTimer", self.html[self.html.index("function clearConnectionTimers"):self.html.index("async function requestScreenWakeLock")])
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)

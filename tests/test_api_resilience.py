@@ -39,6 +39,15 @@ class ApiResilienceTests(unittest.TestCase):
         self.assertIn("allow_forecast=False", source)
         self.assertIn("tick_result.get(\"new_forecast\")", source)
 
+    def test_neural_tick_route_caches_an_immutable_request_identity_for_transport_replay(self):
+        source = inspect.getsource(main.neural_tick)
+        self.assertIn('"request_identity"', source)
+        self.assertIn('"deriv_tick_id": source_tick_id', source)
+        self.assertIn('"deriv_tick_source": tick_source', source)
+        self.assertIn('session.last_response = copy.deepcopy(result)', source)
+        self.assertIn('"duplicate": bool(result.get("duplicate"))', source)
+        self.assertIn('"request_identity": result.get("request_identity")', source)
+
     def test_health_check_remains_async_and_lightweight(self):
         routes = {
             route.path: route.endpoint
