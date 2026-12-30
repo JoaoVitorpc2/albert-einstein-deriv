@@ -165,6 +165,11 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     is_expired: "1",
     is_sold: "0",
   }), true);
+  assert.equal(context.isContractSettled({
+    status: "open",
+    is_expired: "true",
+    is_sold: "false",
+  }), true);
   assert.equal(context.isContractSettled({ status: "won" }), true);
   assert.equal(context.isContractSettled({ status: "lost" }), true);
   assert.equal(context.isContractSettled({ status: "sold" }), true);
