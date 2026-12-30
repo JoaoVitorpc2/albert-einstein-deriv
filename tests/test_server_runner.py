@@ -686,6 +686,9 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("if contract_id in self.active_contracts", recovery_source)
         self.assertNotIn("900001", runner.active_contracts)
         self.assertIn("900001", runner.session["state"]["settledIds"])
+        forgotten = [item.get("forget") for item in sent if item.get("forget")]
+        self.assertEqual(forgotten, ["old-subscription"])
+        self.assertFalse(any(item.get("subscribe") == 1 for item in sent if item.get("proposal_open_contract") == 1))
         self.assertEqual(runner.runtime_status(), "RUNNING")
 
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
@@ -709,6 +712,24 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runner.settlement_retry_contracts)
         for task in list(runner.contract_recovery_tasks.values()):
             task.cancel()
+
+    async def test_reconnect_invalidates_old_subscription_and_checks_portfolio_before_open(self):
+        reconnect = inspect.getsource(DemoRunner.connect_and_run)
+        initialise = inspect.getsource(DemoRunner.initialise_stream)
+        recovery = inspect.getsource(DemoRunner._schedule_contract_reconciliation)
+        self.assertIn('meta["subscriptionId"] = None', reconnect)
+        self.assertIn('meta["subscriptionSource"] = None', reconnect)
+        self.assertIn('meta["portfolioReviewPending"] = True', reconnect)
+        portfolio_request = initialise.index('self.connection.request({"portfolio": 1}')
+        contract_stream_request = initialise.index('"proposal_open_contract": 1')
+        self.assertLess(portfolio_request, contract_stream_request)
+        self.assertIn('if not listed:', initialise)
+        self.assertIn('"proposal_open_contract": 1', initialise)
+        self.assertIn('"subscribe": 1', initialise)
+        absent_review = recovery[recovery.index('if not listed:'):recovery.index('# Só sai de revisão')]
+        self.assertIn('"proposal_open_contract": 1', absent_review)
+        self.assertNotIn('"subscribe": 1', absent_review)
+        self.assertIn('return "SETTLEMENT_REVIEW"', inspect.getsource(DemoRunner.runtime_status))
 
     async def test_worker_tick_transport_retry_uses_the_same_payload_and_validates_duplicate_identity(self):
         source = inspect.getsource(DemoRunner.handle_tick)
