@@ -520,7 +520,10 @@
     manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
+    contractSubscribeRetryAttempts:0, contractSubscribeRetryForId:null, contractSubscribeReqId:null,
     contractSubscribedForId:null, contractSubscribePendingForId:null,
+    contractReconcileTimer:null, contractPortfolioReqId:null, contractStatusReqId:null,
+    contractReconcileForId:null, contractLastPortfolioCheckAt:0,
     martingaleStorageKey:null, pendingBuyMeta:null, activeContractMeta:null,
     contractSubscriptionId:null, settledContractIds:new Set(), tradedForecastIds:new Set(), openedContractIds:new Set(),
     neuralClientId:null, neuralClientRestoreSymbol:null, neuralSeq:0, neuralQueue:Promise.resolve(), neuralPendingDigits:[], neuralResult:null,
@@ -1349,15 +1352,72 @@
     state.derivRateLimitBackoffMs=DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS;
     state.rateLimitUntil=0;
   }
+  function resetContractSubscriptionRetry(contractId){
+    if(state.contractSubscribeRetryForId&&String(state.contractSubscribeRetryForId)!==String(contractId))return;
+    state.contractSubscribeRetryForId=String(contractId||'');
+    state.contractSubscribeRetryAttempts=0;
+    if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
+  }
   function scheduleContractSubscriptionRetry(delayMs){
     if(!state.activeContract||state.contractSubscribeRetryTimer||state.manualDisconnect||state.mode!=='demo')return;
     const contractId=String(state.activeContract);
-    const delay=Math.max(1000,Number(delayMs)||Math.max(DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS,state.rateLimitUntil-Date.now()));
+    if(state.contractSubscribeRetryForId!==contractId){
+      state.contractSubscribeRetryForId=contractId;
+      state.contractSubscribeRetryAttempts=0;
+    }
+    state.contractSubscribeRetryAttempts+=1;
+    const exponentialDelay=Math.min(60000,3000*Math.pow(2,Math.min(state.contractSubscribeRetryAttempts-1,5)));
+    const requested=Number(delayMs);
+    const rateLimitDelay=Math.max(0,state.rateLimitUntil-Date.now());
+    const delay=Math.max(1000,Number.isFinite(requested)&&requested>0?requested:0,exponentialDelay,rateLimitDelay);
     state.contractSubscribeRetryTimer=setTimeout(()=>{
       state.contractSubscribeRetryTimer=null;
       if(String(state.activeContract||'')!==contractId||state.mode!=='demo'||state.manualDisconnect)return;
+      state.contractSubscribePendingForId=null;
+      state.contractSubscribeReqId=null;
+      state.contractSubscriptionId=null;
+      state.contractSubscribedForId=null;
       subscribeActiveContract();
+      scheduleContractReconciliation(2500);
     },delay);
+  }
+  function scheduleContractReconciliation(delayMs=15000){
+    if(!state.activeContract||state.mode!=='demo'||state.manualDisconnect||state.contractReconcileTimer)return;
+    const contractId=String(state.activeContract);
+    const delay=Math.max(1000,Number(delayMs)||15000);
+    state.contractReconcileTimer=setTimeout(()=>{
+      state.contractReconcileTimer=null;
+      if(String(state.activeContract||'')!==contractId||state.mode!=='demo'||state.manualDisconnect)return;
+      requestActiveContractReconciliation();
+    },delay);
+  }
+  function requestActiveContractReconciliation(){
+    const contractId=String(state.activeContract||'');
+    if(!contractId||state.mode!=='demo'||!state.ws||state.ws.readyState!==WebSocket.OPEN)return false;
+    if(state.contractPortfolioReqId!==null||state.contractStatusReqId!==null)return false;
+    state.contractReconcileForId=contractId;
+    const requestId=nextId();
+    state.contractPortfolioReqId=requestId;
+    if(!send({portfolio:1,req_id:requestId})){
+      state.contractPortfolioReqId=null;
+      state.contractReconcileForId=null;
+      scheduleContractReconciliation(Math.max(5000,nextDerivTradeSlotDelay()));
+      return false;
+    }
+    return true;
+  }
+  function requestContractStatusSnapshot(contractId){
+    const id=String(contractId||'');
+    if(!id||String(state.activeContract||'')!==id||state.contractStatusReqId!==null)return false;
+    const requestId=nextId();
+    state.contractStatusReqId=requestId;
+    if(!send({proposal_open_contract:1,contract_id:Number(id),req_id:requestId})){
+      state.contractStatusReqId=null;
+      scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
+      scheduleContractReconciliation(Math.max(5000,nextDerivTradeSlotDelay()));
+      return false;
+    }
+    return true;
   }
   function subscribeActiveContract(){
     const contractId=String(state.activeContract||'');
@@ -1366,15 +1426,36 @@
       scheduleContractSubscriptionRetry(state.rateLimitUntil-Date.now());
       return false;
     }
-    if(state.contractSubscribedForId===contractId&&state.contractSubscriptionId)return true;
+    if(state.contractSubscribedForId===contractId&&state.contractSubscriptionId){
+      scheduleContractReconciliation(15000);
+      return true;
+    }
     if(state.contractSubscribePendingForId===contractId)return true;
     state.contractSubscribePendingForId=contractId;
-    const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:nextId()});
+    const requestId=nextId();
+    state.contractSubscribeReqId=requestId;
+    const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId});
     if(!sent){
       state.contractSubscribePendingForId=null;
+      state.contractSubscribeReqId=null;
       scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
       return false;
     }
+    // A solicitação de assinatura precisa devolver o primeiro snapshot. Se esse
+    // ACK não chegar, libera o estado pendente e tenta reconstruir a assinatura.
+    if(state.contractSubscribeRetryTimer)clearTimeout(state.contractSubscribeRetryTimer);
+    state.contractSubscribeRetryTimer=setTimeout(()=>{
+      state.contractSubscribeRetryTimer=null;
+      if(String(state.activeContract||'')!==contractId||state.mode!=='demo'||state.manualDisconnect)return;
+      if(state.contractSubscribePendingForId===contractId){
+        state.contractSubscribePendingForId=null;
+        state.contractSubscribeReqId=null;
+        state.contractSubscriptionId=null;
+        state.contractSubscribedForId=null;
+        scheduleContractSubscriptionRetry();
+      }
+    },8000);
+    scheduleContractReconciliation(15000);
     return true;
   }
   function send(obj){
@@ -1407,6 +1488,7 @@
     if(state.staleTimer){clearInterval(state.staleTimer);state.staleTimer=null;}
     if(state.reconnectTimer){clearTimeout(state.reconnectTimer);state.reconnectTimer=null;}
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
+    if(state.contractReconcileTimer){clearTimeout(state.contractReconcileTimer);state.contractReconcileTimer=null;}
   }
   async function requestScreenWakeLock(){
     if(!('wakeLock' in navigator)||state.mode!=='demo'||!state.auto||document.visibilityState!=='visible')return;
@@ -2873,38 +2955,44 @@
         }
         const seq=state.neuralSeq+1;
         const requestStarted=performance.now();
+        const neuralTickPayload={
+          client_id:state.neuralClientId,symbol,seq,digit,
+          deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
+          deriv_tick_interval_ms:derivTickIntervalMs,
+          tick_received_at:tickClock.tick_received_at??null,
+          tick_received_monotonic_ms:tickReceivedMonotonic,
+          tick_received_monotonic_source:'performance.now',
+          deriv_server_time:tickClock.deriv_server_time??null,
+          deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
+          tick_age_ms:tickClock.tick_age_ms??null,
+          local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
+          clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
+          clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
+          neural_queue_delay_ms:neuralQueueDelayMs
+        };
         let result;
         try{
-          result=await apiPost("/api/neural/tick",{
-            client_id:state.neuralClientId,symbol,seq,digit,
-            deriv_epoch:derivEpoch,deriv_tick_id:tickIdentity,deriv_tick_source:tickSource,
-            deriv_tick_interval_ms:derivTickIntervalMs,
-            tick_received_at:tickClock.tick_received_at??null,
-            tick_received_monotonic_ms:tickReceivedMonotonic,
-            tick_received_monotonic_source:'performance.now',
-            deriv_server_time:tickClock.deriv_server_time??null,
-            deriv_server_time_at_tick:tickClock.deriv_server_time_at_tick??null,
-            tick_age_ms:tickClock.tick_age_ms??null,
-            local_clock_offset_ms:tickClock.local_clock_offset_ms??null,
-            clock_sync_rtt_ms:tickClock.clock_sync_rtt_ms??null,
-            clock_sync_uncertainty_ms:tickClock.clock_sync_uncertainty_ms??null,
-            neural_queue_delay_ms:neuralQueueDelayMs
-          });
+          result=await apiPostNeuralTickWithRetry(neuralTickPayload);
         }catch(error){
           updateLocalTickAudit(
             {derivTickId:tickIdentity,derivEpoch,seq,digit,derivTickIntervalMs,tickClock},
             'FALHA NO PROCESSAMENTO',
-            'API neural não respondeu: '+String(error&&error.message||error),
+            'API neural não respondeu após tentativas limitadas: '+String(error&&error.message||error),
             'warn'
           );
           throw error;
         }
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         if(result.duplicate){
-          state.neuralBlocked=true;
-          state.neuralPendingDigits=[];
-          beginNeuralRecovery(new Error("Resposta duplicada ou fora de sequência."),generation,symbol);
-          return;
+          if(isExactNeuralTickReplay(result,neuralTickPayload)){
+            result={...result,duplicate:false,transport_replay:true};
+            addLog('Resposta recuperada para o mesmo tick '+tickIdentity+'. O servidor confirmou a mesma sequência/forecast_id; nenhum tick foi processado duas vezes.','info');
+          }else{
+            state.neuralBlocked=true;
+            state.neuralPendingDigits=[];
+            beginNeuralRecovery(new Error("Resposta duplicada sem identidade idempotente correspondente."),generation,symbol);
+            return;
+          }
         }
         state.neuralSeq=seq;
         if(result.cadence_valid!==true){
@@ -3452,6 +3540,8 @@
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     clearConnectionTimers();
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+    state.contractSubscribeReqId=null;state.contractPortfolioReqId=null;state.contractStatusReqId=null;state.contractReconcileForId=null;
+    state.contractSubscribeRetryForId=null;state.contractSubscribeRetryAttempts=0;state.contractLastPortfolioCheckAt=0;
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
@@ -3484,7 +3574,10 @@
       startConnectionKeepalive(ws);
       requestDerivTimeSync();
       requestFeed();
-      if(mode==='demo'&&state.activeContract)subscribeActiveContract();
+      if(mode==='demo'&&state.activeContract){
+        subscribeActiveContract();
+        scheduleContractReconciliation(2500);
+      }
       if(mode==='demo'&&state.pendingBuyMeta)setTimeout(()=>{if(state.ws===ws)reconcilePendingBuyStatement(ws);},1000);
     };
     ws.onmessage=(event)=>{
@@ -3508,15 +3601,33 @@
           return;
         }
         const isRateLimited=/rate.?limit|too many|frequenc|limite de chamadas/i.test(errorContext);
-        const isContractStreamError=/proposal_open_contract/i.test(errorContext);
+        const isContractStreamError=/proposal_open_contract/i.test(errorContext)
+          ||(state.contractSubscribeReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractSubscribeReqId));
         let retryDelay=0;
         if(isRateLimited){
           retryDelay=registerDerivRateLimit();
           addLog('Limite da Deriv atingido. Novas entradas pausadas por '+Math.ceil(retryDelay/1000)+' s; o intervalo aumenta se o limite voltar a ser atingido.','warn');
         }
+        if(state.contractPortfolioReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractPortfolioReqId)){
+          state.contractPortfolioReqId=null;
+          state.contractReconcileForId=null;
+          addLog('A consulta da carteira DEMO falhou; o contrato não será removido por ausência de resposta. Nova reconciliação será tentada.','warn');
+          scheduleContractReconciliation(retryDelay||5000);
+          updateResetPLButton();
+          return;
+        }
+        if(state.contractStatusReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractStatusReqId)){
+          state.contractStatusReqId=null;
+          addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
+          scheduleContractSubscriptionRetry(retryDelay||5000);
+          scheduleContractReconciliation(retryDelay||5000);
+          updateResetPLButton();
+          return;
+        }
         if(isContractStreamError&&state.activeContract){
-          state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
-          if(isRateLimited)scheduleContractSubscriptionRetry(retryDelay);
+          state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
+          scheduleContractSubscriptionRetry(retryDelay||5000);
+          scheduleContractReconciliation(retryDelay||2000);
         }
         const matchesProposalError=Boolean(state.pendingProposal&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingProposal.proposalReqId));
         const matchesBuyError=Boolean(state.pendingBuyMeta&&(
@@ -3640,6 +3751,36 @@
         }
         return;
       }
+      if(data.msg_type==='portfolio'){
+        const responseReqId=data.req_id??data.echo_req?.req_id;
+        if(state.contractPortfolioReqId===null||responseReqId===undefined||String(responseReqId)!==String(state.contractPortfolioReqId))return;
+        const contractId=String(state.contractReconcileForId||state.activeContract||'');
+        state.contractPortfolioReqId=null;
+        if(!contractId||String(state.activeContract||'')!==contractId){
+          state.contractReconcileForId=null;
+          return;
+        }
+        const contracts=Array.isArray(data.portfolio?.contracts)?data.portfolio.contracts:null;
+        if(!contracts){
+          state.contractReconcileForId=null;
+          addLog('A Deriv respondeu à carteira sem uma lista válida de posições; o contrato continua protegido e será consultado novamente.','warn');
+          scheduleContractReconciliation(5000);
+          return;
+        }
+        state.contractLastPortfolioCheckAt=Date.now();
+        const listed=contracts.some(item=>String(item?.contract_id||'')===contractId);
+        if(listed){
+          state.contractReconcileForId=null;
+          if(state.contractSubscribedForId!==contractId||!state.contractSubscriptionId){
+            subscribeActiveContract();
+          }
+          scheduleContractReconciliation(15000);
+        }else{
+          addLog('A carteira DEMO não lista o contrato '+contractId+'. Consultando o estado individual na Deriv antes de liberar qualquer nova entrada.','warn');
+          requestContractStatusSnapshot(contractId);
+        }
+        return;
+      }
       if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id??data.echo_req?.req_id)===String(state.pendingBuyMeta.statementReqId)){
         handlePendingBuyStatement(data);return;
       }
@@ -3660,13 +3801,27 @@
       }
       if(data.msg_type==='buy'){handleBuy(data);return;}
       if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){
-        const contractId=String(data.proposal_open_contract.contract_id||state.activeContract||'');
+        const contractId=String(data.proposal_open_contract.contract_id||'');
+        const responseReqId=data.req_id??data.echo_req?.req_id;
+        if(!contractId||contractId!==String(state.activeContract||'')){
+          addLog('Atualização de contrato ignorada: contract_id ausente ou diferente da posição DEMO atualmente conciliada.','warn');
+          return;
+        }
+        if(state.contractStatusReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractStatusReqId)){
+          state.contractStatusReqId=null;
+          state.contractReconcileForId=null;
+        }
         state.contractSubscribePendingForId=null;
+        state.contractSubscribeReqId=null;
+        if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
         if(data.subscription?.id){
           state.contractSubscriptionId=data.subscription.id;
           state.contractSubscribedForId=contractId;
+          resetContractSubscriptionRetry(contractId);
           resetDerivRateLimitBackoff();
         }
+        const terminal=isContractSettled(data.proposal_open_contract);
+        if(!terminal)scheduleContractReconciliation(data.subscription?.id?15000:3000);
         handleContract(data.proposal_open_contract).catch(error=>{
           pauseBot('Falha inesperada ao proteger a liquidação financeira.');
           addLog('Erro ao processar a liquidação do contrato: '+String(error&&error.message||error),'warn');
@@ -3714,6 +3869,37 @@
       throw error;
     }
     return data;
+  }
+  function isRetryableNeuralTransportError(error){
+    const status=Number(error?.status)||0;
+    if(status)return status>=500||[408,425,429].includes(status);
+    return error?.name==='TypeError'||/failed to fetch|networkerror|load failed|fetch failed|network request failed/i.test(String(error?.message||error||''));
+  }
+  async function apiPostNeuralTickWithRetry(payload){
+    const delays=[250,600,1200];
+    for(let attempt=0;;attempt++){
+      try{
+        return await apiPost('/api/neural/tick',payload);
+      }catch(error){
+        if(attempt>=delays.length||!isRetryableNeuralTransportError(error))throw error;
+        addLog('Falha de transporte no tick neural '+payload.deriv_tick_id+' ('+String(error?.message||error)+'). Repetindo a MESMA sequência e identidade, sem criar outro tick. Tentativa '+(attempt+2)+'/'+(delays.length+1)+'.','warn');
+        await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
+      }
+    }
+  }
+  function isExactNeuralTickReplay(result,payload){
+    const identity=result?.request_identity;
+    const forecast=result?.new_forecast;
+    return Boolean(result?.duplicate===true&&identity&&forecast?.forecast_id
+      &&String(identity.client_id||'')===String(payload.client_id)
+      &&String(identity.symbol||'')===String(payload.symbol)
+      &&Number(identity.seq)===Number(payload.seq)
+      &&Number(identity.digit)===Number(payload.digit)
+      &&Number(identity.deriv_epoch)===Number(payload.deriv_epoch)
+      &&String(identity.deriv_tick_id||'')===String(payload.deriv_tick_id)
+      &&String(identity.deriv_tick_source||'')===String(payload.deriv_tick_source)
+      &&Number(forecast.deriv_epoch)===Number(payload.deriv_epoch)
+      &&String(forecast.deriv_tick_id||'')===String(payload.deriv_tick_id));
   }
   async function loadDemoAccounts(){
     const token=$('apiToken').value.trim(),appId=$('appId').value.trim();
@@ -4656,6 +4842,7 @@
       addLog('A compra foi confirmada pela Deriv. spot_time ficou diferente do tick da previsão e foi registrado como divergência de auditoria; a automação permanece ativa.','warn');
     }
     subscribeActiveContract();
+    scheduleContractReconciliation(10000);
   }
   function buildContractTickAudit(meta,contract){
     const requestedDurationTicks=Number.isSafeInteger(Number(meta?.durationTicks))
@@ -4858,8 +5045,11 @@
     if(state.settledContractIds.has(String(contractId)))return;
     state.settledContractIds.add(String(contractId));
     if(state.contractSubscriptionId)send({forget:state.contractSubscriptionId,req_id:nextId()});
-    state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
+    state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
+    state.contractPortfolioReqId=null;state.contractStatusReqId=null;state.contractReconcileForId=null;
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
+    if(state.contractReconcileTimer){clearTimeout(state.contractReconcileTimer);state.contractReconcileTimer=null;}
+    state.contractSubscribeRetryForId=null;state.contractSubscribeRetryAttempts=0;
 
     const settledMeta=state.activeContractMeta||{};
     const contractTickAudit=settledMeta.contractTickAudit

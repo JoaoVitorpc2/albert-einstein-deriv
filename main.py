@@ -5981,6 +5981,19 @@ def neural_tick(
         result["deriv_tick_id"] = source_tick_id
         result["deriv_epoch"] = payload.deriv_epoch
         result["timestamp_source"] = 'DERIV_LIVE_TICK'
+        # O fingerprint é imutável para a sequência. Se o cliente perder a resposta
+        # HTTP e repetir exatamente o mesmo tick, process_tick devolve este resultado
+        # sem avançar pesos, sequência, forecast ou feedback pela segunda vez.
+        if not result.get("duplicate"):
+            result["request_identity"] = {
+                "client_id": payload.client_id,
+                "symbol": payload.symbol,
+                "seq": payload.seq,
+                "digit": payload.digit,
+                "deriv_epoch": payload.deriv_epoch,
+                "deriv_tick_id": source_tick_id,
+                "deriv_tick_source": tick_source,
+            }
         result["cadence_valid"] = cadence_valid
         result["cadence_interval_ms"] = (
             float(cadence_interval_ms)
@@ -6123,12 +6136,16 @@ def neural_tick(
                 ),
                 "eligible_for_demo_trade": bool(result.get("eligible_for_demo_trade")),
                 "trade_block_reason": str(result.get("trade_block_reason", ""))[:180],
+                "duplicate": bool(result.get("duplicate")),
+                "request_identity": result.get("request_identity"),
                 "server_processing_ms": round(total_ms, 2),
                 "model_processing_ms": round(model_ms, 2),
                 "persistence_ms": round(persistence_ms, 2),
                 "lock_wait_ms": round(lock_wait_ms, 2),
                 "tick_timing": timing,
             }
+            if not result.get("duplicate"):
+                session.last_response = copy.deepcopy(result)
             return JSONResponse(content=compact, headers={"Cache-Control": "no-store"})
 
         persistence = NEURAL.persistence_status()
@@ -6142,6 +6159,8 @@ def neural_tick(
             persistence.get("prediction_history_saved") and persistence.get("model_state_saved")
         ):
             result["persistence_warning"] = "Persistencia incompleta; o sinal em memoria continua valido, mas o historico pode nao sobreviver a uma reinicializacao."
+        if not result.get("duplicate"):
+            session.last_response = copy.deepcopy(result)
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
