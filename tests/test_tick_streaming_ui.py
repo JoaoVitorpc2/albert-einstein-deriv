@@ -12,15 +12,15 @@ class TickStreamingUiTests(unittest.TestCase):
         end = cls.html.index("function queueNeuralTick(tick){", start)
         cls.queue_processor = cls.html[start:end]
 
-    def test_live_queue_batches_stale_context_and_sends_latest_tick_individually(self):
-        self.assertIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
-        self.assertIn("const batchCount=Math.min(30,state.neuralPendingDigits.length-1)", self.queue_processor)
-        self.assertIn("apiPost('/api/neural/tick_batch'", self.queue_processor)
+    def test_live_queue_processes_every_tick_individually_without_batch_dropping_forecasts(self):
+        self.assertNotIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
+        self.assertNotIn("apiPost('/api/neural/tick_batch'", self.queue_processor)
         self.assertIn('apiPost("/api/neural/tick"', self.queue_processor)
         self.assertIn("const tick=state.neuralPendingDigits.shift()", self.queue_processor)
-        self.assertIn("state.neuralSeq=batchLastSeq", self.queue_processor)
+        self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralSeq=seq;", self.queue_processor)
-        self.assertIn("nenhum sinal ou compra retroativa", self.queue_processor)
+        self.assertIn("updateSavedForecastsFromTick(result)", self.queue_processor)
+        self.assertIn("Cada tick ao vivo passa pelo endpoint completo", self.queue_processor)
 
     def test_each_completed_tick_updates_prediction_and_forecast_history(self):
         self.assertIn("updateSavedForecastsFromTick(result)", self.queue_processor)
@@ -28,7 +28,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("renderNeuralStats(result)", self.queue_processor)
         self.assertIn("renderNeuralModules(result)", self.queue_processor)
 
-    def test_live_predictions_require_exact_deriv_epoch_spacing_and_discarded_ticks_stay_hidden(self):
+    def test_live_predictions_keep_deriv_cadence_and_show_stale_forecasts_as_non_executable(self):
         self.assertIn("deriv_epoch:derivEpoch", self.queue_processor)
         self.assertIn("deriv_tick_interval_ms:derivTickIntervalMs", self.queue_processor)
         self.assertIn("if(result.cadence_valid!==true)", self.queue_processor)
@@ -36,6 +36,11 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.neuralResult=null", self.queue_processor)
         self.assertIn("tickIdentity,tickSource:'live_subscription'", self.html)
         self.assertIn("tickSource!=='live_subscription'", self.queue_processor)
+        self.assertIn("latestCreatedForecast.execution_status='DISCARDED_LATE_SIGNAL'", self.queue_processor)
+        self.assertNotIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", self.queue_processor)
+        render = self.html[self.html.index("function renderSavedForecasts(items,total,persistence){"):self.html.index("function applyNeuralSnapshot(")]
+        self.assertIn("executionNote=item.execution_status==='DISCARDED_LATE_SIGNAL'", render)
+        self.assertIn("NÃO OPERÁVEL", render)
         self.assertIn("const historyEpoch=Number(times[times.length-1])", self.html)
         self.assertIn("state.lastDerivEpoch=Number.isSafeInteger(historyEpoch)&&historyEpoch>0?historyEpoch:null", self.html)
         self.assertIn("state.lastDerivEpoch=null", self.html)
@@ -271,6 +276,27 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertNotIn("albertEinsteinRunnerEventSeq:", self.html)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", self.html)
         self.assertIn("setInterval(()=>pollServerRunner(false),5000)", self.html)
+
+    def test_received_tick_audit_uses_identity_until_neural_sequence_is_known(self):
+        audit = self.html[self.html.index("function updateLocalTickAudit("):self.html.index("function tradeResultsStorageKey(")]
+        self.assertIn("const seq=Number(signal.seq);", audit)
+        self.assertIn("const seqLabel=Number.isSafeInteger(seq)&&seq>0?'#'+seq:identity;", audit)
+        self.assertNotIn("signal.seq||state.neuralSeq", audit)
+        self.assertIn("updateLocalTickAudit(candidatePrediction,'PREVISÃO PRONTA'", self.queue_processor)
+
+    def test_terminal_contract_result_is_visible_before_local_protection_and_confirmed_totals_exclude_pending(self):
+        handle = self.html[self.html.index("async function handleContract(c){"):self.html.index("function renderAutomationStatus(")]
+        provisional = handle.index("protection_status:'PENDING_LOCAL_SAVE'")
+        durable_write = handle.index("await recordDemoTradeOutcome(settledMeta,contractId,profit)")
+        self.assertLess(provisional, durable_write)
+        self.assertIn("renderTradeResults([...state.tradeResults", handle[:durable_write])
+        self.assertIn("at:immediateSettledEpoch", handle[:durable_write])
+        finalizer = self.html[self.html.index("async function finalizeDemoContractSettlement("):self.html.index("async function handleContract(")]
+        self.assertIn("protection_status:'CONFIRMED'", finalizer)
+        results = self.html[self.html.index("function renderTradeResults(incoming){"):self.html.index("function escapeHtml(")]
+        self.assertIn("const confirmedRows=state.tradeResults.filter", results)
+        self.assertIn("PENDING_LOCAL_SAVE", results)
+        self.assertIn("Resultado recebido da Deriv", results)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
         self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
