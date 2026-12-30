@@ -158,6 +158,16 @@ def finite_number(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+def deriv_contract_is_terminal(contract: dict[str, Any]) -> bool:
+    """Deriv contract completion: terminal status or explicit sold/expired flags."""
+    status = str(contract.get("status") or "").strip().lower()
+    return (
+        status in {"won", "lost", "sold", "cancelled"}
+        or finite_number(contract.get("is_expired")) == 1
+        or finite_number(contract.get("is_sold")) == 1
+    )
+
+
 def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
     value = finite_number(quote)
     precision = finite_number(pip_size)
@@ -546,8 +556,7 @@ class DemoRunner:
                         return
                     contract = restored.get("proposal_open_contract")
                     if isinstance(contract, dict):
-                        status = str(contract.get("status") or "").strip().lower()
-                        if status in {"won", "lost", "sold", "cancelled"}:
+                        if deriv_contract_is_terminal(contract):
                             self._schedule_contract_update(contract)
                             settlement_task = self.settlement_tasks.get(contract_id)
                             if settlement_task is not None and not settlement_task.done():
@@ -606,8 +615,7 @@ class DemoRunner:
 
                 contract = restored.get("proposal_open_contract")
                 if isinstance(contract, dict):
-                    status = str(contract.get("status") or "").strip().lower()
-                    if status in {"won", "lost", "sold", "cancelled"}:
+                    if deriv_contract_is_terminal(contract):
                         self._schedule_contract_update(contract)
                         settlement_task = self.settlement_tasks.get(contract_id)
                         if settlement_task is not None and not settlement_task.done():
@@ -1452,28 +1460,13 @@ class DemoRunner:
                 event_at=prediction_epoch,
             )
             return
-        if (
-            self.seq != prediction_seq
-            or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
-                != self.latest_received_tick_counter
-            or self.desired_state != "RUNNING"
-        ):
-            reason_code = (
-                "tick_superseded_before_proposal" if self.seq != prediction_seq
-                or int(prediction.get("receiveCounter", self.latest_received_tick_counter))
-                    != self.latest_received_tick_counter
-                else "automation_paused_before_proposal"
-            )
+        if self.desired_state != "RUNNING":
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Entrada não iniciada: " + (
-                    "um tick mais recente chegou antes da cotação."
-                    if reason_code == "tick_superseded_before_proposal"
-                    else "a automação deixou de estar RUNNING."
-                ),
+                "Entrada não iniciada: a automação deixou de estar RUNNING antes da cotação.",
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
-                reason_code=reason_code,
+                reason_code="automation_paused_before_proposal",
                 current_seq=self.seq,
                 receive_counter=int(prediction.get("receiveCounter", 0) or 0),
                 latest_receive_counter=self.latest_received_tick_counter,
@@ -1645,24 +1638,18 @@ class DemoRunner:
             event_at=prediction_epoch,
         )
         await self.update("BUYING")
-        expected_receive_counter = int(
-            prediction.get("receiveCounter", self.latest_received_tick_counter)
-        )
-
         def signal_currentness() -> tuple[bool, str, float | None, float | None]:
             received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
             interval_ms_value = finite_number(prediction.get("tickIntervalMs"))
             if received_monotonic_value is None or interval_ms_value is None or interval_ms_value <= 0:
                 return False, "invalid_tick_clock", None, None
             signal_age_ms = max(0.0, (time.perf_counter() - received_monotonic_value) * 1000.0)
-            execution_window_ms = min(
-                MAX_EXECUTABLE_TICK_AGE_MS,
-                interval_ms_value * EXECUTABLE_TICK_AGE_RATIO,
-            )
+            # The quote is still tied to this exact forecast by Deriv spot_time.
+            # Do not demand that no newer market tick arrived while the network
+            # request was in flight; only reject a genuinely stale source signal.
+            execution_window_ms = MAX_EXECUTABLE_TICK_AGE_MS
             if self.desired_state != "RUNNING":
                 return False, "automation_paused", signal_age_ms, execution_window_ms
-            if self.seq != prediction_seq or expected_receive_counter != self.latest_received_tick_counter:
-                return False, "tick_superseded_before_proposal", signal_age_ms, execution_window_ms
             if signal_age_ms >= execution_window_ms:
                 return False, "tick_expired_before_proposal", signal_age_ms, execution_window_ms
             return True, "current", signal_age_ms, execution_window_ms
@@ -1738,24 +1725,9 @@ class DemoRunner:
                 )
                 await self.update(self.runtime_status())
                 return
-            current_after_proposal, late_reason, age_after_proposal_ms, execution_window_ms = signal_currentness()
-            if not current_after_proposal:
-                pending_requests.pop(str(prediction_seq), None)
-                self.record_event(
-                    "PROPOSAL_DELAYED",
-                    "Cotação recebida tarde; compra cancelada para não executar em um tick posterior.",
-                    seq=prediction_seq,
-                    forecast_id=meta.get("forecastId"),
-                    reason_code=late_reason,
-                    proposal_spot_time=proposal_spot_time,
-                    proposal_latency_ms=round(proposal_latency_ms, 2) if proposal_latency_ms is not None else None,
-                    signal_age_ms=age_after_proposal_ms,
-                    execution_window_ms=execution_window_ms,
-                    timing=meta.get("timing"),
-                    event_at=prediction_epoch,
-                )
-                await self.update(self.runtime_status())
-                return
+            # proposal.spot_time already proves this quote belongs to the forecast tick.
+            # A newer tick may have arrived during the request; that must not invalidate
+            # the already matched proposal or turn every network-latent quote into a miss.
             # Só compra pelo ID da proposta que confirmou o spot_time do tick.
             phase = "buy"
             buy_started_monotonic = time.perf_counter()
@@ -1986,15 +1958,12 @@ class DemoRunner:
             event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
             timing=meta.get("timing"),
         )
-        if purchase_time_missing:
-            self.desired_state = "PAUSED"
-            await self.update(
-                "PAUSED",
-                error=purchase_time_pause_reason,
-                desired_state="PAUSED",
-            )
-        else:
-            await self.update(self.runtime_status())
+        # contract_id confirms the purchase. A missing optional timestamp is an
+        # audit warning, not an uncertain buy and must not permanently stop entries.
+        await self.update(
+            self.runtime_status(),
+            error=purchase_time_pause_reason if purchase_time_missing else None,
+        )
 
         try:
             # Sempre criar a assinatura correta, separada da resposta de buy.
@@ -2069,8 +2038,9 @@ class DemoRunner:
             meta = legacy_meta
             self.active_contracts[contract_id] = meta
         status = str(contract.get("status") or "").strip().lower()
-        # New API: is_expired não basta; status precisa ser terminal.
-        settled = status in {"won", "lost", "sold", "cancelled"}
+        # Deriv can expose terminal state through status and explicit flags.
+        # Financial progress still waits for a confirmed numeric P/L below.
+        settled = deriv_contract_is_terminal(contract)
         if not settled:
             return
         state = self.session["state"]
@@ -2093,7 +2063,7 @@ class DemoRunner:
         if contract_id in self.settling_contracts:
             return
         profit = finite_number(contract.get("profit"))
-        if profit is None and status == "sold":
+        if profit is None and (status == "sold" or finite_number(contract.get("is_sold")) == 1):
             buy_price = finite_number(contract.get("buy_price"))
             sell_price = finite_number(contract.get("sell_price"))
             if buy_price is not None and sell_price is not None:
