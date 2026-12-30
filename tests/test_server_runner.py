@@ -72,12 +72,12 @@ class FakeDerivTradeConnection:
             return {
                 "msg_type": "buy",
                 "buy": buy,
-                "subscription": {"id": "subscription-900001"},
+                "subscription": {"id": "buy-subscription-900001"},
             }
         if payload.get("proposal_open_contract") == 1:
             return {
                 "msg_type": "proposal_open_contract",
-                "subscription": {"id": "subscription-900001"},
+                "subscription": {"id": "contract-subscription-900001"},
                 "proposal_open_contract": {
                     "contract_id": 900001,
                     "status": "open",
@@ -183,11 +183,14 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proposal_calls[0]["underlying_symbol"], "R_10")
         self.assertEqual(len(buy_calls), 1)
         self.assertEqual(buy_calls[0]["price"], 0.35)
-        self.assertEqual(buy_calls[0]["subscribe"], 1)
-        self.assertFalse(any(item.get("proposal_open_contract") == 1 for item in runner.connection.requests))
+        self.assertNotIn("subscribe", buy_calls[0])
+        contract_subscriptions = [item for item in runner.connection.requests if item.get("proposal_open_contract") == 1]
+        self.assertEqual(len(contract_subscriptions), 1)
+        self.assertEqual(contract_subscriptions[0]["subscribe"], 1)
         self.assertIn("900001", runner.active_contracts)
         self.assertEqual(runner.active_contracts["900001"]["predictionEpoch"], 1700000000)
-        self.assertEqual(runner.active_contracts["900001"]["subscriptionId"], "subscription-900001")
+        self.assertEqual(runner.active_contracts["900001"]["subscriptionId"], "contract-subscription-900001")
+        self.assertEqual(runner.active_contracts["900001"]["subscriptionSource"], "proposal_open_contract")
         opened = next(event for event in runner.session["state"]["events"] if event["type"] == "TRADE_OPENED")
         self.assertEqual(opened["at"], 1700000000)
         self.assertTrue(captured_updates)
@@ -396,6 +399,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 "predictionEpoch": 1700000000,
                 "purchaseEpoch": 1700000000,
                 "subscriptionId": "subscription-101",
+                "subscriptionSource": "proposal_open_contract",
                 "forecastId": "forecast-101",
             },
             "202": {
@@ -404,6 +408,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 "predictionEpoch": 1700000002,
                 "purchaseEpoch": 1700000002,
                 "subscriptionId": "subscription-202",
+                "subscriptionSource": "proposal_open_contract",
                 "forecastId": "forecast-202",
             },
         }
@@ -448,6 +453,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(settled_event["at"], 1700000002)
         self.assertEqual(runner.active_contract, "202")
+        forgotten = [item.get("forget") for item in runner.connection.requests if item.get("forget")]
+        self.assertEqual(forgotten, ["subscription-101"])
 
 
 class ServerRunnerTests(unittest.TestCase):
@@ -612,6 +619,7 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "derivTickId": "R_10:1700000000",
             "contextKey": "recovery-test",
             "subscriptionId": "old-subscription",
+            "subscriptionSource": "proposal_open_contract",
         }
         runner._sync_active_contract_state()
 
@@ -696,7 +704,8 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
             if item.get("proposal_open_contract") == 1
         )
         self.assertNotIn("subscribe", one_shot)
-        self.assertEqual(runner.runtime_status(), "CONTRACT_OPEN")
+        self.assertEqual(runner.runtime_status(), "SETTLEMENT_REVIEW")
+        self.assertTrue(runner.active_contracts["900001"]["portfolioReviewPending"])
         self.assertFalse(runner.settlement_retry_contracts)
         for task in list(runner.contract_recovery_tasks.values()):
             task.cancel()
