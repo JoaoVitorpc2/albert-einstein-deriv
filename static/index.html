@@ -3379,9 +3379,16 @@
       previousIdentity:previousLiveTick?.identity??null,
       receivedAt:receivedAtWallMs/1000
     };
+    let contractAuditNeedsPersistence=false;
     for(const contractMeta of [state.pendingProposal,state.pendingBuyMeta,state.activeContractMeta]){
-      recordContractTickObservation(contractMeta,contractTickObservation);
+      const recorded=recordContractTickObservation(contractMeta,contractTickObservation);
+      if(recorded&&(contractMeta===state.pendingBuyMeta||contractMeta===state.activeContractMeta)){
+        contractAuditNeedsPersistence=true;
+      }
     }
+    // Persist only when a new contract tick was added (at most four per deal).
+    // This keeps reconnect recovery durable without polling or extra Deriv requests.
+    if(contractAuditNeedsPersistence)persistMartingaleState();
     let intervalMs=null;
     if(Number.isSafeInteger(state.lastDerivEpoch)){
       intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
