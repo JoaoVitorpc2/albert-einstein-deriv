@@ -4750,24 +4750,32 @@
       received_at:finiteDerivMoney(row?.received_at)
     })).filter(row=>row.epoch!==null);
     const hasTickStream=Array.isArray(contract?.tick_stream)&&contract.tick_stream.length>0;
-    const hasMarketTickInStream=hasTickStream
-      &&contract.tick_stream.some(row=>finiteDerivMoney(row?.tick)!==null);
     const hasAuditTicks=Array.isArray(contract?.audit_details?.all_ticks)
       &&contract.audit_details.all_ticks.length>0;
-    const rawApiTicks=hasMarketTickInStream?contract.tick_stream
-      :hasAuditTicks?contract.audit_details.all_ticks
-      :hasTickStream?contract.tick_stream:[];
-    const tickStreamSource=hasMarketTickInStream?'tick_stream'
-      :hasAuditTicks?'audit_details.all_ticks'
-      :hasTickStream?'tick_stream_boundaries_only':'unavailable';
-    const apiTicks=rawApiTicks.slice(0,12).map(row=>({
+    const normalizeApiTickRows=rows=>Array.isArray(rows)?rows.slice(0,12).map(row=>({
       epoch:positiveDerivEpoch(row?.epoch),
       tick:finiteDerivMoney(row?.tick),
       tick_display_value:typeof row?.tick_display_value==='string'
         ?row.tick_display_value.slice(0,40):null,
       name:typeof row?.name==='string'?row.name.slice(0,40):null,
       flag:typeof row?.flag==='string'?row.flag.slice(0,20):null
-    })).filter(row=>row.epoch!==null);
+    })).filter(row=>row.epoch!==null):[];
+    const apiStreamTicks=hasTickStream?normalizeApiTickRows(contract.tick_stream):[];
+    const apiAuditTicks=hasAuditTicks?normalizeApiTickRows(contract.audit_details.all_ticks):[];
+    const spotMatchCount=rows=>{
+      const marketTicks=rows.filter(row=>row.tick!==null);
+      return [entryEpoch,exitEpoch].filter(epoch=>epoch!==null
+        &&marketTicks.some(row=>row.epoch===epoch)).length;
+    };
+    const apiStreamMatchCount=spotMatchCount(apiStreamTicks);
+    const apiAuditMatchCount=spotMatchCount(apiAuditTicks);
+    const useTickStream=apiStreamMatchCount>=apiAuditMatchCount
+      &&(apiStreamMatchCount>0||(apiAuditTicks.length===0&&apiStreamTicks.length>0));
+    const useAuditTicks=!useTickStream&&apiAuditTicks.length>0;
+    const apiTicks=useTickStream?apiStreamTicks:useAuditTicks?apiAuditTicks:apiStreamTicks;
+    const tickStreamSource=useTickStream?'tick_stream'
+      :useAuditTicks?'audit_details.all_ticks'
+      :hasTickStream?'tick_stream_boundaries_only':'unavailable';
     const entryObservedTickIndex=observedTicks.findIndex(row=>row.epoch===entryEpoch);
     const expiryObservedTickIndex=entryObservedTickIndex>=0
       ?entryObservedTickIndex+requestedDurationTicks:-1;
