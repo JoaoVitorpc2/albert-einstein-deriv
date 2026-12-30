@@ -843,6 +843,7 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(follow_up.done())
         follow_up.cancel()
         await asyncio.gather(follow_up, return_exceptions=True)
+        self.assertNotIn("900001", runner.contract_recovery_tasks)
 
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
         runner = await self._runner_with_contract("open", False)
