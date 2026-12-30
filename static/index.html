@@ -4750,12 +4750,16 @@
       received_at:finiteDerivMoney(row?.received_at)
     })).filter(row=>row.epoch!==null);
     const hasTickStream=Array.isArray(contract?.tick_stream)&&contract.tick_stream.length>0;
+    const hasMarketTickInStream=hasTickStream
+      &&contract.tick_stream.some(row=>finiteDerivMoney(row?.tick)!==null);
     const hasAuditTicks=Array.isArray(contract?.audit_details?.all_ticks)
       &&contract.audit_details.all_ticks.length>0;
-    const rawApiTicks=hasTickStream?contract.tick_stream
-      :hasAuditTicks?contract.audit_details.all_ticks:[];
-    const tickStreamSource=hasTickStream?'tick_stream'
-      :hasAuditTicks?'audit_details.all_ticks':'unavailable';
+    const rawApiTicks=hasMarketTickInStream?contract.tick_stream
+      :hasAuditTicks?contract.audit_details.all_ticks
+      :hasTickStream?contract.tick_stream:[];
+    const tickStreamSource=hasMarketTickInStream?'tick_stream'
+      :hasAuditTicks?'audit_details.all_ticks'
+      :hasTickStream?'tick_stream_boundaries_only':'unavailable';
     const apiTicks=rawApiTicks.slice(0,12).map(row=>({
       epoch:positiveDerivEpoch(row?.epoch),
       tick:finiteDerivMoney(row?.tick),
