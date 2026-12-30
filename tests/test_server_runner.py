@@ -664,6 +664,7 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         runner._schedule_contract_reconciliation("900001", immediate=True)
         recovery = runner.contract_recovery_tasks["900001"]
         await asyncio.wait_for(recovery, timeout=2.0)
+        self.assertFalse(recovery.cancelled(), "A reconciliação não pode cancelar a si mesma durante a liquidação.")
         await asyncio.sleep(0)
         settlement_tasks = list(runner.settlement_tasks.values())
         if settlement_tasks:

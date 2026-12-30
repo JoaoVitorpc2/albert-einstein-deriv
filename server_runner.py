@@ -2092,9 +2092,11 @@ class DemoRunner:
         self.active_contracts.pop(contract_id, None)
         self.settlement_retry_contracts.discard(contract_id)
         self.contract_recovery_attempts.pop(contract_id, None)
-        recovery_task = self.contract_recovery_tasks.pop(contract_id, None)
-        if recovery_task is not None and not recovery_task.done():
-            recovery_task.cancel()
+        # Uma reconciliação pode estar aguardando esta própria tarefa de liquidação.
+        # Retiramos a referência; ela termina naturalmente após observar que o
+        # contrato saiu de active_contracts. Tarefas atrasadas também sairão ao
+        # acordar, sem iniciar outra compra ou reconciliar um ID já encerrado.
+        self.contract_recovery_tasks.pop(contract_id, None)
         self._sync_active_contract_state()
         state["lastSettlementAt"] = settled_epoch or time.time()
         max_loss = abs(float(self.settings().get("max_loss", 35.0)))
