@@ -5230,7 +5230,7 @@
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
     let profit=finiteDerivMoney(c.profit);
-    if(profit===null&&(String(c.status||'').trim().toLowerCase()==='sold'||isApiTrue(c.is_sold))){
+    if(String(c.status||'').trim().toLowerCase()==='sold'||isApiTrue(c.is_sold)){
       const buyPrice=finiteDerivMoney(c.buy_price??state.activeContractMeta?.amount);
       const sellPrice=finiteDerivMoney(c.sell_price);
       if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
