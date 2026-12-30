@@ -157,6 +157,25 @@ def finite_number(value: Any) -> float | None:
         return None
     return parsed if math.isfinite(parsed) else None
 
+def deriv_flag_is_true(value: Any) -> bool:
+    """Normalize boolean/integer flags returned by the Deriv New API."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return math.isfinite(float(value)) and float(value) == 1.0
+    return isinstance(value, str) and value.strip().lower() in {"1", "true"}
+
+
+def is_contract_settled(contract: dict[str, Any]) -> bool:
+    """Recognize a settled contract from status or the New API lifecycle flags."""
+    status = str(contract.get("status") or "").strip().lower()
+    return (
+        status in {"won", "lost", "sold", "cancelled"}
+        or deriv_flag_is_true(contract.get("is_sold"))
+        or deriv_flag_is_true(contract.get("is_expired"))
+    )
+
+
 
 def last_digit_from_quote(quote: Any, pip_size: Any) -> int | None:
     value = finite_number(quote)
@@ -546,8 +565,7 @@ class DemoRunner:
                         return
                     contract = restored.get("proposal_open_contract")
                     if isinstance(contract, dict):
-                        status = str(contract.get("status") or "").strip().lower()
-                        if status in {"won", "lost", "sold", "cancelled"}:
+                        if is_contract_settled(contract):
                             self._schedule_contract_update(contract)
                             settlement_task = self.settlement_tasks.get(contract_id)
                             if settlement_task is not None and not settlement_task.done():
@@ -606,8 +624,7 @@ class DemoRunner:
 
                 contract = restored.get("proposal_open_contract")
                 if isinstance(contract, dict):
-                    status = str(contract.get("status") or "").strip().lower()
-                    if status in {"won", "lost", "sold", "cancelled"}:
+                    if is_contract_settled(contract):
                         self._schedule_contract_update(contract)
                         settlement_task = self.settlement_tasks.get(contract_id)
                         if settlement_task is not None and not settlement_task.done():
@@ -2069,8 +2086,7 @@ class DemoRunner:
             meta = legacy_meta
             self.active_contracts[contract_id] = meta
         status = str(contract.get("status") or "").strip().lower()
-        # New API: is_expired não basta; status precisa ser terminal.
-        settled = status in {"won", "lost", "sold", "cancelled"}
+        settled = is_contract_settled(contract)
         if not settled:
             return
         state = self.session["state"]
@@ -2093,7 +2109,7 @@ class DemoRunner:
         if contract_id in self.settling_contracts:
             return
         profit = finite_number(contract.get("profit"))
-        if profit is None and status == "sold":
+        if profit is None and (status == "sold" or deriv_flag_is_true(contract.get("is_sold"))):
             buy_price = finite_number(contract.get("buy_price"))
             sell_price = finite_number(contract.get("sell_price"))
             if buy_price is not None and sell_price is not None:
