@@ -260,7 +260,9 @@ class DemoRunner:
             body = {}
         if not response.is_success:
             detail = body.get("detail") if isinstance(body, dict) else None
-            raise RunnerError(str(detail or f"API do projeto respondeu HTTP {response.status_code}.")[:240])
+            error = RunnerError(str(detail or f"API do projeto respondeu HTTP {response.status_code}.")[:240])
+            error.status_code = int(response.status_code)
+            raise error
         if not isinstance(body, dict):
             raise RunnerError("A API do projeto retornou uma resposta inválida.")
         return body
@@ -783,11 +785,7 @@ class DemoRunner:
                         self._schedule_contract_reconciliation(contract_id)
             else:
                 self._schedule_contract_reconciliation(contract_id)
-        await self.update(self.runtime_status())
-        await self.update(
-            "PAUSED" if self.desired_state != "RUNNING" else "RUNNING",
-            error=None,
-        )
+        await self.update(self.runtime_status(), error=None)
         log.info("Conexão DEMO ativa para %s / %s.", self.session.get("account_id"), symbol)
 
     def _accept_balance(self, balance: Any) -> None:
@@ -1026,8 +1024,13 @@ class DemoRunner:
                 try:
                     result = await self.api_post("/api/neural/tick", neural_payload, internal=True)
                     break
-                except Exception:
-                    if attempt >= len(retry_delays):
+                except Exception as error:
+                    status_code = int(getattr(error, "status_code", 0) or 0)
+                    retryable = (
+                        isinstance(error, (httpx.TransportError, TimeoutError))
+                        or status_code in {408, 425, 429, 500, 502, 503, 504}
+                    )
+                    if attempt >= len(retry_delays) or not retryable:
                         raise
                     await asyncio.sleep(retry_delays[attempt])
             if not isinstance(result, dict):
@@ -1984,8 +1987,13 @@ class DemoRunner:
                     # Repetimos somente o mesmo resultado confirmado pela Deriv.
                     trade_result = await self.api_post("/api/neural/trade_result", payload)
                     break
-                except Exception:
-                    if attempt >= len(retry_delays):
+                except Exception as error:
+                    status_code = int(getattr(error, "status_code", 0) or 0)
+                    retryable = (
+                        isinstance(error, (httpx.TransportError, TimeoutError))
+                        or status_code in {408, 425, 429, 500, 502, 503, 504}
+                    )
+                    if attempt >= len(retry_delays) or not retryable:
                         raise
                     await asyncio.sleep(retry_delays[attempt])
             if not isinstance(trade_result, dict):

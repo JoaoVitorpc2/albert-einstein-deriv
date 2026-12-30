@@ -340,7 +340,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("requestContractStatusSnapshot(contractId)", portfolio)
         self.assertIn("data.portfolio?.contracts", portfolio)
         self.assertIn("contract_id:Number(id)", helpers)
-        self.assertIn("statusReqId", contract_updates)
+        self.assertIn("contractStatusReqId", contract_updates)
         self.assertIn("String(data.proposal_open_contract.contract_id||'')", contract_updates)
         self.assertNotIn("String(data.proposal_open_contract.contract_id||state.activeContract", contract_updates)
         self.assertIn("scheduleContractReconciliation(15000)", contract_updates)
