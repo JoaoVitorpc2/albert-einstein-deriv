@@ -15,7 +15,7 @@ class TickStreamingUiTests(unittest.TestCase):
     def test_live_queue_processes_every_tick_individually_without_batch_dropping_forecasts(self):
         self.assertNotIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
         self.assertNotIn("apiPost('/api/neural/tick_batch'", self.queue_processor)
-        self.assertIn('apiPost("/api/neural/tick"', self.queue_processor)
+        self.assertIn("apiPostNeuralTickWithRetry(neuralTickPayload)", self.queue_processor)
         self.assertIn("const tick=state.neuralPendingDigits.shift()", self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralSeq=seq;", self.queue_processor)
@@ -321,17 +321,15 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function resetContractSubscriptionRetry("):
             self.html.index("function send(obj){")
         ]
-        on_message = self.html[
-            self.html.index("ws.onmessage=(event)=>{"):
-            self.html.index("ws.onerror=()=>{")
-        ]
+        message_start = self.html.index("ws.onmessage=(event)=>{")
+        message_end = self.html.index("\n    };\n    ws.onerror=()=>{", message_start)
+        on_message = self.html[message_start:message_end]
         portfolio = on_message[
             on_message.index("if(data.msg_type==='portfolio')"):
             on_message.index("if(data.msg_type==='statement'")
         ]
         contract_updates = on_message[
             on_message.index("if(data.msg_type==='proposal_open_contract'"):
-            on_message.index("ws.onerror=()=>{")
         ]
         self.assertIn("scheduleContractSubscriptionRetry(retryDelay||5000)", on_message)
         self.assertIn("scheduleContractReconciliation(retryDelay||2000)", on_message)
