@@ -126,7 +126,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     exit_spot_time: 2006,
     tick_stream: [
       { epoch: 2003, tick: null, tick_display_value: null },
-      { epoch: 2007, tick: null, tick_display_value: null },
+      { epoch: 2004, tick: 200.1, tick_display_value: "200.1" },
     ],
     audit_details: {
       all_ticks: [
