@@ -668,7 +668,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("payload.proposal_spot_epoch", route)
 
 
-    def test_local_queue_processes_every_tick_but_hides_and_never_buys_stale_forecasts(self):
+    def test_local_queue_processes_every_tick_and_preserves_but_never_buys_stale_forecasts(self):
         processor = source_block(
             UI,
             "function processPendingNeuralDigits(){",
@@ -679,10 +679,13 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("const freshness=liveSignalCurrentness(candidatePrediction)", processor)
         self.assertIn("if(freshness.fresh)", processor)
         self.assertIn("DISCARDED_LATE_SIGNAL", processor)
-        self.assertIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", processor)
+        self.assertNotIn("state.forecastVisualHiddenKeys.add(forecastVisualKey(latestCreatedForecast))", processor)
         self.assertIn("event.forecast.execution_status='DISCARDED_LATE_SIGNAL'", processor)
         self.assertIn("event.forecast.execution_reason=freshness.reason", processor)
         self.assertIn("updateSavedForecastsFromTick(result)", processor)
+        saved_view = source_block(UI, "function renderSavedForecasts(items,total,persistence){", "function applyNeuralSnapshot(")
+        self.assertIn("executionNote=item.execution_status==='DISCARDED_LATE_SIGNAL'", saved_view)
+        self.assertIn("NÃO OPERÁVEL", saved_view)
         fresh_branch = processor[
             processor.index("if(freshness.fresh)"):
             processor.index("}else{", processor.index("if(freshness.fresh)"))
