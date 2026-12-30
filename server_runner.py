@@ -524,12 +524,16 @@ class DemoRunner:
                         return
                     if status == "open":
                         if contract_id not in portfolio_ids:
+                            retry = True
                             log.warning(
                                 "Contrato %s aparece como open no acompanhamento individual, "
                                 "mas não na carteira. Mantido bloqueado e sob reconciliação.",
                                 contract_id,
                             )
-                        self.contract_recovery_attempts.pop(contract_id, None)
+                        if not meta.get("subscriptionId"):
+                            retry = True
+                        if not retry:
+                            self.contract_recovery_attempts.pop(contract_id, None)
                         return
                 retry = True
                 log.warning(
@@ -1945,6 +1949,7 @@ class DemoRunner:
             await self.update("SETTLEMENT_REVIEW", error="Contrato encerrado sem P/L numérico confirmado; progressão pausada.")
             self.desired_state = "PAUSED"
             await self._pause_on_server()
+            self._schedule_contract_reconciliation(contract_id)
             return
         direction = str(meta.get("direction") or ("EVEN" if meta.get("type") == "DIGITEVEN" else "ODD"))
         # Nunca substituir o horário efetivo de entrada por previsão/compra.
@@ -2063,11 +2068,7 @@ class DemoRunner:
         if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
             await self.update("STOPPED", desired_state="STOPPED")
             return
-        status_after_settlement = (
-            "CONTRACT_OPEN" if self.has_open_contracts()
-            else "RUNNING" if self.desired_state == "RUNNING" else "PAUSED"
-        )
-        await self.update(status_after_settlement)
+        await self.update(self.runtime_status())
         log.info("Contrato DEMO %s liquidado. P/L da sessão: %.2f.", contract_id, state["pl"])
 
 

@@ -3629,6 +3629,7 @@
         if(state.contractPortfolioReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractPortfolioReqId)){
           state.contractPortfolioReqId=null;
           state.contractReconcileForId=null;
+          if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta da carteira DEMO falhou; o contrato não será removido por ausência de resposta. Nova reconciliação será tentada.','warn');
           scheduleContractReconciliation(retryDelay||5000);
           updateResetPLButton();
@@ -3636,6 +3637,7 @@
         }
         if(state.contractStatusReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractStatusReqId)){
           state.contractStatusReqId=null;
+          if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
           scheduleContractSubscriptionRetry(retryDelay||5000);
           scheduleContractReconciliation(retryDelay||5000);
@@ -5218,7 +5220,8 @@
       if(buyPrice!==null&&sellPrice!==null)profit=sellPrice-buyPrice;
     }
     if(profit===null){
-      addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; aguardando atualização.`, 'warn');
+      addLog(`Contrato ${contractId} já aparece encerrado, mas a Deriv não enviou P/L válido. Martingale não foi alterado; o estado será consultado novamente.`, 'warn');
+      scheduleContractReconciliation(15000);
       return;
     }
     const settledMeta=normalizeSettledContractMeta(state.activeContractMeta,c);
