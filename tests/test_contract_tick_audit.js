@@ -91,6 +91,7 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     exit_spot_time: 1004,
     tick_stream: [
       { epoch: 1002, tick: 101.25, tick_display_value: "101.25" },
+      { epoch: 1003, tick: null, tick_display_value: null },
       { epoch: 1004, tick: 101.45, tick_display_value: "101.45" },
     ],
   });
