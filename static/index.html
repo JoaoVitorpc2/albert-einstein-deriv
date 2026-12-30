@@ -5050,8 +5050,12 @@
   async function handleContract(c){
     if(!state.activeContract||String(c.contract_id)!==String(state.activeContract))return;
     const lifecycleChanged=recordContractLifecycleUpdate(state.activeContractMeta,c);
-    if(lifecycleChanged)persistMartingaleState();
-    if(!isContractSettled(c))return;
+    const terminalStatus=isContractSettled(c);
+    // Persist intermediate state transitions only. The terminal snapshot is
+    // included in the final result; avoid racing an older active-contract write
+    // against the persistence that clears the settled contract.
+    if(lifecycleChanged&&!terminalStatus)persistMartingaleState();
+    if(!terminalStatus)return;
     const contractId=String(c.contract_id);
     if(state.settledContractIds.has(contractId)||state.settlingContractIds.has(contractId))return;
     let profit=finiteDerivMoney(c.profit);
