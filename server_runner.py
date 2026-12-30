@@ -1014,9 +1014,7 @@ class DemoRunner:
                     raise RunnerError("A fila de processamento neural foi encerrada inesperadamente.")
 
                 if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
-                    await self.update(
-                        "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
-                    )
+                    await self.update(self.runtime_status())
                     lease = await self.get_lease()
                     if lease is None:
                         return
@@ -1061,9 +1059,7 @@ class DemoRunner:
                     ))
                 elif kind == "balance":
                     self._accept_balance(message.get("balance"))
-                    await self.update(
-                        "PAUSED" if self.desired_state != "RUNNING" else "RUNNING"
-                    )
+                    await self.update(self.runtime_status())
                 elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
                     # A gravação do resultado não pode bloquear o recebimento do
                     # próximo tick. Cada contrato liquida em sua própria tarefa.
@@ -1331,7 +1327,11 @@ class DemoRunner:
         pending_buy_count = len(pending_buy_requests) if isinstance(pending_buy_requests, dict) else 0
         entry_reason_code = ""
         entry_reason = ""
-        settlement_pending = bool(self.settlement_retry_contracts or self.settling_contracts)
+        settlement_pending = bool(
+            self.settlement_retry_contracts
+            or self.settling_contracts
+            or any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())
+        )
         dispatch_allowed = (
             self.desired_state == "RUNNING"
             and decision in ("EVEN", "ODD")
@@ -1343,8 +1343,8 @@ class DemoRunner:
             entry_reason_code = "automation_paused"
             entry_reason = "Automação pausada; o tick foi analisado, mas nenhuma proposta foi enviada."
         elif settlement_pending:
-            entry_reason_code = "settlement_persistence_pending"
-            entry_reason = "Existe liquidação confirmada pela Deriv aguardando gravação; novas entradas permanecem protegidas."
+            entry_reason_code = "settlement_or_contract_reconciliation_pending"
+            entry_reason = "Existe contrato em revisão de carteira ou liquidação financeira pendente; novas entradas permanecem protegidas até a confirmação da Deriv."
         elif state.get("buyUncertain"):
             entry_reason_code = "buy_confirmation_uncertain"
             entry_reason = "Existe uma compra sem confirmação; revisão da conta necessária antes de novas entradas."
