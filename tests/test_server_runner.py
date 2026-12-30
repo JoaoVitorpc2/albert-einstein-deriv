@@ -749,6 +749,11 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         }
         runner._sync_active_contract_state()
         self.assertEqual(runner.runtime_status(), "SETTLEMENT_REVIEW")
+        runner.active_contracts["900001"]["portfolioReviewPending"] = False
+        runner.desired_state = "PAUSED"
+        self.assertEqual(runner.runtime_status(), "PAUSED")
+        runner.desired_state = "RUNNING"
+        runner.active_contracts["900001"]["portfolioReviewPending"] = True
         stream_loop = inspect.getsource(DemoRunner.stream_loop)
         self.assertIn("await self.update(self.runtime_status())", stream_loop)
         self.assertNotIn('"PAUSED" if self.desired_state != "RUNNING" else "RUNNING"', stream_loop)
