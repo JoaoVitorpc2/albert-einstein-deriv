@@ -816,6 +816,34 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(item.get("subscribe") == 1 for item in sent if item.get("proposal_open_contract") == 1))
         self.assertEqual(runner.runtime_status(), "RUNNING")
 
+    async def test_portfolio_listed_open_contract_reconciles_without_status_name_error(self):
+        runner = await self._runner_with_contract("open", True)
+        runner._schedule_contract_reconciliation("900001", immediate=True)
+        first_reconciliation = runner.contract_recovery_tasks["900001"]
+        await asyncio.wait_for(first_reconciliation, timeout=2.0)
+
+        self.assertTrue(first_reconciliation.done())
+        self.assertIsNone(first_reconciliation.exception())
+        self.assertIn("900001", runner.active_contracts)
+        self.assertFalse(runner.active_contracts["900001"].get("portfolioReviewPending"))
+        self.assertEqual(runner.runtime_status(), "CONTRACT_OPEN")
+        self.assertIn(
+            {"proposal_open_contract": 1, "contract_id": 900001},
+            [
+                {key: value for key, value in item.items() if key != "req_id"}
+                for item in runner.connection.requests
+                if item.get("proposal_open_contract") == 1
+            ],
+        )
+
+        # The 15-second watchdog must be left scheduled once for an open position,
+        # but it must not keep this unit test's isolated event loop alive.
+        follow_up = runner.contract_recovery_tasks.get("900001")
+        self.assertIsNotNone(follow_up)
+        self.assertFalse(follow_up.done())
+        follow_up.cancel()
+        await asyncio.gather(follow_up, return_exceptions=True)
+
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
         runner = await self._runner_with_contract("open", False)
         runner._schedule_contract_reconciliation("900001", immediate=True)
