@@ -1069,16 +1069,23 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
             }
 
         runner.api_post = fake_api_post
+        received_monotonic = time.perf_counter() - 0.080
+        dispatched_monotonic = received_monotonic + 0.055
         await runner.handle_tick(
             {"symbol": "R_10", "pip_size": 2, "quote": "1234.56", "epoch": 1700000000, "id": "tick-1"},
             received_at=time.time(),
-            received_monotonic=time.perf_counter(),
+            received_monotonic=received_monotonic,
             received_counter=1,
             arrival_interval_ms=2000.0,
+            dispatched_monotonic=dispatched_monotonic,
+            queue_depth_at_enqueue=3,
         )
 
         self.assertEqual(captured["path"], "/api/neural/tick")
         self.assertEqual(captured["payload"]["worker_arrival_interval_ms"], 2000.0)
+        self.assertGreaterEqual(captured["payload"]["worker_websocket_dispatch_wait_ms"], 50.0)
+        self.assertGreaterEqual(captured["payload"]["worker_processor_queue_wait_ms"], 15.0)
+        self.assertEqual(captured["payload"]["worker_queue_depth_at_enqueue"], 3)
         history = runner.session["state"]["tickTelemetryHistory"]
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["forecast_id"], "forecast-telemetry-1")
@@ -1087,7 +1094,164 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(timing["model_ms"], 18.0)
         self.assertEqual(timing["persistence_ms"], 4.0)
         self.assertGreaterEqual(timing["api_round_trip_ms"], 0.0)
+        self.assertGreaterEqual(timing["websocket_dispatch_wait_ms"], 50.0)
+        self.assertGreaterEqual(timing["processor_queue_wait_ms"], 15.0)
+        self.assertEqual(timing["queue_depth_at_enqueue"], 3)
         self.assertEqual(runner.session["state"]["lastTickTelemetry"]["forecast_id"], "forecast-telemetry-1")
+
+
+    async def test_controlled_deriv_delays_are_attributed_to_their_own_trade_stages(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-stage-latency-test",
+            "client_id": "client-stage-latency-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 15
+        runner.latest_received_tick_counter = 47
+        runner.last_deriv_epoch = 1700000000
+        runner.last_deriv_tick_id = "R_10:1700000000"
+        runner.balance = 100.0
+        runner.currency = "USD"
+
+        class DelayedDerivConnection(FakeDerivTradeConnection):
+            async def request(self, payload, timeout=15.0):
+                if payload.get("proposal") == 1:
+                    await asyncio.sleep(0.025)
+                elif payload.get("buy"):
+                    await asyncio.sleep(0.035)
+                elif payload.get("proposal_open_contract") == 1:
+                    await asyncio.sleep(0.015)
+                return await super().request(payload, timeout)
+
+        runner.connection = DelayedDerivConnection()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        tick_received_monotonic = time.perf_counter() - 0.120
+        prediction_ready_monotonic = time.perf_counter() - 0.060
+        await runner.maybe_trade(
+            {
+                "cadence_valid": True,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 2000.0,
+                "new_forecast": {"forecast_id": "forecast-stage-latency"},
+            },
+            {
+                "seq": 15,
+                "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
+                "tickIntervalMs": 2000.0,
+                "tickReceivedMonotonic": tick_received_monotonic,
+                "predictionReadyMonotonic": prediction_ready_monotonic,
+                "decision": "EVEN",
+                "receiveCounter": 47,
+                "forecastId": "forecast-stage-latency",
+                "votesEven": 4,
+                "votesOdd": 2,
+                "pDecision": 0.54,
+                "timing": {"worker_arrival_interval_ms": 2000.0},
+            },
+        )
+
+        meta = runner.active_contracts["900001"]
+        timing = meta["timing"]
+        self.assertGreaterEqual(timing["prediction_to_trade_start_ms"], 45.0)
+        self.assertGreaterEqual(timing["proposal_request_ms"], 18.0)
+        self.assertGreaterEqual(timing["proposal_response_to_buy_send_ms"], 0.0)
+        self.assertGreaterEqual(timing["tick_received_to_buy_send_ms"], 90.0)
+        self.assertGreaterEqual(timing["prediction_ready_to_buy_send_ms"], 45.0)
+        self.assertGreaterEqual(timing["buy_request_ms"], 28.0)
+        self.assertGreaterEqual(timing["contract_subscribe_request_ms"], 10.0)
+        self.assertGreaterEqual(timing["contract_idle_wait_ms"], 0.0)
+        tracking = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "CONTRACT_STREAM_ATTACHED"
+        )
+        self.assertEqual(
+            tracking["details"]["timing"]["buy_request_ms"],
+            timing["buy_request_ms"],
+        )
+
+    async def test_contract_idle_gate_records_how_long_it_blocks_the_next_tick(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-contract-idle-latency",
+            "client_id": "client-contract-idle-latency",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 16
+        runner.latest_received_tick_counter = 48
+        runner.last_deriv_epoch = 1700000000
+        runner.last_deriv_tick_id = "R_10:1700000000"
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+        runner.active_contracts["prior-contract"] = {"direction": "EVEN"}
+        runner._sync_active_contract_state()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        task = asyncio.create_task(
+            runner.maybe_trade(
+                {
+                    "cadence_valid": True,
+                    "deriv_tick_id": "R_10:1700000000",
+                    "cadence_interval_ms": 2000.0,
+                    "new_forecast": {"forecast_id": "forecast-idle-block"},
+                },
+                {
+                    "seq": 16,
+                    "derivEpoch": 1700000000,
+                    "derivTickId": "R_10:1700000000",
+                    "tickIntervalMs": 2000.0,
+                    "tickReceivedMonotonic": time.perf_counter(),
+                    "predictionReadyMonotonic": time.perf_counter(),
+                    "decision": "ODD",
+                    "receiveCounter": 48,
+                    "forecastId": "forecast-idle-block",
+                    "votesEven": 2,
+                    "votesOdd": 4,
+                    "pDecision": 0.53,
+                    "timing": {},
+                },
+            )
+        )
+        await asyncio.sleep(0.050)
+        runner.active_contracts.clear()
+        runner._sync_active_contract_state()
+        await task
+
+        opened = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "TRADE_OPENED"
+        )
+        self.assertGreaterEqual(opened["details"]["timing"]["contract_idle_wait_ms"], 35.0)
+        self.assertIn("900001", runner.active_contracts)
 
 
 class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
