@@ -377,6 +377,69 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(skipped["details"]["reason_code"], "tick_superseded_waiting_for_contract")
 
+    async def test_worker_sends_buy_only_after_full_1700ms_gap_if_same_tick_is_current(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-buy-after-interval-test",
+            "client_id": "client-buy-after-interval-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 14
+        runner.latest_received_tick_counter = 46
+        runner.last_deriv_epoch = 1700000000
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+        previous_buy_monotonic = time.perf_counter() - 1.6
+        runner.last_buy_request_monotonic = previous_buy_monotonic
+        runner.session["state"]["lastBuyRequestAtMs"] = int(time.time() * 1000) - 1600
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+        runner.api_post = fake_api_post
+
+        await runner.maybe_trade(
+            {
+                "cadence_valid": True,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 1000.0,
+                "new_forecast": {"forecast_id": "forecast-after-interval"},
+            },
+            {
+                "seq": 14,
+                "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
+                "tickIntervalMs": 1000.0,
+                "tickReceivedMonotonic": time.perf_counter(),
+                "decision": "EVEN",
+                "receiveCounter": 46,
+                "forecastId": "forecast-after-interval",
+                "votesEven": 4,
+                "votesOdd": 2,
+                "pDecision": 0.53,
+                "timing": {},
+            },
+        )
+
+        buy = next(item for item in runner.connection.requests if item.get("buy"))
+        self.assertEqual(buy["buy"], "proposal-900001")
+        self.assertEqual(buy["passthrough"]["forecast_id"], "forecast-after-interval")
+        self.assertGreaterEqual(
+            (runner.last_buy_request_monotonic - previous_buy_monotonic) * 1000.0,
+            MIN_BUY_INTERVAL_MS,
+        )
+        self.assertIn("900001", runner.active_contracts)
+
     async def test_final_buy_guard_discards_quote_if_another_buy_used_the_interval(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
