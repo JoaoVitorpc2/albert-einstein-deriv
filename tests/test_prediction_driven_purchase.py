@@ -66,7 +66,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         self.assertIn("const MIN_BUY_INTERVAL_MS=1700;", UI)
         self.assertIn("const elapsedSinceLastBuyMs=Math.max(0,Date.now()-lastBuyRequestAtMs);", request)
-        self.assertIn("elapsedSinceLastBuyMs<MIN_BUY_INTERVAL_MS", request)
+        self.assertIn("remainingBuyIntervalMs>0", request)
         self.assertIn("scheduleTradeAfterBuyInterval(pred,remainingBuyIntervalMs)", request)
         self.assertNotIn("await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs))", request)
         self.assertLess(
@@ -179,7 +179,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         self.assertNotIn("lastTradeAt", trade)
@@ -289,7 +289,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         self.assertIn("asyncio.create_task(self._tick_processing_loop())", stream)
@@ -537,7 +537,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         methods = [
             node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == "maybe_trade"
+            and node.name == "_maybe_trade_serial"
         ]
         self.assertEqual(len(methods), 1)
         method = methods[0]
@@ -575,7 +575,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         settled = source_block(
