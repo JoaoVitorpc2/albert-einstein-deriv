@@ -250,6 +250,7 @@ class DemoRunner:
         self.active_contract: str | None = None
         self.active_contracts: dict[str, dict[str, Any]] = {}
         self.pending_contract_updates: dict[str, dict[str, Any]] = {}
+        self.pending_settlement_updates: dict[str, dict[str, Any]] = {}
         self.settling_contracts: set[str] = set()
         self.pending_meta: dict[str, Any] | None = None
         self.trade_tasks: dict[int, asyncio.Task] = {}
@@ -992,6 +993,18 @@ class DemoRunner:
                 str(error)[:220],
             )
             self._schedule_contract_reconciliation(contract_id)
+            return
+
+        # A websocket reader can enqueue OPEN and terminal updates back-to-back.
+        # Never discard the terminal update merely because an OPEN handler task
+        # has not been scheduled by the event loop yet.
+        pending = self.pending_settlement_updates.pop(contract_id, None)
+        if (
+            isinstance(pending, dict)
+            and contract_id in self.active_contracts
+            and not self.shutdown_requested
+        ):
+            self._schedule_contract_update(pending)
 
     def _stop_contract_watchdog(self, contract_id: str) -> None:
         """Wake the monitor so it can exit after the contract leaves the active set."""
@@ -1184,6 +1197,13 @@ class DemoRunner:
             wake.set()
         current = self.settlement_tasks.get(contract_id)
         if current is not None and not current.done():
+            pending = self.pending_settlement_updates.get(contract_id)
+            if (
+                pending is None
+                or deriv_contract_is_terminal(contract)
+                or not deriv_contract_is_terminal(pending)
+            ):
+                self.pending_settlement_updates[contract_id] = dict(contract)
             return
         task = asyncio.create_task(self.handle_contract(contract))
         self.settlement_tasks[contract_id] = task
@@ -2258,6 +2278,7 @@ class DemoRunner:
                 except Exception as exc:
                     log.warning("Não foi possível liberar assinatura já liquidada %s: %s", contract_id, str(exc)[:120])
             self.active_contracts.pop(contract_id, None)
+            self.pending_settlement_updates.pop(contract_id, None)
             self.settlement_retry_contracts.discard(contract_id)
             self.contract_recovery_attempts.pop(contract_id, None)
             self.contract_recovery_tasks.pop(contract_id, None)
@@ -2381,6 +2402,7 @@ class DemoRunner:
             except Exception as exc:
                 log.warning("Não foi possível liberar a assinatura do contrato %s: %s", contract_id, str(exc)[:120])
         self.active_contracts.pop(contract_id, None)
+        self.pending_settlement_updates.pop(contract_id, None)
         self._stop_contract_watchdog(contract_id)
         self.settlement_retry_contracts.discard(contract_id)
         self.contract_recovery_attempts.pop(contract_id, None)
