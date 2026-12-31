@@ -1231,7 +1231,8 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("time.monotonic() - self.last_control_poll", stream_loop)
         self.assertNotIn('"PAUSED" if self.desired_state != "RUNNING" else "RUNNING"', stream_loop)
         handle_tick = inspect.getsource(DemoRunner.handle_tick)
-        self.assertIn('any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())', handle_tick)
+        self.assertIn("portfolio_review_pending = any(", handle_tick)
+        self.assertIn('bool(meta.get("portfolioReviewPending"))', handle_tick)
         self.assertIn("and not settlement_pending", handle_tick)
         self.assertIn('entry_reason_code = "settlement_persistence_pending"', handle_tick)
 
