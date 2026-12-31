@@ -5430,6 +5430,16 @@
       state.settlingContractIds.delete(contractId);
       renderTradeOutboxStatus();
     }
+    if(state.auto&&!state.paused&&state.mode==='demo'&&!state.pendingProposal&&!state.pendingBuyMeta
+      &&!state.activeContract&&!state.pendingSettlement&&state.lastPrediction){
+      const latest=state.lastPrediction;
+      if(Number(state.lastDerivEpoch)===Number(latest.derivEpoch)
+        &&state.lastLiveTickIdentity===String(latest.derivTickId)){
+        void maybeRequestTrade(latest).catch(error=>{
+          addLog('Falha ao retomar a previsão atual após a liquidação: '+String(error&&error.message||error),'warn');
+        });
+      }
+    }
   }
   function renderAutomationStatus(message=null){
     const element=$('autoStatus');
