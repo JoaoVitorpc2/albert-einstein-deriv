@@ -533,6 +533,7 @@
     tradeOutbox:[], tradeOutboxRunning:false, tradeOutboxTimer:null,
     tradeOutboxReady:false, tradeOutboxStorage:'checking', tradeOutboxLoadPromise:null,
     pendingSettlement:null, settlingContractIds:new Set(), martingalePersistenceBlocked:false, lastFinancialError:'',
+    tradePipelinePromise:Promise.resolve(),
     digitStatsWindow:1000
   };
   const STORE_KEY='derivEvenOddAI_v1';
@@ -3128,7 +3129,7 @@
           state.lastPrediction=candidatePrediction;
           updateLocalTickAudit(candidatePrediction,'PREVISÃO PRONTA','direção calculada para este tick de origem','info');
           if(state.auto&&state.mode==="demo"&&!state.paused){
-            maybeRequestTrade(state.lastPrediction);
+            await maybeRequestTrade(state.lastPrediction);
           }else{
             updateLocalTickAudit(
               candidatePrediction,
@@ -4581,6 +4582,15 @@
   }
 
   function maybeRequestTrade(pred){
+    const previous=Promise.resolve(state.tradePipelinePromise).catch(()=>{});
+    const task=previous.then(()=>maybeRequestTradeNow(pred));
+    state.tradePipelinePromise=task.catch(error=>{
+      addLog('Falha no pipeline de compra do tick: '+String(error&&error.message||error),'warn');
+    });
+    return task;
+  }
+
+  async function maybeRequestTradeNow(pred){
     if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
     if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
     if(state.tradeOutboxStorage==='unavailable')return reportTradeBlock('armazenamento da fila financeira indisponível','outbox-unavailable');
@@ -4619,13 +4629,30 @@
     // sleeping with an old proposal whose spot_time is bound to an earlier tick.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
     if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return reportTradeBlock('previsão repetida ou fora da sequência atual','stale-forecast');
+    if(Number(state.lastDerivEpoch)!==Number(pred.derivEpoch)||state.lastLiveTickIdentity!==String(pred.derivTickId)){
+      state.lastTradeTick=predictionSeq;
+      return reportTradeBlock('previsão substituída por um tick mais recente antes da cotação','tick-superseded-before-proposal');
+    }
     const lastBuyRequestAtMs=Number(state.lastBuyRequestAtMs)||0;
     if(lastBuyRequestAtMs>0){
-      const elapsedSinceLastBuyMs=Date.now()-lastBuyRequestAtMs;
-      if(elapsedSinceLastBuyMs<MIN_BUY_INTERVAL_MS){
-        const remainingBuyIntervalMs=Math.max(0,MIN_BUY_INTERVAL_MS-Math.max(0,elapsedSinceLastBuyMs));
-        state.lastTradeTick=predictionSeq;
-        return reportTradeBlock('intervalo mínimo de 1.700 ms entre compras da Deriv: '+Math.ceil(remainingBuyIntervalMs)+' ms restantes','buy-interval');
+      const elapsedSinceLastBuyMs=Math.max(0,Date.now()-lastBuyRequestAtMs);
+      const remainingBuyIntervalMs=Math.max(0,MIN_BUY_INTERVAL_MS-elapsedSinceLastBuyMs);
+      if(remainingBuyIntervalMs>0){
+        addLog('Aguardando '+Math.ceil(remainingBuyIntervalMs)+' ms para cumprir o intervalo mínimo de 1.700 ms; o sinal só será cotado se o mesmo tick continuar atual.');
+        await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs));
+        if(!state.auto||state.paused||state.mode!=='demo')return reportTradeBlock('automação DEMO mudou durante o intervalo de 1.700 ms','automation-changed-during-buy-interval');
+        if(Number(state.lastDerivEpoch)!==Number(pred.derivEpoch)||state.lastLiveTickIdentity!==String(pred.derivTickId)){
+          state.lastTradeTick=predictionSeq;
+          return reportTradeBlock('tick sucedido durante o intervalo de 1.700 ms; sinal antigo descartado sem compra atrasada','tick-superseded-during-buy-interval');
+        }
+        const resumedFreshness=liveSignalCurrentness(pred);
+        if(!resumedFreshness.fresh){
+          state.lastTradeTick=predictionSeq;
+          return reportTradeBlock('janela do tick expirou durante o intervalo de 1.700 ms; sinal descartado','tick-expired-during-buy-interval');
+        }
+        if(state.pendingProposal||state.pendingBuyMeta||state.activeContract||state.pendingSettlement){
+          return reportTradeBlock('outra etapa de compra/contrato ficou ativa durante o intervalo de 1.700 ms','trade-state-changed-during-buy-interval');
+        }
       }
     }
     if(Date.now()<state.rateLimitUntil)return reportTradeBlock('limite temporário de chamadas da Deriv ainda está ativo','deriv-rate-limit');
@@ -4649,10 +4676,11 @@
     }
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,durationTicks:1,durationUnit:'t',observedContractTicks:[],proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    const tradeCorrelation={prediction_seq:predictionSeq,forecast_id:forecastId,deriv_tick_id:String(pred.derivTickId),deriv_epoch:Number(pred.derivEpoch)};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,tradeCorrelation,durationTicks:1,durationUnit:'t',observedContractTicks:[],proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
-    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,req_id:proposalReqId})){
+    if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,passthrough:tradeCorrelation,req_id:proposalReqId})){
       state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();reportTradeBlock('não foi possível enviar a solicitação de proposta pelo WebSocket','proposal-send-failed');return;
     }
     updateLocalTickAudit(pred,'PROPOSTA ENVIADA','aguardando resposta da Deriv','info');
@@ -4661,6 +4689,17 @@
     persistMartingaleState();
   }
   async function handleProposal(data){
+    try{
+      await handleProposalResponse(data);
+    }finally{
+      if(!state.pendingProposal&&!state.pendingBuyMeta&&!state.activeContract&&!state.pendingSettlement
+        &&state.auto&&!state.paused&&state.mode==='demo'&&state.lastPrediction){
+        void maybeRequestTrade(state.lastPrediction).catch(error=>addLog('Falha ao retomar a última previsão após a proposta: '+String(error&&error.message||error),'warn'));
+      }
+    }
+  }
+
+  async function handleProposalResponse(data){
     const p=data?.proposal;
     if(!p)return;
     const pending=state.pendingProposal;
@@ -4670,6 +4709,17 @@
       // Never bind a delayed proposal response to a newer forecast.
       // Keep the current pending proposal intact until its matching req_id returns.
       addLog('Proposta ignorada: req_id não corresponde ao sinal pendente. Nenhuma compra foi vinculada a esta resposta.','warn');
+      return;
+    }
+    const echoedProposalCorrelation=data?.echo_req?.passthrough;
+    if(echoedProposalCorrelation&&(
+      Number(echoedProposalCorrelation.prediction_seq)!==Number(pending.tick)
+      ||String(echoedProposalCorrelation.forecast_id||'')!==String(pending.forecastId||'')
+      ||String(echoedProposalCorrelation.deriv_tick_id||'')!==String(pending.derivTickId||'')
+      ||Number(echoedProposalCorrelation.deriv_epoch)!==Number(pending.derivEpoch)
+    )){
+      state.pendingProposal=null;releaseDerivTradeReservation();updateResetPLButton();
+      addLog('Proposta descartada: passthrough da Deriv não corresponde ao forecast_id/tick/seq original. Nenhuma compra será enviada.','warn');
       return;
     }
     const proposalLatencyMs=Number.isFinite(Number(pending.proposalSentAtMonotonic))
@@ -4722,8 +4772,13 @@
         '. Nenhuma compra será enviada com horário ou tick diferente da previsão.','warn');
       return;
     }
-    // O spot_time da proposta foi validado contra o tick previsto acima.
-    // Um tick sucessor que chegou durante a cotação não invalida essa proposta.
+    // O spot_time vincula a cotação ao tick previsto. O tick também precisa
+    // continuar sendo o último recebido imediatamente antes de preparar o buy.
+    if(Number(state.lastDerivEpoch)!==Number(pending.derivEpoch)||state.lastLiveTickIdentity!==String(pending.derivTickId)){
+      releaseDerivTradeReservation();
+      addLog('Proposta descartada: um tick sucessor chegou antes do buy. A cotação antiga não será comprada nem vinculada ao novo sinal.','warn');
+      return;
+    }
     const ask=Number(p.ask_price),payout=Number(p.payout);
     if(!Number.isFinite(ask)||!Number.isFinite(payout)||!p.id||ask<=0||payout<=0){
       releaseDerivTradeReservation();
@@ -4746,7 +4801,7 @@
     const buyReqId=nextId();
     const buyPreparedAt=Date.now();
     const previousLastBuyRequestAtMs=Number(state.lastBuyRequestAtMs)||0;
-    state.pendingBuyMeta={...pending,proposalSpotEpoch:proposalSpotEpoch,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buyPreparedAt,buyReqId,appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
+    state.pendingBuyMeta={...pending,proposalSpotEpoch:proposalSpotEpoch,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buyPreparedAt,buySentAtEpoch:Math.floor(buyPreparedAt/1000),buyReqId,appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
     const buyStatePersisted=await persistMartingaleState();
     if(!buyStatePersisted){
@@ -4772,12 +4827,24 @@
       addLog('Compra cancelada: o estado da automação DEMO mudou durante a gravação da tentativa. Nenhum buy foi enviado.','warn');
       return;
     }
-    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy enquanto o sinal ainda está atual, sem projetar o horário do próximo tick · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    const elapsedBeforeBuyMs=Date.now()-(Number(state.lastBuyRequestAtMs)||0);
+    if((Number(state.lastBuyRequestAtMs)||0)>0&&elapsedBeforeBuyMs<MIN_BUY_INTERVAL_MS){
+      state.pendingBuyMeta=null;releaseDerivTradeReservation();await persistMartingaleState();updateResetPLButton();
+      addLog('Proposta descartada no envio final: o intervalo mínimo de 1.700 ms ainda não terminou. Nenhum buy foi enviado com uma cotação que poderia ficar atrasada.','warn');
+      return;
+    }
+    if(Number(state.lastDerivEpoch)!==Number(pending.derivEpoch)||state.lastLiveTickIdentity!==String(pending.derivTickId)){
+      state.pendingBuyMeta=null;releaseDerivTradeReservation();await persistMartingaleState();updateResetPLButton();
+      addLog('Buy cancelado no último controle: um tick sucessor chegou durante a persistência da tentativa. A compra continuará vinculada apenas à previsão atualizada.','warn');
+      return;
+    }
+    addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy no tick confirmado pela cotação · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     const buySentAt=Date.now();
     state.lastBuyRequestAtMs=buySentAt;
     state.pendingBuyMeta.buySentAt=buySentAt;
+    state.pendingBuyMeta.buySentAtEpoch=Math.floor(buySentAt/1000);
     const buyTimestampPersistence=persistMartingaleState();
-    if(!send({buy:p.id,price:ask,req_id:buyReqId})){
+    if(!send({buy:p.id,price:ask,passthrough:pending.tradeCorrelation,req_id:buyReqId})){
       state.lastBuyRequestAtMs=previousLastBuyRequestAtMs;
       state.pendingBuyMeta=null;releaseDerivTradeReservation();
       await buyTimestampPersistence;
@@ -4793,6 +4860,18 @@
     const buy=data?.buy;
     const pendingBuy=state.pendingBuyMeta;
     const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    const echoedBuyCorrelation=data?.echo_req?.passthrough;
+    if(pendingBuy&&echoedBuyCorrelation&&(
+      Number(echoedBuyCorrelation.prediction_seq)!==Number(pendingBuy.tick)
+      ||String(echoedBuyCorrelation.forecast_id||'')!==String(pendingBuy.forecastId||'')
+      ||String(echoedBuyCorrelation.deriv_tick_id||'')!==String(pendingBuy.derivTickId||'')
+      ||Number(echoedBuyCorrelation.deriv_epoch)!==Number(pendingBuy.derivEpoch)
+    )){
+      pendingBuy.uncertain=true;pendingBuy.statementReqId=null;persistMartingaleState();
+      addLog('Confirmação buy com passthrough divergente do forecast/tick de origem. A tentativa foi preservada como incerta e será conciliada pelo extrato.','warn');
+      setTimeout(()=>reconcilePendingBuyStatement(),500);
+      return;
+    }
     const rawContractId=buy?.contract_id?String(buy.contract_id):'';
     if(pendingBuy&&(responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pendingBuy.buyReqId))){
       if(rawContractId&&state.openedContractIds.has(rawContractId)){
