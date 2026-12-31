@@ -1007,10 +1007,17 @@ class DemoRunner:
             self._schedule_contract_update(pending)
 
     def _stop_contract_watchdog(self, contract_id: str) -> None:
-        """Wake the monitor so it can exit after the contract leaves the active set."""
-        wake = self.contract_watchdog_events.get(str(contract_id))
+        """Wake the monitor and release per-contract watchdog state after settlement."""
+        key = str(contract_id)
+        wake = self.contract_watchdog_events.get(key)
         if wake is not None:
             wake.set()
+        task = self.contract_watchdog_tasks.get(key)
+        if task is None or task.done():
+            self.contract_watchdog_tasks.pop(key, None)
+            self.contract_watchdog_events.pop(key, None)
+            self.contract_last_update_monotonic.pop(key, None)
+            self.contract_watchdog_attempts.pop(key, None)
 
     def _schedule_contract_watchdog(self, contract_id: str) -> None:
         """Check a silent contract stream after four seconds, then reattach with backoff."""
