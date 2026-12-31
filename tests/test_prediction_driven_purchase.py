@@ -104,7 +104,12 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("const latest=state.lastPrediction", scheduler)
         self.assertIn("void maybeRequestTrade(latest)", scheduler)
         self.assertNotIn("await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs))", request)
-        self.assertIn("await maybeRequestTrade(state.lastPrediction)", processor)
+        # The neural queue must never await the separate proposal/buy pipeline:
+        # each next Deriv tick must be processed even while a trade request is in flight.
+        self.assertIn("void maybeRequestTrade(state.lastPrediction)", processor)
+        self.assertNotIn("await maybeRequestTrade(state.lastPrediction)", processor)
+        self.assertIn("state.tradePipelinePromise", UI)
+        self.assertIn("tradePipelinePromise=task.catch", UI)
         self.assertIn("state.lastDerivEpoch)!==Number(pred.derivEpoch)", request)
 
     def test_browser_filters_exact_deriv_cadence_before_dispatching_trade(self):
