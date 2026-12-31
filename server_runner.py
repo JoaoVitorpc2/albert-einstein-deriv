@@ -104,12 +104,16 @@ class DerivConnection:
                     waiter.set_exception(failure)
             await self.inbox.put(exc)
 
+    def reserve_request_id(self) -> int:
+        """Reserve a unique req_id before sending so callers can audit timeouts."""
+        self.request_id += 1
+        return self.request_id
+
     async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
         request = dict(payload)
         supplied_request_id = request.get("req_id")
         if supplied_request_id is None:
-            self.request_id += 1
-            request_id = self.request_id
+            request_id = self.reserve_request_id()
         else:
             request_id = int(supplied_request_id)
             if request_id <= 0:
@@ -2105,10 +2109,10 @@ class DemoRunner:
             "deriv_epoch": int(prediction_epoch or 0),
         }
         try:
-            meta["proposalReqId"] = self.connection.request_id + 1
-            proposed = await self.connection.request({
+            reserve_request_id = getattr(self.connection, "reserve_request_id", None)
+            meta["proposalReqId"] = reserve_request_id() if callable(reserve_request_id) else None
+            proposal_request = {
                 "proposal": 1,
-                "req_id": meta["proposalReqId"],
                 "amount": amount,
                 "basis": "stake",
                 "contract_type": contract_type,
@@ -2117,7 +2121,10 @@ class DemoRunner:
                 "duration_unit": "t",
                 "underlying_symbol": self.session["symbol"],
                 "passthrough": trade_correlation,
-            }, timeout=8.0)
+            }
+            if meta["proposalReqId"] is not None:
+                proposal_request["req_id"] = meta["proposalReqId"]
+            proposed = await self.connection.request(proposal_request, timeout=8.0)
             meta["proposalReqId"] = proposed.get("_request_req_id", proposed.get("req_id"))
             meta["proposalResponseReqId"] = proposed.get("req_id")
             proposal_echo = proposed.get("echo_req", {}).get("passthrough") if isinstance(proposed.get("echo_req"), dict) else None
@@ -2191,16 +2198,19 @@ class DemoRunner:
                     await self.update(self.runtime_status())
                     return
                 buy_started_monotonic = time.perf_counter()
-                meta["buyReqId"] = self.connection.request_id + 1
+                reserve_request_id = getattr(self.connection, "reserve_request_id", None)
+                meta["buyReqId"] = reserve_request_id() if callable(reserve_request_id) else None
                 state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
                 self.last_buy_request_monotonic = buy_started_monotonic
                 buy_sent = True
-                purchased = await self.connection.request({
+                buy_request = {
                     "buy": str(proposal_id),
-                    "req_id": meta["buyReqId"],
                     "price": ask_price,
                     "passthrough": trade_correlation,
-                }, timeout=8.0)
+                }
+                if meta["buyReqId"] is not None:
+                    buy_request["req_id"] = meta["buyReqId"]
+                purchased = await self.connection.request(buy_request, timeout=8.0)
                 meta["buyReqId"] = purchased.get("_request_req_id", meta.get("buyReqId"))
                 meta["buyResponseReqId"] = purchased.get("req_id")
         except DerivRequestError as exc:
@@ -2462,13 +2472,20 @@ class DemoRunner:
 
         try:
             # Sempre criar a assinatura correta, separada da resposta de buy.
-            meta["contractSubscribeReqId"] = self.connection.request_id + 1
-            subscription_response = await self.connection.request({
+            reserve_request_id = getattr(self.connection, "reserve_request_id", None)
+            meta["contractSubscribeReqId"] = (
+                reserve_request_id() if callable(reserve_request_id) else None
+            )
+            contract_subscription_request = {
                 "proposal_open_contract": 1,
-                "req_id": meta["contractSubscribeReqId"],
                 "contract_id": int(contract_id),
                 "subscribe": 1,
-            }, timeout=8.0)
+            }
+            if meta["contractSubscribeReqId"] is not None:
+                contract_subscription_request["req_id"] = meta["contractSubscribeReqId"]
+            subscription_response = await self.connection.request(
+                contract_subscription_request, timeout=8.0
+            )
             meta["contractSubscribeReqId"] = subscription_response.get("_request_req_id")
             meta["contractSubscribeResponseReqId"] = subscription_response.get("req_id")
         except Exception as exc:
