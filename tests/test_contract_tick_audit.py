@@ -93,6 +93,22 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
             handler.index("await finalizeDemoContractSettlement(contractId,profit,c)"),
         )
 
+    def test_stream_reconnect_resets_old_ids_and_contract_updates_keep_latest_response_ids(self):
+        request_feed = source_block("function requestFeed(){", "function connectSocket(")
+        connect_socket = source_block("function connectSocket(url,mode,isReconnect=false){", "function isRetryableNeuralTransportError(")
+        contract_updates = source_block(
+            "if(data.msg_type==='proposal_open_contract'&&data.proposal_open_contract){",
+            "      }\n    };",
+        )
+        self.assertIn("state.tickStreamRequestedReqId=null", request_feed)
+        self.assertIn("state.tickStreamAcceptedReqId=null", request_feed)
+        self.assertIn("state.tickStreamRequestedReqId=null", connect_socket)
+        self.assertIn("state.tickStreamAcceptedReqId=null", connect_socket)
+        self.assertIn("currentMeta.lastContractUpdateReqId=responseReqId", contract_updates)
+        self.assertIn("currentMeta.lastContractUpdateSubscriptionId=String(updateSubscriptionId)", contract_updates)
+        self.assertIn("currentMeta.proposalOpenContractDataId=String(contractDataId)", contract_updates)
+        self.assertIn("if(traceChanged)persistMartingaleState()", contract_updates)
+
     def test_instrumentation_does_not_add_requests_and_buy_uses_separate_contract_subscription(self):
         recorder = source_block("function recordContractTickObservation(meta,observation){", "function onTick(tick){")
         builder = source_block("function buildContractTickAudit(meta,contract){", "function normalizeSettledContractMeta(")

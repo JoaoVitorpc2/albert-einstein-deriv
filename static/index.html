@@ -3739,7 +3739,8 @@
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;
     state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;
-    state.tickStreamSubscriptionId=null;state.liveWarmupRequired=false;state.liveWarmupSeeding=false;
+    state.tickStreamSubscriptionId=null;state.tickStreamRequestedReqId=null;state.tickStreamAcceptedReqId=null;
+    state.liveWarmupRequired=false;state.liveWarmupSeeding=false;
     state.lastLiveTickIdentity=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
     const sym=state.symbol,historyReqId=nextId();
@@ -3766,7 +3767,9 @@
       state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'AWAITING_PORTFOLIO'};
       persistMartingaleState();
     }
-    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
+    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;
+    state.tickStreamRequestedReqId=null;state.tickStreamAcceptedReqId=null;
+    state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
       state.manualDisconnect=false;
@@ -4070,6 +4073,28 @@
         if(!contractId||contractId!==String(state.activeContract||'')){
           addLog('Atualização de contrato ignorada: contract_id ausente ou diferente da posição DEMO atualmente conciliada.','warn');
           return;
+        }
+        if(state.activeContractMeta&&String(state.activeContractMeta.contractId||state.activeContract)===contractId){
+          const currentMeta=state.activeContractMeta;
+          const updateSubscriptionId=data.subscription?.id??state.contractSubscriptionId;
+          let traceChanged=false;
+          if(responseReqId!==undefined&&responseReqId!==null
+            &&String(currentMeta.lastContractUpdateReqId??'')!==String(responseReqId)){
+            currentMeta.lastContractUpdateReqId=responseReqId;
+            traceChanged=true;
+          }
+          if(updateSubscriptionId
+            &&String(currentMeta.lastContractUpdateSubscriptionId||'')!==String(updateSubscriptionId)){
+            currentMeta.lastContractUpdateSubscriptionId=String(updateSubscriptionId);
+            traceChanged=true;
+          }
+          const contractDataId=data.proposal_open_contract.id;
+          if(contractDataId
+            &&String(currentMeta.proposalOpenContractDataId||'')!==String(contractDataId)){
+            currentMeta.proposalOpenContractDataId=String(contractDataId);
+            traceChanged=true;
+          }
+          if(traceChanged)persistMartingaleState();
         }
         const isStatusSnapshotResponse=state.contractStatusReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractStatusReqId);
         if(isStatusSnapshotResponse){
