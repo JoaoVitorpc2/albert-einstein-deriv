@@ -951,12 +951,12 @@
       savedAt:Date.now()
     };
     let localSaved=false,indexedDbSaved=false;
-    try{
-      localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));
-      if(state.buyIntervalStorageKey)localStorage.setItem(state.buyIntervalStorageKey,String(state.lastBuyRequestAtMs||0));
-      localSaved=true;
-    }
+    try{localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));localSaved=true;}
     catch(e){addLog('localStorage cheio; o estado do martingale será protegido no IndexedDB.','warn');}
+    if(state.buyIntervalStorageKey){
+      try{localStorage.setItem(state.buyIntervalStorageKey,String(state.lastBuyRequestAtMs||0));}
+      catch(_){/* The timestamp is also stored in the durable martingale payload. */}
+    }
     try{
       await writeTradeOutboxRecord({id:'martingale:'+state.martingaleStorageKey,...payload});
       indexedDbSaved=true;
