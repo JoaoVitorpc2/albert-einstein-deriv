@@ -4354,7 +4354,7 @@
     return await apiPost('/api/runner/control',{...credentials,action});
   }
   const RUNNER_PURCHASE_EVENT_TYPES=new Set([
-    'TICK_AUDIT','TICK_GAP','CONTRACT_STREAM_ATTACHED','CONTRACT_STREAM_ERROR','ENTRY_SKIPPED',
+    'TICK_AUDIT','TICK_GAP','CONTRACT_STREAM_ATTACHED','CONTRACT_STREAM_ERROR','CONTRACT_TRACKING_RETRY','ENTRY_SKIPPED',
     'PROPOSAL_SUBMITTED','PROPOSAL_DELAYED','PROPOSAL_REJECTED',
     'PROPOSAL_UNCONFIRMED','TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED'
   ]);
@@ -4363,7 +4363,7 @@
     const details=event.details||{};
     const type=String(event.type||'');
     const logType=(
-      type==='TICK_GAP'||type==='CONTRACT_STREAM_ERROR'||type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
+      type==='TICK_GAP'||type==='CONTRACT_STREAM_ERROR'||type==='CONTRACT_TRACKING_RETRY'||type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
       ||type==='PROPOSAL_UNCONFIRMED'||type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'
       ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
     )?'warn':'info';
