@@ -1453,6 +1453,90 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runner.session["state"]["lastTickTelemetry"]["forecast_id"], "forecast-telemetry-1")
 
 
+    def test_restore_marks_only_buy_sent_requests_as_uncertain(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-restore-proposal-only",
+            "symbol": "R_10",
+            "state": {
+                "pendingBuyRequests": {
+                    "12": {
+                        "predictionSeq": 12,
+                        "forecastId": "proposal-only",
+                        "proposalReqId": 101,
+                    }
+                }
+            },
+        }
+        restored = runner.state_defaults()
+        self.assertFalse(
+            restored["buyUncertain"],
+            "A proposal-only request never sent a buy and must not block restart.",
+        )
+
+        runner.session["state"] = {
+            "pendingBuyRequests": {
+                "13": {
+                    "predictionSeq": 13,
+                    "forecastId": "buy-was-sent",
+                    "proposalReqId": 102,
+                    "buyReqId": 103,
+                }
+            }
+        }
+        restored = runner.state_defaults()
+        self.assertTrue(
+            restored["buyUncertain"],
+            "A persisted buy req_id remains protected for statement reconciliation.",
+        )
+
+    def test_new_real_tick_reclaims_only_superseded_proposal_capacity(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-prune-stale-proposals",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        old_proposal = {
+            "predictionSeq": 12,
+            "forecastId": "old-proposal",
+            "proposalReqId": 101,
+        }
+        sent_buy = {
+            "predictionSeq": 13,
+            "forecastId": "buy-already-sent",
+            "proposalReqId": 102,
+            "buyReqId": 103,
+        }
+        uncertain_buy = {
+            "predictionSeq": 11,
+            "forecastId": "buy-uncertain",
+            "uncertain": True,
+        }
+        runner.session["state"]["pendingBuyRequests"] = {
+            "12": old_proposal,
+            "13": sent_buy,
+            "11": uncertain_buy,
+        }
+        runner.execution_meta_by_forecast = {
+            "old-proposal": old_proposal,
+            "buy-already-sent": sent_buy,
+            "buy-uncertain": uncertain_buy,
+        }
+
+        removed = runner._discard_superseded_unbought_proposals(14)
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(
+            set(runner.session["state"]["pendingBuyRequests"]),
+            {"11", "13"},
+        )
+        self.assertEqual(old_proposal["supersededByTickSeq"], 14)
+        self.assertNotIn("old-proposal", runner.execution_meta_by_forecast)
+        self.assertIn("buy-already-sent", runner.execution_meta_by_forecast)
+        self.assertIn("buy-uncertain", runner.execution_meta_by_forecast)
+
     async def test_controlled_deriv_delays_are_attributed_to_their_own_trade_stages(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
