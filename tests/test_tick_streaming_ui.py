@@ -562,6 +562,17 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn('class="log-telemetry"', self.html)
 
 
+    def test_local_pending_proposal_is_replaced_only_by_a_newer_real_tick(self):
+        self.assertIn("const previousProposal=state.pendingProposal", self.html)
+        self.assertIn("incomingSeq>previousSeq", self.html)
+        self.assertIn("Number(state.lastDerivEpoch)===Number(pred?.derivEpoch)", self.html)
+        self.assertIn("state.lastLiveTickIdentity===String(pred?.derivTickId||'')", self.html)
+        self.assertIn("'PROPOSTA SUBSTITUÍDA'", self.html)
+        self.assertIn("releaseDerivTradeReservation()", self.html)
+        self.assertIn("String(proposalResponseReqId)!==String(pending.proposalReqId)", self.html)
+        self.assertIn("if(data.msg_type==='proposal'){", self.html)
+        self.assertIn("handleProposal(data).catch", self.html)
+
     def test_tick_latency_diagnostics_expose_each_execution_stage(self):
         self.assertIn("websocket_dispatch_wait_ms", self.html)
         self.assertIn("processor_queue_wait_ms", self.html)
