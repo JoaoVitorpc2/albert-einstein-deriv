@@ -330,6 +330,142 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("900001", runner.active_contracts)
         self.assertFalse(runner.contract_idle_event.is_set())
 
+    async def test_contract_settlement_wait_does_not_hold_pipeline_lock_against_successor_tick(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-contract-wait-lock-release",
+            "client_id": "client-contract-wait-lock-release",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 14
+        runner.latest_received_tick_counter = 46
+        runner.last_deriv_epoch = 1700000000
+        runner.last_deriv_tick_id = "R_10:1700000000"
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+        runner.active_contracts["previous-contract"] = {
+            "direction": "EVEN",
+            "type": "DIGITEVEN",
+            "amount": 0.35,
+            "symbol": "R_10",
+            "forecastId": "previous-forecast",
+            "subscriptionId": "previous-subscription",
+            "subscriptionSource": "proposal_open_contract",
+        }
+        runner._sync_active_contract_state()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+        base_received = time.perf_counter() - 0.120
+        old_prediction = {
+            "seq": 13,
+            "derivEpoch": 1700000000,
+            "derivTickId": "R_10:1700000000",
+            "tickIntervalMs": 2000.0,
+            "tickReceivedMonotonic": base_received,
+            "predictionReadyMonotonic": base_received + 0.050,
+            "decision": "ODD",
+            "receiveCounter": 45,
+            "forecastId": "forecast-old-waiter",
+            "votesEven": 2,
+            "votesOdd": 4,
+            "pDecision": 0.53,
+            "timing": {},
+        }
+        old_result = {
+            "cadence_valid": True,
+            "deriv_tick_id": "R_10:1700000000",
+            "cadence_interval_ms": 2000.0,
+            "new_forecast": {"forecast_id": "forecast-old-waiter"},
+        }
+        old_task = asyncio.create_task(runner.maybe_trade(old_result, old_prediction))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        self.assertFalse(
+            runner.trade_pipeline_lock.locked(),
+            "A prior-contract wait must not hold the global proposal/buy lock.",
+        )
+
+        runner.seq = 14
+        runner.last_deriv_epoch = 1700000002
+        runner.last_deriv_tick_id = "R_10:1700000002"
+        runner.latest_received_tick_counter = 46
+        current_received = time.perf_counter() - 0.060
+        current_prediction = {
+            "seq": 14,
+            "derivEpoch": 1700000002,
+            "derivTickId": "R_10:1700000002",
+            "tickIntervalMs": 2000.0,
+            "tickReceivedMonotonic": current_received,
+            "predictionReadyMonotonic": current_received + 0.025,
+            "decision": "EVEN",
+            "receiveCounter": 46,
+            "forecastId": "forecast-current-waiter",
+            "votesEven": 4,
+            "votesOdd": 2,
+            "pDecision": 0.54,
+            "timing": {},
+        }
+        current_result = {
+            "cadence_valid": True,
+            "deriv_tick_id": "R_10:1700000002",
+            "cadence_interval_ms": 2000.0,
+            "new_forecast": {"forecast_id": "forecast-current-waiter"},
+        }
+        current_task = asyncio.create_task(
+            runner.maybe_trade(current_result, current_prediction)
+        )
+        await asyncio.sleep(0.050)
+        self.assertFalse(
+            runner.trade_pipeline_lock.locked(),
+            "Successor forecasts must be able to wait independently of the buy lock.",
+        )
+
+        runner.active_contracts.pop("previous-contract")
+        runner._sync_active_contract_state()
+        await asyncio.gather(old_task, current_task)
+
+        proposals = [
+            item for item in runner.connection.requests if item.get("proposal") == 1
+        ]
+        buys = [item for item in runner.connection.requests if item.get("buy")]
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(len(buys), 1)
+        self.assertEqual(
+            proposals[0]["passthrough"]["forecast_id"],
+            "forecast-current-waiter",
+        )
+        self.assertEqual(
+            buys[0]["passthrough"]["deriv_tick_id"],
+            "R_10:1700000002",
+        )
+        self.assertIn("900001", runner.active_contracts)
+        self.assertEqual(
+            runner.active_contracts["900001"]["forecastId"],
+            "forecast-current-waiter",
+        )
+        opened = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "TRADE_OPENED"
+        )
+        self.assertGreaterEqual(
+            opened["details"]["timing"]["contract_idle_wait_ms"],
+            35.0,
+        )
+
     async def test_waiting_for_prior_contract_discards_old_tick_when_successor_arrives(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
