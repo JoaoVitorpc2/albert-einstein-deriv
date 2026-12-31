@@ -2028,7 +2028,34 @@ class DemoRunner:
         return True
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
-        """Serialize a complete tick-bound proposal/buy flow."""
+        """Wait for the prior one-tick contract without holding the buy pipeline lock."""
+        contract_idle_result = None
+        forecast = result.get("new_forecast") if isinstance(result, dict) else None
+        forecast_id = str(forecast.get("forecast_id") or "") if isinstance(forecast, dict) else ""
+        prediction_seq = int(prediction.get("seq", 0) or 0)
+        should_wait_for_contract = (
+            isinstance(result, dict)
+            and result.get("cadence_valid") is True
+            and bool(forecast_id)
+            and forecast_id == str(prediction.get("forecastId") or "")
+            and prediction_seq > 0
+            and prediction.get("decision") in ("EVEN", "ODD")
+            and self.desired_state == "RUNNING"
+            and not self.settlement_retry_contracts
+        )
+        if should_wait_for_contract:
+            contract_idle_started = time.perf_counter()
+            idle, idle_reason, idle_age_ms = await self._wait_for_contract_idle(prediction)
+            contract_idle_wait_ms = max(
+                0.0, (time.perf_counter() - contract_idle_started) * 1000.0
+            )
+            contract_idle_result = (
+                idle, idle_reason, idle_age_ms, contract_idle_wait_ms
+            )
+
+        # Only the short final validation + proposal/buy section is serialized.
+        # Other tick forecasts can wait for settlement concurrently and will be
+        # revalidated against the newest real tick after acquiring this lock.
         lock = getattr(self, "trade_pipeline_lock", None)
         if lock is None:
             lock = asyncio.Lock()
@@ -2037,7 +2064,10 @@ class DemoRunner:
         async with lock:
             pipeline_lock_wait_ms = max(0.0, (time.perf_counter() - lock_wait_started) * 1000.0)
             await self._maybe_trade_serial(
-                result, prediction, pipeline_lock_wait_ms=pipeline_lock_wait_ms
+                result,
+                prediction,
+                pipeline_lock_wait_ms=pipeline_lock_wait_ms,
+                contract_idle_result=contract_idle_result,
             )
 
     async def _maybe_trade_serial(
@@ -2046,6 +2076,7 @@ class DemoRunner:
         prediction: dict[str, Any],
         *,
         pipeline_lock_wait_ms: float | None = None,
+        contract_idle_result: tuple[bool, str, float | None, float] | None = None,
     ) -> None:
         """Buy only while the proposal and latest live tick match the prediction."""
         trade_started_monotonic = time.perf_counter()
@@ -2103,11 +2134,36 @@ class DemoRunner:
                 event_at=prediction_epoch,
             )
             return
-        contract_idle_wait_started = time.perf_counter()
-        idle, idle_reason, idle_age_ms = await self._wait_for_contract_idle(prediction)
-        contract_idle_wait_ms = max(
-            0.0, (time.perf_counter() - contract_idle_wait_started) * 1000.0
-        )
+        if contract_idle_result is None:
+            # This can occur only when the state changed between the cheap
+            # pre-wait validation and lock acquisition. Never block here while
+            # holding the pipeline lock; take a fail-closed instant snapshot.
+            self._refresh_contract_idle_event()
+            idle = (
+                not self.active_contracts
+                and not self.settling_contracts
+                and not self.settlement_retry_contracts
+            )
+            idle_reason = (
+                "settlement_persistence_pending"
+                if self.settlement_retry_contracts
+                else "prior_contract_still_open" if not idle else "ready"
+            )
+            idle_age_ms = None
+            contract_idle_wait_ms = 0.0
+        else:
+            idle, idle_reason, idle_age_ms, contract_idle_wait_ms = contract_idle_result
+
+        # Another task may have opened a contract while this forecast waited
+        # outside the lock. Recheck inside the lock to prevent overlapping buys.
+        self._refresh_contract_idle_event()
+        if self.settlement_retry_contracts:
+            idle = False
+            idle_reason = "settlement_persistence_pending"
+        elif self.active_contracts or self.settling_contracts:
+            idle = False
+            idle_reason = "prior_contract_still_open"
+
         trade_timing = dict(
             prediction.get("timing")
             if isinstance(prediction.get("timing"), dict) else {}
