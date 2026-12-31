@@ -4091,9 +4091,9 @@
       if(data.msg_type==='statement'&&state.pendingBuyMeta&&String(data.req_id??data.echo_req?.req_id)===String(state.pendingBuyMeta.statementReqId)){
         handlePendingBuyStatement(data);return;
       }
-      if(data.msg_type==='proposal'&&state.pendingProposal){
-        const proposalResponseReqId=data.req_id??data.echo_req?.req_id;
-        if(proposalResponseReqId===undefined||proposalResponseReqId===null||String(proposalResponseReqId)!==String(state.pendingProposal.proposalReqId))return;
+      if(data.msg_type==='proposal'){
+        // Correlation is checked by handleProposalResponse using the exact req_id.
+        // Let old responses reach that guard so they are explicitly audited/ignored.
         handleProposal(data).catch(error=>{
           if(state.pendingBuyMeta){
             state.pendingBuyMeta.uncertain=true;
@@ -4942,7 +4942,42 @@
     if(blockedOutboxItems)return reportTradeBlock(blockedOutboxItems+' resultado(s) financeiro(s) foram rejeitados pelo servidor e exigem revisão','outbox-review');
     if(state.tradeOutbox.length>=TRADE_OUTBOX_MAX_ITEMS-1)return reportTradeBlock('fila financeira quase cheia; sincronize os resultados já protegidos antes de abrir outro contrato','outbox-capacity');
     if(state.pendingSettlement)return reportTradeBlock('existe uma liquidação pendente de gravação','settlement-pending');
-    if(state.pendingProposal)return reportTradeBlock('já existe uma proposta aguardando resposta da Deriv','proposal-pending');
+    if(state.pendingProposal){
+      const previousProposal=state.pendingProposal;
+      const previousSeq=Number(previousProposal.tick||0);
+      const incomingSeq=Number(pred?.seq||0);
+      const isNewerRealTick=(
+        Number.isFinite(incomingSeq)
+        &&incomingSeq>previousSeq
+        &&Number(state.lastDerivEpoch)===Number(pred?.derivEpoch)
+        &&state.lastLiveTickIdentity===String(pred?.derivTickId||'')
+      );
+      if(isNewerRealTick&&!state.pendingBuyMeta&&!state.activeContract&&!state.pendingSettlement){
+        state.pendingProposal=null;
+        releaseDerivTradeReservation();
+        updateLocalTickAudit(
+          previousProposal,
+          'PROPOSTA SUBSTITUÍDA',
+          'tick sucessor '+String(pred.derivTickId)+' chegou antes da resposta; cotação antiga não será comprada',
+          'warn',
+          {timing:{
+            superseded_by_seq:incomingSeq,
+            superseded_by_forecast_id:String(pred.forecastId||''),
+            proposal_latency_ms:Number.isFinite(Number(previousProposal.proposalLatencyMs))
+              ?Number(previousProposal.proposalLatencyMs):null
+          }}
+        );
+        addLog(
+          'Cotação pendente do tick '+String(previousProposal.derivTickId||previousSeq)+
+          ' substituída pelo tick real mais recente '+String(pred.derivTickId)+
+          '. A resposta antiga será ignorada pelo req_id; nenhuma compra antiga será enviada.',
+          'warn'
+        );
+        updateResetPLButton();
+      }else{
+        return reportTradeBlock('já existe uma proposta mais recente aguardando resposta da Deriv','proposal-pending');
+      }
+    }
     if(state.pendingBuyMeta)return reportTradeBlock('existe uma compra enviada sem confirmação; o extrato da Deriv precisa ser conciliado antes de qualquer nova entrada','buy-confirmation-pending');
     if(state.activeContractMeta?.portfolioReviewPending){
       return reportTradeBlock('o contrato restaurado ainda não foi confirmado na carteira da Deriv; liquidação em revisão','portfolio-status-review');
