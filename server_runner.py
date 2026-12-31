@@ -29,7 +29,7 @@ CONTROL_POLL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
 CONTRACT_RESULT_WATCHDOG_SECONDS = 4.0
 CONTRACT_RESULT_WATCHDOG_MAX_SECONDS = 30.0
-MAX_PENDING_TRADE_TASKS = 3
+MAX_PENDING_TRADE_TASKS = 8
 MAX_ACTIVE_CONTRACTS = 5
 MAX_EXECUTABLE_TICK_AGE_MS = 10_000.0
 MIN_BUY_INTERVAL_MS = 1_700.0
@@ -247,6 +247,9 @@ class DemoRunner:
         self.last_tick_received_monotonic: float | None = None
         self.last_buy_request_monotonic: float | None = None
         self.buy_send_lock = asyncio.Lock()
+        self.trade_pipeline_lock = asyncio.Lock()
+        self.contract_idle_event = asyncio.Event()
+        self.contract_idle_event.set()
         self.tick_queue: asyncio.Queue | None = None
         self.balance: float | None = None
         self.currency: str | None = None
@@ -452,6 +455,42 @@ class DemoRunner:
             )
         return state
 
+    def _refresh_contract_idle_event(self) -> None:
+        state = self.session.get("state", {}) if isinstance(self.session, dict) else {}
+        pending_buys = state.get("pendingBuyRequests", {}) if isinstance(state, dict) else {}
+        has_pending_buy = isinstance(pending_buys, dict) and bool(pending_buys)
+        if self.active_contracts or self.settling_contracts or self.settlement_retry_contracts or has_pending_buy:
+            self.contract_idle_event.clear()
+        else:
+            self.contract_idle_event.set()
+
+    async def _wait_for_contract_idle(self, prediction: dict[str, Any]) -> tuple[bool, str, float | None]:
+        self._refresh_contract_idle_event()
+        if self.settlement_retry_contracts:
+            return False, "settlement_persistence_pending", None
+        if not self.active_contracts and not self.settling_contracts:
+            return True, "ready", 0.0
+        received_monotonic = finite_number(prediction.get("tickReceivedMonotonic"))
+        if received_monotonic is None:
+            return False, "invalid_tick_clock", None
+        age_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
+        remaining_ms = max(0.0, MAX_EXECUTABLE_TICK_AGE_MS - age_ms)
+        if remaining_ms <= 0:
+            return False, "tick_expired_waiting_for_contract", age_ms
+        try:
+            await asyncio.wait_for(self.contract_idle_event.wait(), timeout=remaining_ms / 1000.0)
+        except asyncio.TimeoutError:
+            age_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
+            return False, "tick_expired_waiting_for_contract", age_ms
+        age_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
+        if self.settlement_retry_contracts:
+            return False, "settlement_persistence_pending", age_ms
+        if self.active_contracts or self.settling_contracts:
+            return False, "prior_contract_still_open", age_ms
+        if age_ms >= MAX_EXECUTABLE_TICK_AGE_MS:
+            return False, "tick_expired_waiting_for_contract", age_ms
+        return True, "ready", age_ms
+
     def _sync_active_contract_state(self) -> None:
         if not self.session:
             return
@@ -471,6 +510,7 @@ class DemoRunner:
             self.pending_meta = None
             state["activeContract"] = None
             state["activeContractMeta"] = None
+        self._refresh_contract_idle_event()
 
     def has_open_contracts(self) -> bool:
         return bool(self.active_contracts)
@@ -1572,8 +1612,10 @@ class DemoRunner:
         entry_reason = ""
         settlement_pending = bool(
             self.settlement_retry_contracts
-            or self.settling_contracts
-            or any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())
+            or any(
+                bool(meta.get("portfolioReviewPending") or meta.get("settlementReviewPending"))
+                for meta in self.active_contracts.values()
+            )
         )
         dispatch_allowed = (
             self.desired_state == "RUNNING"
@@ -1682,7 +1724,12 @@ class DemoRunner:
         return max(0.0, MIN_BUY_INTERVAL_MS - elapsed_ms)
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
-        """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
+        """Serialize a complete tick-bound proposal/buy flow."""
+        async with self.trade_pipeline_lock:
+            await self._maybe_trade_serial(result, prediction)
+
+    async def _maybe_trade_serial(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
+        """Buy only while the proposal and latest live tick match the prediction."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
         prediction_epoch = finite_number(prediction.get("derivEpoch"))
         forecast = result.get("new_forecast") if isinstance(result, dict) else None
