@@ -2550,16 +2550,29 @@ class DemoRunner:
                 # A different tick may have arrived while this proposal was
                 # waiting for Deriv or for the final buy lock. Revalidate at
                 # the last possible point before sending the purchase.
-                if not self._prediction_is_current_tick(prediction):
+                buy_signal_current, buy_signal_reason, buy_signal_age_ms, buy_window_ms = signal_currentness()
+                if not buy_signal_current:
                     pending_requests.pop(str(prediction_seq), None)
                     self.record_event(
                         "ENTRY_SKIPPED",
-                        "Proposta descartada no bloqueio final: um tick sucessor chegou antes do envio do buy.",
+                        "Proposta descartada no bloqueio final: " + (
+                            "um tick sucessor chegou antes do envio do buy."
+                            if buy_signal_reason == "tick_superseded_before_proposal"
+                            else "a janela de execução do tick expirou antes do envio do buy."
+                        ),
                         seq=prediction_seq,
                         forecast_id=meta.get("forecastId"),
-                        reason_code="tick_superseded_at_buy_lock",
+                        reason_code=(
+                            "tick_superseded_at_buy_lock"
+                            if buy_signal_reason == "tick_superseded_before_proposal"
+                            else "tick_expired_at_buy_lock"
+                            if buy_signal_reason == "tick_expired_before_proposal"
+                            else buy_signal_reason
+                        ),
                         proposal_id=str(proposal_id),
                         proposal_spot_time=proposal_spot_time,
+                        signal_age_ms=round(buy_signal_age_ms, 2) if buy_signal_age_ms is not None else None,
+                        execution_window_ms=buy_window_ms,
                         latest_deriv_epoch=self.last_deriv_epoch,
                         latest_receive_counter=self.latest_received_tick_counter,
                         expected_receive_counter=prediction.get("receiveCounter"),
