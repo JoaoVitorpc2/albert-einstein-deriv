@@ -55,7 +55,7 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function maybeRequestTrade(pred){")
         ]
         request = self.html[
-            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function maybeRequestTradeNow(pred){"):
             self.html.index("async function handleProposal(data){")
         ]
         proposal = self.html[
@@ -146,7 +146,7 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function isApiTrue(")
         ]
         gate = self.html[
-            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function maybeRequestTradeNow(pred){"):
             self.html.index("async function handleProposal(data){")
         ]
         proposal = self.html[
@@ -173,7 +173,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data?.req_id??data?.echo_req?.req_id", handle_buy)
         self.assertIn("buySentAtEpoch", proposal)
         durable_save = proposal.index("const buyStatePersisted=await persistMartingaleState();")
-        buy_send = proposal.index("send({buy:p.id,price:ask,req_id:buyReqId})")
+        buy_send = proposal.index("send({buy:p.id,price:ask,passthrough:pending.tradeCorrelation,req_id:buyReqId})")
         self.assertLess(durable_save, buy_send)
         self.assertIn("if(!buyStatePersisted)", proposal[durable_save:buy_send])
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal[durable_save:buy_send])
@@ -362,7 +362,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("settlementReviewPending:true", settlement_review)
         self.assertIn("LIQUIDAÇÃO EM REVISÃO", settlement_review)
         trade_gate = self.html[
-            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function maybeRequestTradeNow(pred){"):
             self.html.index("async function handleProposal(data){")
         ]
         self.assertIn("settlement-status-review", trade_gate)
@@ -418,7 +418,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.contractSubscriptionId=data.subscription.id", contract_updates)
 
         gate = self.html[
-            self.html.index("function maybeRequestTrade(pred){"):
+            self.html.index("async function maybeRequestTradeNow(pred){"):
             self.html.index("async function handleProposal(data){")
         ]
         self.assertIn("portfolioReviewPending", gate)
