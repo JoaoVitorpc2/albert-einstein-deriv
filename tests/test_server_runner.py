@@ -838,14 +838,15 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-        # The 15-second watchdog must be left scheduled once for an open position,
-        # but it must not keep this unit test's isolated event loop alive.
-        follow_up = runner.contract_recovery_tasks.get("900001")
-        self.assertIsNotNone(follow_up)
-        self.assertFalse(follow_up.done())
-        follow_up.cancel()
-        await asyncio.gather(follow_up, return_exceptions=True)
+        # With a healthy per-contract subscription, periodic portfolio polling
+        # is replaced by the four-second silence watchdog.
         self.assertNotIn("900001", runner.contract_recovery_tasks)
+        watchdog = runner.contract_watchdog_tasks.get("900001")
+        self.assertIsNotNone(watchdog)
+        self.assertFalse(watchdog.done())
+        watchdog.cancel()
+        await asyncio.gather(watchdog, return_exceptions=True)
+        self.assertNotIn("900001", runner.contract_watchdog_tasks)
 
     async def test_individual_open_status_keeps_contract_blocked_when_portfolio_snapshot_disagrees(self):
         runner = await self._runner_with_contract("open", False)
