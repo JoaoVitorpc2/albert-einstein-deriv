@@ -27,6 +27,8 @@ MIN_STAKE = 0.35
 MAX_STAKE = 100000.0
 CONTROL_POLL_SECONDS = 2.0
 TICK_STALE_SECONDS = 75.0
+CONTRACT_RESULT_WATCHDOG_SECONDS = 4.0
+CONTRACT_RESULT_WATCHDOG_MAX_SECONDS = 30.0
 MAX_PENDING_TRADE_TASKS = 3
 MAX_ACTIVE_CONTRACTS = 5
 MAX_EXECUTABLE_TICK_AGE_MS = 10_000.0
@@ -254,6 +256,10 @@ class DemoRunner:
         self.settlement_tasks: dict[str, asyncio.Task] = {}
         self.contract_recovery_tasks: dict[str, asyncio.Task] = {}
         self.contract_recovery_attempts: dict[str, int] = {}
+        self.contract_watchdog_tasks: dict[str, asyncio.Task] = {}
+        self.contract_watchdog_events: dict[str, asyncio.Event] = {}
+        self.contract_last_update_monotonic: dict[str, float] = {}
+        self.contract_watchdog_attempts: dict[str, int] = {}
         self.settlement_retry_contracts: set[str] = set()
         self.update_lock = asyncio.Lock()
         self.shutdown_requested = False
@@ -633,10 +639,9 @@ class DemoRunner:
                     if status == "open":
                         if not meta.get("subscriptionId"):
                             retry = True
-                        # A carteira confirmou open; mesmo com stream ativo,
-                        # mantemos snapshots periódicos para detectar silêncio.
-                        self.contract_recovery_attempts[contract_id] = 4
-                        retry = True
+                        else:
+                            self.contract_recovery_attempts.pop(contract_id, None)
+                            self._schedule_contract_watchdog(contract_id)
                         return
                 retry = True
                 log.warning(
@@ -921,15 +926,13 @@ class DemoRunner:
             else:
                 meta["subscriptionId"] = None
                 meta["subscriptionSource"] = None
+            if contract_id in self.active_contracts and meta.get("subscriptionId"):
+                self._schedule_contract_watchdog(contract_id)
             contract = restored_contract.get("proposal_open_contract")
             if isinstance(contract, dict):
                 await self.handle_contract(contract)
-            if contract_id in self.active_contracts:
-                if not meta.get("subscriptionId"):
-                    self._schedule_contract_reconciliation(contract_id, immediate=True)
-                else:
-                    self.contract_recovery_attempts[contract_id] = 4
-                    self._schedule_contract_reconciliation(contract_id)
+            if contract_id in self.active_contracts and not meta.get("subscriptionId"):
+                self._schedule_contract_reconciliation(contract_id, immediate=True)
 
         await self.update(self.runtime_status(), error=None)
         log.info("Conexão DEMO ativa para %s / %s.", self.session.get("account_id"), symbol)
@@ -981,6 +984,7 @@ class DemoRunner:
         error = task.exception()
         if error is not None:
             self.settlement_retry_contracts.add(contract_id)
+            self._stop_contract_watchdog(contract_id)
             log.warning(
                 "Falha ao registrar liquidação do contrato %s: %s. "
                 "O estado será reconciliado com portfolio e proposal_open_contract.",
@@ -988,6 +992,164 @@ class DemoRunner:
                 str(error)[:220],
             )
             self._schedule_contract_reconciliation(contract_id)
+
+    def _stop_contract_watchdog(self, contract_id: str) -> None:
+        """Wake the monitor so it can exit after the contract leaves the active set."""
+        wake = self.contract_watchdog_events.get(str(contract_id))
+        if wake is not None:
+            wake.set()
+
+    def _schedule_contract_watchdog(self, contract_id: str) -> None:
+        """Check a silent contract stream after four seconds, then reattach with backoff."""
+        key = str(contract_id)
+        if (
+            not self.connection or self.shutdown_requested
+            or key not in self.active_contracts
+            or key in self.settlement_retry_contracts
+        ):
+            return
+        current = self.contract_watchdog_tasks.get(key)
+        if current is not None and not current.done():
+            return
+        self.contract_last_update_monotonic.setdefault(key, time.monotonic())
+        self.contract_watchdog_events.setdefault(key, asyncio.Event())
+
+        async def monitor() -> None:
+            interval = CONTRACT_RESULT_WATCHDOG_SECONDS
+            try:
+                while (
+                    self.connection and not self.shutdown_requested
+                    and key in self.active_contracts
+                    and key not in self.settlement_retry_contracts
+                    and key not in self.settling_contracts
+                ):
+                    wake = self.contract_watchdog_events.get(key)
+                    if wake is None:
+                        return
+                    wake.clear()
+                    last_update = self.contract_last_update_monotonic.get(key, time.monotonic())
+                    remaining = max(0.05, interval - (time.monotonic() - last_update))
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=remaining)
+                        interval = CONTRACT_RESULT_WATCHDOG_SECONDS
+                        continue
+                    except asyncio.TimeoutError:
+                        pass
+
+                    if (
+                        key not in self.active_contracts
+                        or key in self.settlement_retry_contracts
+                        or key in self.settling_contracts
+                    ):
+                        return
+                    connection = self.connection
+                    if connection is None:
+                        return
+                    probe_started_after = self.contract_last_update_monotonic.get(key, 0.0)
+                    probe_started_at = time.monotonic()
+                    try:
+                        snapshot = await connection.request({
+                            "proposal_open_contract": 1,
+                            "contract_id": int(key),
+                        }, timeout=8.0)
+                        contract = snapshot.get("proposal_open_contract")
+                        if not isinstance(contract, dict):
+                            raise RunnerError(
+                                f"A Deriv não devolveu o contrato {key} na verificação de silêncio."
+                            )
+
+                        if deriv_contract_is_terminal(contract):
+                            log.info(
+                                "Watchdog encontrou a liquidação do contrato %s após %.0f ms sem atualização do stream.",
+                                key,
+                                max(0.0, (probe_started_at - probe_started_after) * 1000.0),
+                            )
+                            self._schedule_contract_update(contract)
+                            settlement_task = self.settlement_tasks.get(key)
+                            if settlement_task is not None and not settlement_task.done():
+                                await asyncio.shield(settlement_task)
+                            return
+
+                        latest_update = self.contract_last_update_monotonic.get(key, 0.0)
+                        if latest_update > probe_started_after:
+                            interval = CONTRACT_RESULT_WATCHDOG_SECONDS
+                            continue
+
+                        meta = self.active_contracts.get(key)
+                        if not isinstance(meta, dict):
+                            return
+                        old_subscription = (
+                            str(meta.get("subscriptionId") or "")
+                            if meta.get("subscriptionSource") == "proposal_open_contract"
+                            else ""
+                        )
+                        if old_subscription:
+                            try:
+                                await connection.request({"forget": old_subscription}, timeout=3.0)
+                            except Exception as exc:
+                                log.warning(
+                                    "Não foi possível liberar a assinatura silenciosa %s do contrato %s: %s",
+                                    old_subscription, key, str(exc)[:140],
+                                )
+                        meta["subscriptionId"] = None
+                        meta["subscriptionSource"] = None
+                        refreshed = await connection.request({
+                            "proposal_open_contract": 1,
+                            "contract_id": int(key),
+                            "subscribe": 1,
+                        }, timeout=8.0)
+                        subscription = refreshed.get("subscription")
+                        if isinstance(subscription, dict) and subscription.get("id"):
+                            meta["subscriptionId"] = str(subscription["id"])
+                            meta["subscriptionSource"] = "proposal_open_contract"
+                        refreshed_contract = refreshed.get("proposal_open_contract")
+                        if isinstance(refreshed_contract, dict):
+                            self.contract_last_update_monotonic[key] = time.monotonic()
+                            if deriv_contract_is_terminal(refreshed_contract):
+                                self._schedule_contract_update(refreshed_contract)
+                                settlement_task = self.settlement_tasks.get(key)
+                                if settlement_task is not None and not settlement_task.done():
+                                    await asyncio.shield(settlement_task)
+                                return
+                        if not meta.get("subscriptionId"):
+                            self._schedule_contract_reconciliation(key, immediate=True)
+
+                        attempts = self.contract_watchdog_attempts.get(key, 0) + 1
+                        self.contract_watchdog_attempts[key] = attempts
+                        interval = min(
+                            CONTRACT_RESULT_WATCHDOG_MAX_SECONDS,
+                            CONTRACT_RESULT_WATCHDOG_SECONDS * (2 ** attempts),
+                        )
+                        log.warning(
+                            "Stream do contrato %s ficou silencioso; snapshot ainda aberto e assinatura reconstruída. Próxima revisão em %.0f s.",
+                            key, interval,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        attempts = self.contract_watchdog_attempts.get(key, 0) + 1
+                        self.contract_watchdog_attempts[key] = attempts
+                        interval = min(
+                            CONTRACT_RESULT_WATCHDOG_MAX_SECONDS,
+                            CONTRACT_RESULT_WATCHDOG_SECONDS * (2 ** attempts),
+                        )
+                        log.warning(
+                            "Watchdog não conseguiu reconciliar o contrato %s: %s. Nova tentativa em %.0f s.",
+                            key, str(exc)[:160], interval,
+                        )
+            except asyncio.CancelledError:
+                raise
+            finally:
+                current_task = asyncio.current_task()
+                if self.contract_watchdog_tasks.get(key) is current_task:
+                    self.contract_watchdog_tasks.pop(key, None)
+                if key not in self.active_contracts:
+                    self.contract_watchdog_events.pop(key, None)
+                    self.contract_last_update_monotonic.pop(key, None)
+                    self.contract_watchdog_attempts.pop(key, None)
+
+        task = asyncio.create_task(monitor())
+        self.contract_watchdog_tasks[key] = task
 
     def _schedule_contract_update(self, contract: dict[str, Any]) -> None:
         contract_id = str(contract.get("contract_id") or "")
@@ -1003,6 +1165,11 @@ class DemoRunner:
             if previous is None or (current_time is not None and (previous_time is None or current_time >= previous_time)):
                 self.pending_contract_updates[contract_id] = dict(contract)
             return
+        self.contract_last_update_monotonic[contract_id] = time.monotonic()
+        self.contract_watchdog_attempts[contract_id] = 0
+        wake = self.contract_watchdog_events.get(contract_id)
+        if wake is not None:
+            wake.set()
         current = self.settlement_tasks.get(contract_id)
         if current is not None and not current.done():
             return
@@ -1012,14 +1179,33 @@ class DemoRunner:
             lambda completed, key=contract_id: self._observe_settlement_task(key, completed)
         )
 
+    async def _control_poll_loop(self) -> None:
+        """Refresh leases and controls without delaying the WebSocket consumer."""
+        while not self.shutdown_requested:
+            await asyncio.sleep(CONTROL_POLL_SECONDS)
+            if self.shutdown_requested:
+                return
+            await self.update(self.runtime_status())
+            lease = await self.get_lease()
+            if lease is None:
+                raise RunnerError("A sessão do worker não possui mais um lease válido.")
+            self.session.update(lease)
+            self.config = self.session.get("settings", {})
+            self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
+            if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
+                await self.update("STOPPED", desired_state="STOPPED")
+                return
+            if self.session.get("status") == "MANUAL_REVIEW":
+                return
+
     async def stream_loop(self) -> None:
         if not self.connection:
             return
-        # O leitor do WebSocket só recebe e enfileira ticks. A análise neural
-        # roda em uma tarefa serial separada, mantendo a ordem e não bloqueando
-        # o recebimento de contratos, saldo ou dos próximos ticks da Deriv.
+        # WebSocket dispatch, neural processing and HTTP control polling run
+        # independently. Slow DB/API control calls must never block contract results.
         self.tick_queue = asyncio.Queue()
         processor = asyncio.create_task(self._tick_processing_loop())
+        control_poller = asyncio.create_task(self._control_poll_loop())
         try:
             while not self.shutdown_requested:
                 if processor.done():
@@ -1027,20 +1213,12 @@ class DemoRunner:
                     if error is not None:
                         raise RunnerError("A fila de processamento neural falhou.") from error
                     raise RunnerError("A fila de processamento neural foi encerrada inesperadamente.")
+                if control_poller.done():
+                    error = control_poller.exception()
+                    if error is not None:
+                        raise RunnerError("A atualização de controle do worker falhou.") from error
+                    return
 
-                if time.monotonic() - self.last_control_poll >= CONTROL_POLL_SECONDS:
-                    await self.update(self.runtime_status())
-                    lease = await self.get_lease()
-                    if lease is None:
-                        return
-                    self.session.update(lease)
-                    self.config = self.session.get("settings", {})
-                    self.desired_state = str(self.session.get("desired_state", "PAUSED")).upper()
-                    if self.desired_state == "DISCONNECT" and not self.has_open_contracts():
-                        await self.update("STOPPED", desired_state="STOPPED")
-                        return
-                    if self.session.get("status") == "MANUAL_REVIEW":
-                        return
                 try:
                     message = await self.connection.next_message(timeout=1.0)
                 except asyncio.TimeoutError:
@@ -1076,16 +1254,22 @@ class DemoRunner:
                     self._accept_balance(message.get("balance"))
                     await self.update(self.runtime_status())
                 elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
-                    # A gravação do resultado não pode bloquear o recebimento do
-                    # próximo tick. Cada contrato liquida em sua própria tarefa.
                     self._schedule_contract_update(message["proposal_open_contract"])
         finally:
-            if not processor.done():
-                processor.cancel()
-            try:
-                await processor
-            except (asyncio.CancelledError, Exception):
-                pass
+            for task in (processor, control_poller):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(processor, control_poller, return_exceptions=True)
+            watchdogs = list(self.contract_watchdog_tasks.values())
+            for task in watchdogs:
+                if not task.done():
+                    task.cancel()
+            if watchdogs:
+                await asyncio.gather(*watchdogs, return_exceptions=True)
+            self.contract_watchdog_tasks.clear()
+            self.contract_watchdog_events.clear()
+            self.contract_last_update_monotonic.clear()
+            self.contract_watchdog_attempts.clear()
             self.tick_queue = None
 
     async def handle_tick(
@@ -1999,6 +2183,7 @@ class DemoRunner:
             meta["subscriptionId"] = str(subscription["id"])
             meta["subscriptionSource"] = "proposal_open_contract"
             self._sync_active_contract_state()
+            self._schedule_contract_watchdog(contract_id)
             current_status = self.runtime_status()
             await self.update(
                 current_status,
@@ -2052,6 +2237,7 @@ class DemoRunner:
         if contract_id in {str(item) for item in state.get("settledIds", [])}:
             # Recupera crash ocorrido depois de gravar o resultado e antes de
             # remover o contrato ativo do snapshot persistido; não reaplica P/L.
+            self._stop_contract_watchdog(contract_id)
             subscription_id = meta.get("subscriptionId")
             if meta.get("subscriptionSource") == "proposal_open_contract" and subscription_id and self.connection:
                 try:
@@ -2076,6 +2262,7 @@ class DemoRunner:
             if buy_price is not None and sell_price is not None:
                 profit = sell_price - buy_price
         if profit is None:
+            self._stop_contract_watchdog(contract_id)
             self.settlement_retry_contracts.add(contract_id)
             self.desired_state = "PAUSED"
             await self.update(
@@ -2181,6 +2368,7 @@ class DemoRunner:
             except Exception as exc:
                 log.warning("Não foi possível liberar a assinatura do contrato %s: %s", contract_id, str(exc)[:120])
         self.active_contracts.pop(contract_id, None)
+        self._stop_contract_watchdog(contract_id)
         self.settlement_retry_contracts.discard(contract_id)
         self.contract_recovery_attempts.pop(contract_id, None)
         # Uma reconciliação pode estar aguardando esta própria tarefa de liquidação.
