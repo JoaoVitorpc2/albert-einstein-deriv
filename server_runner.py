@@ -1642,9 +1642,8 @@ class DemoRunner:
         elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:
             entry_reason_code = "pending_proposal_capacity"
             entry_reason = "Fila de propostas pendentes atingiu o limite de segurança."
-        elif len(self.active_contracts) + pending_buy_count >= MAX_ACTIVE_CONTRACTS:
-            entry_reason_code = "open_contract_capacity"
-            entry_reason = "Limite de contratos abertos e compras pendentes atingido."
+        # A posição anterior não descarta este tick: maybe_trade aguardará a
+        # liquidação por uma janela limitada e só comprará se o tick continuar atual.
         if dispatch_allowed and not entry_reason_code:
             self._record_tick_audit(
                 seq=self.seq,
@@ -2484,6 +2483,7 @@ class DemoRunner:
         if profit is None:
             self._stop_contract_watchdog(contract_id)
             self.settlement_retry_contracts.add(contract_id)
+            self._refresh_contract_idle_event()
             self.desired_state = "PAUSED"
             await self.update(
                 "SETTLEMENT_REVIEW",
@@ -2524,6 +2524,7 @@ class DemoRunner:
             "settled_epoch": settled_epoch,
         }
         self.settling_contracts.add(contract_id)
+        self._refresh_contract_idle_event()
         try:
             trade_result = None
             retry_delays = (0.25, 0.75, 1.5)
@@ -2546,6 +2547,8 @@ class DemoRunner:
                 raise RunnerError("O servidor não confirmou a persistência do resultado.")
         except Exception:
             self.settling_contracts.discard(contract_id)
+            self.settlement_retry_contracts.add(contract_id)
+            self._refresh_contract_idle_event()
             raise
         operation_feedback = trade_result.get("operation_prequential", {})
         self.record_event(
@@ -2589,6 +2592,7 @@ class DemoRunner:
                 log.warning("Não foi possível liberar a assinatura do contrato %s: %s", contract_id, str(exc)[:120])
         self.active_contracts.pop(contract_id, None)
         self.pending_settlement_updates.pop(contract_id, None)
+        self._refresh_contract_idle_event()
         self._stop_contract_watchdog(contract_id)
         self.settlement_retry_contracts.discard(contract_id)
         self.contract_recovery_attempts.pop(contract_id, None)
