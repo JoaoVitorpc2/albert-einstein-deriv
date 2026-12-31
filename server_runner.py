@@ -2574,6 +2574,7 @@ class DemoRunner:
                     latest_deriv_epoch=self.last_deriv_epoch,
                     latest_receive_counter=self.latest_received_tick_counter,
                     expected_receive_counter=prediction.get("receiveCounter"),
+                    superseded_by_seq=meta.get("supersededByTickSeq"),
                     event_at=prediction_epoch,
                 )
                 await self.update(self.runtime_status())
