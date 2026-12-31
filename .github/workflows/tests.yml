@@ -75,6 +75,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_server_runner.py' -k new_real_tick_reclaims_only_superseded_proposal_capacity -v
           python -m unittest discover -s tests -p 'test_server_runner.py' -k each_forecast_keeps_its_own_latency_telemetry -v
           python -m unittest discover -s tests -p 'test_tick_streaming_ui.py' -k tick_latency_diagnostics_expose_each_execution_stage -v
+          python -m unittest discover -s tests -p 'test_tick_streaming_ui.py' -k local_pending_proposal_is_replaced_only_by_a_newer_real_tick -v
         timeout-minutes: 2
       - name: Run engine and auditor tests
         run: python -m unittest discover -s tests -v
