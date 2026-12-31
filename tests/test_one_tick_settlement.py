@@ -61,6 +61,7 @@ class BurstContractConnection:
         self.index = 0
         self.runner = None
         self.requests = []
+        self.settlement_persisted = asyncio.Event()
 
     async def next_message(self, timeout=1.0):
         if self.index < len(self.contracts):
@@ -70,6 +71,10 @@ class BurstContractConnection:
                 "msg_type": "proposal_open_contract",
                 "proposal_open_contract": dict(contract),
             }
+        try:
+            await asyncio.wait_for(self.settlement_persisted.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            pass
         if self.runner is not None:
             self.runner.shutdown_requested = True
         raise asyncio.TimeoutError()
@@ -264,6 +269,7 @@ class OneTickSettlementTests(unittest.IsolatedAsyncioTestCase):
                 state = payload.get("state", {})
                 if str(contract_id) in {str(item) for item in state.get("settledIds", [])}:
                     finalized.set()
+                    connection.settlement_persisted.set()
                 return {
                     "ok": True,
                     "persisted_event_seq": state.get("eventSeq", 0),
