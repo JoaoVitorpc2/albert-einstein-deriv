@@ -915,24 +915,25 @@ class ServerRunnerTests(unittest.TestCase):
             "state": {},
         }
         state = runner.state_defaults()
-        state["pendingBuyRequests"] = {
-            "7": {
-                "symbol": "R_10",
-                "derivTickId": "R_10:1700000000",
-                "forecastId": "forecast-7",
-                "proposalReqId": 101,
-                "proposalResponseReqId": 101,
-                "proposalId": "proposal-7",
-                "proposalSpotEpoch": 1700000000,
-                "buyReqId": 102,
-                "buyResponseReqId": 102,
-            }
+        trace_meta = {
+            "symbol": "R_10",
+            "derivTickId": "R_10:1700000000",
+            "forecastId": "forecast-7",
+            "proposalReqId": 101,
+            "proposalResponseReqId": 101,
+            "proposalId": "proposal-7",
+            "proposalSpotEpoch": 1700000000,
+            "buyReqId": 102,
+            "buyResponseReqId": 102,
         }
+        state["pendingBuyRequests"] = {"7": trace_meta}
+        runner.execution_meta_by_forecast["forecast-7"] = trace_meta
+        state["pendingBuyRequests"].clear()
         runner.tick_stream_req_id = 99
         runner.tick_stream_subscription_id = "ticks-sub-99"
         event = runner.record_event(
-            "PROPOSAL_SUBMITTED",
-            "proposal sent",
+            "PROPOSAL_REJECTED",
+            "proposal rejected",
             seq=7,
             forecast_id="forecast-7",
         )

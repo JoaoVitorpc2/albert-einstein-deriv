@@ -296,6 +296,7 @@ class DemoRunner:
         self.last_deriv_tick_id: str | None = None
         self.tick_stream_req_id: int | None = None
         self.tick_stream_subscription_id: str | None = None
+        self.execution_meta_by_forecast: dict[str, dict[str, Any]] = {}
         self.latest_received_tick_counter = 0
         self.last_tick_received_monotonic: float | None = None
         self.last_buy_request_monotonic: float | None = None
@@ -801,6 +802,10 @@ class DemoRunner:
                     (item for item in candidates if str(item.get("forecastId") or "") == forecast_id),
                     None,
                 )
+                if meta is None:
+                    cached_meta = self.execution_meta_by_forecast.get(forecast_id)
+                    if isinstance(cached_meta, dict):
+                        meta = cached_meta
             trace = {
                 "symbol": (meta.get("symbol") if isinstance(meta, dict) else None) or self.session.get("symbol"),
                 "tick_identity": meta.get("derivTickId") if isinstance(meta, dict) else details.get("deriv_tick_id"),
@@ -2185,23 +2190,16 @@ class DemoRunner:
             "tickIntervalMs": result.get("cadence_interval_ms"),
             "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
         }
+        forecast_trace_key = str(meta.get("forecastId") or "")
+        if forecast_trace_key:
+            self.execution_meta_by_forecast[forecast_trace_key] = meta
+            while len(self.execution_meta_by_forecast) > 500:
+                self.execution_meta_by_forecast.pop(next(iter(self.execution_meta_by_forecast)))
 
         # Reserva a identidade antes de consultar a proposta; qualquer resposta
         # tardia permanece vinculada a este forecast e nunca é reaproveitada.
         state["lastTradeSeq"] = prediction_seq
         pending_requests[str(prediction_seq)] = meta
-        self.record_event(
-            "PROPOSAL_SUBMITTED",
-            f"Cotação solicitada à Deriv: {contract_type} · stake {amount:.2f}.",
-            seq=prediction_seq,
-            forecast_id=meta.get("forecastId"),
-            direction=meta.get("direction"),
-            ask_price=amount,
-            votes_for=votes_for,
-            timing=meta.get("timing"),
-            event_at=prediction_epoch,
-        )
-        await self.update("BUYING")
         def signal_currentness() -> tuple[bool, str, float | None, float | None]:
             received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
             interval_ms_value = finite_number(prediction.get("tickIntervalMs"))
@@ -2248,6 +2246,33 @@ class DemoRunner:
             await self.update(self.runtime_status())
             return
 
+        if not self.connection:
+            pending_requests.pop(str(prediction_seq), None)
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Cotação não enviada: conexão WebSocket da Deriv indisponível.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                reason_code="deriv_connection_unavailable_before_proposal",
+                event_at=prediction_epoch,
+            )
+            await self.update(self.runtime_status())
+            return
+        await self.update("BUYING")
+        proposal_req_id = self._next_deriv_request_id()
+        meta["proposalReqId"] = proposal_req_id
+        self.record_event(
+            "PROPOSAL_SUBMITTED",
+            f"Cotação solicitada à Deriv: {contract_type} · stake {amount:.2f}.",
+            seq=prediction_seq,
+            forecast_id=meta.get("forecastId"),
+            direction=meta.get("direction"),
+            ask_price=amount,
+            votes_for=votes_for,
+            timing=meta.get("timing"),
+            event_at=prediction_epoch,
+        )
+
         buy_sent = False
         phase = "proposal"
         proposal_started_monotonic = time.perf_counter()
@@ -2260,10 +2285,6 @@ class DemoRunner:
             "deriv_epoch": int(prediction_epoch or 0),
         }
         try:
-            if not self.connection:
-                raise RunnerError("WebSocket da Deriv indisponível antes da cotação.")
-            proposal_req_id = self._next_deriv_request_id()
-            meta["proposalReqId"] = proposal_req_id
             proposed = await self.connection.request({
                 "proposal": 1,
                 "amount": amount,
@@ -2840,6 +2861,9 @@ class DemoRunner:
             settled_epoch=settled_epoch,
             event_at=settled_epoch,
         )
+        settled_forecast_id = str(meta.get("forecastId") or "")
+        if settled_forecast_id:
+            self.execution_meta_by_forecast.pop(settled_forecast_id, None)
         state["settledIds"] = (list(state.get("settledIds", [])) + [contract_id])[-100:]
         self.settling_contracts.discard(contract_id)
         state["pl"] = float(state.get("pl", 0.0)) + profit
