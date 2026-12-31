@@ -2064,7 +2064,7 @@ class DemoRunner:
         return True
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
-        """Wait for the prior one-tick contract without holding the buy pipeline lock."""
+        """Wait for the prior contract outside the buy lock, then process this tick."""
         contract_idle_result = None
         forecast = result.get("new_forecast") if isinstance(result, dict) else None
         forecast_id = str(forecast.get("forecast_id") or "") if isinstance(forecast, dict) else ""
@@ -2093,13 +2093,13 @@ class DemoRunner:
         # Do not hold a global lock while waiting for Deriv: a slow quote for an
         # older tick must not stall the proposal pipeline for a newer real tick.
         # buy_send_lock is retained for the final one-at-a-time purchase gate.
-        await self._maybe_trade_serial(
+        await self._maybe_trade_for_tick(
             result,
             prediction,
             contract_idle_result=contract_idle_result,
         )
 
-    async def _maybe_trade_serial(
+    async def _maybe_trade_for_tick(
         self,
         result: dict[str, Any],
         prediction: dict[str, Any],
