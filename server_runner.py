@@ -2028,6 +2028,12 @@ class DemoRunner:
         proposal_started_monotonic = time.perf_counter()
         proposal_latency_ms: float | None = None
         buy_started_monotonic: float | None = None
+        trade_correlation = {
+            "prediction_seq": prediction_seq,
+            "forecast_id": str(meta.get("forecastId") or ""),
+            "deriv_tick_id": str(meta.get("derivTickId") or ""),
+            "deriv_epoch": int(prediction_epoch or 0),
+        }
         try:
             proposed = await self.connection.request({
                 "proposal": 1,
@@ -2038,7 +2044,14 @@ class DemoRunner:
                 "duration": 1,
                 "duration_unit": "t",
                 "underlying_symbol": self.session["symbol"],
+                "passthrough": trade_correlation,
             }, timeout=8.0)
+            meta["proposalReqId"] = proposed.get("req_id")
+            proposal_echo = proposed.get("echo_req", {}).get("passthrough") if isinstance(proposed.get("echo_req"), dict) else None
+            if isinstance(proposal_echo, dict) and any(
+                str(proposal_echo.get(key)) != str(value) for key, value in trade_correlation.items()
+            ):
+                raise RunnerError("A Deriv devolveu uma proposta com passthrough de outro tick.")
             proposal = proposed.get("proposal")
             proposal_id = proposal.get("id") if isinstance(proposal, dict) else None
             proposal_spot_time = finite_number(proposal.get("spot_time")) if isinstance(proposal, dict) else None
@@ -2067,43 +2080,49 @@ class DemoRunner:
                 )
                 await self.update(self.runtime_status())
                 return
-            # proposal.spot_time already proves this quote belongs to the forecast tick.
-            # A newer tick may have arrived during the request; that must not invalidate
-            # the already matched proposal or turn every network-latent quote into a miss.
-            # Buy requests are serialized and spaced at least 1,700 ms apart. If this
-            # proposal waited behind another buy, discard it rather than send stale.
+            # A proposta precisa continuar vinculada ao tick mais recente no
+            # instante do envio. Um successor já recebido invalida esta cotação.
             phase = "buy"
-            remaining_buy_interval_ms = 0.0
-            async with self.buy_send_lock:
-                remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
-                if remaining_buy_interval_ms <= 0:
-                    buy_started_monotonic = time.perf_counter()
-                    state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
-                    self.last_buy_request_monotonic = buy_started_monotonic
-                    buy_sent = True
-                    purchased = await self.connection.request({
-                        "buy": str(proposal_id),
-                        "price": ask_price,
-                    }, timeout=8.0)
-            if remaining_buy_interval_ms > 0:
+            if self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0):
                 pending_requests.pop(str(prediction_seq), None)
-                state["buyUncertain"] = any(
-                    bool(item.get("uncertain"))
-                    for item in pending_requests.values() if isinstance(item, dict)
-                )
                 self.record_event(
                     "ENTRY_SKIPPED",
-                    "Proposta descartada: o intervalo mínimo de 1.700 ms entre compras ainda não havia terminado; nenhum buy foi enviado.",
+                    "Proposta descartada: tick sucessor recebido antes do envio do buy; a cotação antiga não será comprada.",
                     seq=prediction_seq,
-                    forecast_id=meta.get("forecastId"),
-                    reason_code="minimum_buy_interval",
-                    minimum_interval_ms=MIN_BUY_INTERVAL_MS,
-                    remaining_interval_ms=round(remaining_buy_interval_ms, 2),
-                    proposal_id=str(proposal_id),
+                    forecast_id=meta.get("ForecastId") or meta.get("forecastId"),
+                    reason_code="tick_superseded_before_buy",
+                    proposal_spot_time=proposal_spot_time,
+                    latest_deriv_epoch=self.last_deriv_epoch,
                     event_at=prediction_epoch,
                 )
                 await self.update(self.runtime_status())
                 return
+            async with self.buy_send_lock:
+                remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
+                if remaining_buy_interval_ms > 0:
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no último controle: o intervalo de 1.700 ms não terminou antes da validade deste tick.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="minimum_buy_interval_before_buy",
+                        minimum_interval_ms=MIN_BUY_INTERVAL_MS,
+                        remaining_interval_ms=round(remaining_buy_interval_ms, 2),
+                        proposal_id=str(proposal_id),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+                buy_started_monotonic = time.perf_counter()
+                state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
+                self.last_buy_request_monotonic = buy_started_monotonic
+                buy_sent = True
+                purchased = await self.connection.request({
+                    "buy": str(proposal_id),
+                    "price": ask_price,
+                    "passthrough": trade_correlation,
+                }, timeout=8.0)
         except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
@@ -2241,6 +2260,27 @@ class DemoRunner:
             return
 
         buy = purchased.get("buy")
+        purchased_echo = purchased.get("echo_req", {}).get("passthrough") if isinstance(purchased.get("echo_req"), dict) else None
+        if isinstance(purchased_echo, dict) and any(
+            str(purchased_echo.get(key)) != str(value) for key, value in trade_correlation.items()
+        ):
+            pending_meta = pending_requests.get(str(prediction_seq))
+            if isinstance(pending_meta, dict):
+                pending_meta["uncertain"] = True
+            state["buyUncertain"] = True
+            self.record_event(
+                "BUY_CORRELATION_UNCERTAIN",
+                "A resposta buy trouxe passthrough diferente da previsão original; a compra ficará em reconciliação e não será atribuída a outro tick.",
+                seq=prediction_seq,
+                forecast_id=meta.get("ForecastId") or meta.get("forecastId"),
+                reason_code="buy_passthrough_mismatch",
+                expected=trade_correlation,
+                received=purchased_echo,
+                event_at=prediction_epoch,
+            )
+            await self.update(self.runtime_status(), error="Confirmação buy com correlação divergente; reconciliação necessária.")
+            return
+        meta["buyReqId"] = purchased.get("req_id")
         if not isinstance(buy, dict) or not buy.get("contract_id"):
             pending_meta = pending_requests.get(str(prediction_seq))
             if isinstance(pending_meta, dict):
