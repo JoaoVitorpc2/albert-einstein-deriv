@@ -5068,10 +5068,21 @@
     persistMartingaleState();
   }
   async function handleProposal(data){
+    const responseReqId=data?.req_id??data?.echo_req?.req_id;
+    const currentPending=state.pendingProposal;
+    const responseMatchesCurrentProposal=Boolean(
+      currentPending
+      &&responseReqId!==undefined
+      &&responseReqId!==null
+      &&String(responseReqId)===String(currentPending.proposalReqId)
+    );
     try{
       await handleProposalResponse(data);
     }finally{
-      if(!state.pendingProposal&&!state.pendingBuyMeta&&!state.activeContract&&!state.pendingSettlement
+      // Only a response for the current req_id may trigger retry/resume logic.
+      // Late/orphaned proposal responses after supersession or reconnect are inert.
+      if(responseMatchesCurrentProposal
+        &&!state.pendingProposal&&!state.pendingBuyMeta&&!state.activeContract&&!state.pendingSettlement
         &&state.auto&&!state.paused&&state.mode==='demo'&&state.lastPrediction){
         void maybeRequestTrade(state.lastPrediction).catch(error=>addLog('Falha ao retomar a última previsão após a proposta: '+String(error&&error.message||error),'warn'));
       }
