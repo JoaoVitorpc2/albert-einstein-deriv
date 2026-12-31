@@ -181,7 +181,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"forecast_history": forecasts', backend)
         self.assertIn('"last_prediction": previous', backend)
         self.assertIn('"operation_prequential":', backend)
-        self.assertIn('setInterval(()=>pollServerRunner(false),5000)', UI)
+        self.assertIn('setInterval(()=>pollServerRunner(false),4000)', UI)
         self.assertIn("startRunnerLiveStream()", UI)
         self.assertIn("applyLiveRunnerPrediction(payload)", UI)
         self.assertNotIn("setInterval(()=>pollServerRunner(false),250)", UI)
