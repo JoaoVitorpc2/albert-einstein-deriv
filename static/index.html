@@ -4480,7 +4480,7 @@
     startRunnerLiveStream();
     // O estado de conta e os painéis pesados usam consulta eventual.
     // Cada previsão/tick chega pelo WebSocket, sem polling de snapshots a cada 250 ms.
-    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),5000);
+    serverRunnerPollTimer=setInterval(()=>pollServerRunner(false),4000);
   }
   async function restoreServerRunner(){
     let saved=null;
