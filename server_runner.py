@@ -2546,9 +2546,16 @@ class DemoRunner:
                     meta["contractId"] = str(response_buy["contract_id"])
         except DerivRequestError as exc:
             if phase == "proposal":
+                proposal_failed_ms = max(0.0, (time.perf_counter() - proposal_started_monotonic) * 1000.0)
+                meta["proposalLatencyMs"] = round(proposal_failed_ms, 2)
+                meta["timing"]["proposal_request_ms"] = round(proposal_failed_ms, 2)
                 meta["proposalResponseReqId"] = exc.req_id or meta.get("proposalReqId")
                 meta["proposalResponseErrorCode"] = exc.code
             else:
+                if buy_started_monotonic is not None:
+                    buy_failed_ms = max(0.0, (time.perf_counter() - buy_started_monotonic) * 1000.0)
+                    meta["buyLatencyMs"] = round(buy_failed_ms, 2)
+                    meta["timing"]["buy_request_ms"] = round(buy_failed_ms, 2)
                 meta["buyResponseReqId"] = exc.req_id or meta.get("buyReqId")
                 meta["buyResponseErrorCode"] = exc.code
             pending_requests.pop(str(prediction_seq), None)
@@ -2592,6 +2599,9 @@ class DemoRunner:
             return
         except Exception as exc:
             if not buy_sent:
+                proposal_failed_ms = max(0.0, (time.perf_counter() - proposal_started_monotonic) * 1000.0)
+                meta["proposalLatencyMs"] = round(proposal_failed_ms, 2)
+                meta["timing"]["proposal_request_ms"] = round(proposal_failed_ms, 2)
                 if isinstance(exc, DerivRequestTimeout):
                     meta["proposalTimeoutReqId"] = exc.req_id
                 # Falha/timeout da cotação não envia contrato: não classificar
@@ -2618,6 +2628,10 @@ class DemoRunner:
                 return
             if isinstance(exc, DerivRequestTimeout):
                 meta["buyTimeoutReqId"] = exc.req_id
+            if buy_started_monotonic is not None:
+                buy_failed_ms = max(0.0, (time.perf_counter() - buy_started_monotonic) * 1000.0)
+                meta["buyLatencyMs"] = round(buy_failed_ms, 2)
+                meta["timing"]["buy_request_ms"] = round(buy_failed_ms, 2)
             pending_meta = pending_requests.get(str(prediction_seq))
             if isinstance(pending_meta, dict):
                 pending_meta["uncertain"] = True
@@ -2825,6 +2839,10 @@ class DemoRunner:
             )
             meta["timing"]["contract_subscribe_request_ms"] = meta["contractSubscribeLatencyMs"]
         except Exception as exc:
+            meta["contractSubscribeLatencyMs"] = round(
+                max(0.0, (time.perf_counter() - contract_subscribe_started_monotonic) * 1000.0), 2
+            )
+            meta["timing"]["contract_subscribe_request_ms"] = meta["contractSubscribeLatencyMs"]
             if isinstance(exc, DerivRequestError):
                 meta["proposalOpenContractResponseReqId"] = exc.req_id or meta.get("proposalOpenContractReqId")
                 meta["proposalOpenContractErrorCode"] = exc.code
