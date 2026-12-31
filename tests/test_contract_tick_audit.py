@@ -69,7 +69,9 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
             "state.activeContract",
         ):
             self.assertIn(guard, request)
-        self.assertIn("state.activeContract)return reportTradeBlock", request)
+        self.assertIn("if(state.activeContract){", request)
+        self.assertIn("return reportTradeBlock(", request)
+        self.assertIn("contract_open_duration_ms", request)
         self.assertIn("reserveDerivTradeCalls(3)", request)
 
     def test_terminal_status_and_financial_protection_still_control_release(self):
