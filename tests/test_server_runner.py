@@ -450,8 +450,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(10):
             await asyncio.sleep(0)
         self.assertFalse(
-            runner.trade_pipeline_lock.locked(),
-            "A prior-contract wait must not hold the global proposal/buy lock.",
+            runner.buy_send_lock.locked(),
+            "A prior-contract wait must not hold the final buy-send lock.",
         )
 
         runner.seq = 14
@@ -485,8 +485,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.050)
         self.assertFalse(
-            runner.trade_pipeline_lock.locked(),
-            "Successor forecasts must be able to wait independently of the buy lock.",
+            runner.buy_send_lock.locked(),
+            "Contract settlement wait must not occupy the final buy-send lock.",
         )
 
         runner.active_contracts.pop("previous-contract")
@@ -526,6 +526,162 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             opened["details"]["timing"]["contract_idle_wait_ms"],
             35.0,
         )
+
+    async def test_slow_old_proposal_does_not_block_successor_tick_proposal(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-slow-proposal-does-not-block-successor",
+            "client_id": "slow-proposal-successor-client",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 13
+        runner.latest_received_tick_counter = 45
+        runner.last_deriv_epoch = 1700000000
+        runner.last_deriv_tick_id = "R_10:1700000000"
+        runner.balance = 100.0
+        runner.currency = "USD"
+
+        class DelayedOldProposalConnection(FakeDerivTradeConnection):
+            def __init__(self):
+                super().__init__()
+                self.old_proposal_started = asyncio.Event()
+                self.release_old_proposal = asyncio.Event()
+                self.new_proposal_started = asyncio.Event()
+
+            async def request(self, payload, timeout=15.0):
+                self.requests.append(dict(payload))
+                correlation = payload.get("passthrough")
+                seq = int(correlation["prediction_seq"]) if isinstance(correlation, dict) else None
+                epoch = int(correlation["deriv_epoch"]) if isinstance(correlation, dict) else 1700000000
+                contract_id = 900000 + seq if seq is not None else 900099
+                if payload.get("proposal") == 1:
+                    if seq == 13:
+                        self.old_proposal_started.set()
+                        await self.release_old_proposal.wait()
+                    elif seq == 14:
+                        self.new_proposal_started.set()
+                    return {
+                        "msg_type": "proposal",
+                        "req_id": payload.get("req_id"),
+                        "echo_req": {"passthrough": dict(correlation)},
+                        "proposal": {
+                            "id": f"proposal-{contract_id}",
+                            "spot_time": epoch,
+                            "ask_price": "0.35",
+                            "payout": "0.66",
+                        },
+                    }
+                if payload.get("buy"):
+                    return {
+                        "msg_type": "buy",
+                        "req_id": payload.get("req_id"),
+                        "echo_req": {"passthrough": dict(correlation)},
+                        "buy": {
+                            "contract_id": contract_id,
+                            "buy_price": "0.35",
+                            "payout": "0.66",
+                            "start_time": epoch,
+                            "purchase_time": epoch,
+                        },
+                        "subscription": {"id": f"buy-subscription-{contract_id}"},
+                    }
+                if payload.get("proposal_open_contract") == 1:
+                    contract_id = int(payload["contract_id"])
+                    return {
+                        "msg_type": "proposal_open_contract",
+                        "req_id": payload.get("req_id"),
+                        "subscription": {"id": f"contract-subscription-{contract_id}"},
+                        "proposal_open_contract": {
+                            "contract_id": contract_id,
+                            "status": "open",
+                            "is_sold": False,
+                            "profit": "0",
+                        },
+                    }
+                return {"msg_type": "forget", "req_id": payload.get("req_id")}
+
+        runner.connection = DelayedOldProposalConnection()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+
+        runner.api_post = fake_api_post
+
+        def build_prediction(seq, epoch, receive_counter, decision):
+            received = time.perf_counter() - (0.120 if seq == 13 else 0.060)
+            return (
+                {
+                    "cadence_valid": True,
+                    "deriv_tick_id": f"R_10:{epoch}",
+                    "cadence_interval_ms": 2000.0,
+                    "new_forecast": {"forecast_id": f"forecast-slow-{seq}"},
+                },
+                {
+                    "seq": seq,
+                    "derivEpoch": epoch,
+                    "derivTickId": f"R_10:{epoch}",
+                    "tickIntervalMs": 2000.0,
+                    "tickReceivedMonotonic": received,
+                    "predictionReadyMonotonic": received + 0.020,
+                    "decision": decision,
+                    "receiveCounter": receive_counter,
+                    "forecastId": f"forecast-slow-{seq}",
+                    "votesEven": 4 if decision == "EVEN" else 2,
+                    "votesOdd": 4 if decision == "ODD" else 2,
+                    "pDecision": 0.54,
+                    "timing": {},
+                },
+            )
+
+        old_result, old_prediction = build_prediction(13, 1700000000, 45, "ODD")
+        old_task = asyncio.create_task(runner.maybe_trade(old_result, old_prediction))
+        await asyncio.wait_for(runner.connection.old_proposal_started.wait(), timeout=0.5)
+
+        # A real successor tick arrives while Deriv is still withholding the
+        # old proposal response. Its request must not queue behind that wait.
+        runner.seq = 14
+        runner.last_deriv_epoch = 1700000002
+        runner.last_deriv_tick_id = "R_10:1700000002"
+        runner.latest_received_tick_counter = 46
+        new_result, new_prediction = build_prediction(14, 1700000002, 46, "EVEN")
+        new_task = asyncio.create_task(runner.maybe_trade(new_result, new_prediction))
+        await asyncio.wait_for(runner.connection.new_proposal_started.wait(), timeout=0.5)
+        await new_task
+
+        runner.connection.release_old_proposal.set()
+        await old_task
+
+        proposals = [
+            item for item in runner.connection.requests if item.get("proposal") == 1
+        ]
+        buys = [item for item in runner.connection.requests if item.get("buy")]
+        self.assertEqual(
+            [item["passthrough"]["forecast_id"] for item in proposals],
+            ["forecast-slow-13", "forecast-slow-14"],
+        )
+        self.assertEqual(len(buys), 1)
+        self.assertEqual(buys[0]["passthrough"]["forecast_id"], "forecast-slow-14")
+        self.assertEqual(buys[0]["buy"], "proposal-900014")
+        self.assertEqual(
+            runner.active_contracts["900014"]["forecastId"],
+            "forecast-slow-14",
+        )
+        skipped = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "ENTRY_SKIPPED"
+            and event["details"].get("reason_code") == "tick_superseded_before_buy"
+        )
+        self.assertEqual(skipped["forecast_id"], "forecast-slow-13")
 
     async def test_waiting_for_prior_contract_discards_old_tick_when_successor_arrives(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
