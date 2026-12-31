@@ -566,7 +566,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("websocket_dispatch_wait_ms", self.html)
         self.assertIn("processor_queue_wait_ms", self.html)
         self.assertIn("prediction_to_trade_start_ms", self.html)
-        self.assertIn("trade_pipeline_lock_wait_ms", self.html)
+        self.assertIn("buy_send_lock_wait_ms", self.html)
         self.assertIn("contract_idle_wait_ms", self.html)
         self.assertIn("proposal_request_ms", self.html)
         self.assertIn("proposal_response_to_buy_send_ms", self.html)
