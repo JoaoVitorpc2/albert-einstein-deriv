@@ -576,6 +576,23 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("ATRASO SOBRE O INTERVALO", self.queue_processor)
         self.assertIn("deriv_tick_interval_ms:derivTickIntervalMs", self.queue_processor)
 
+    def test_tick_latency_diagnostics_expose_each_execution_stage_and_contract_block(self):
+        self.assertIn("'TICK_GAP','CONTRACT_TRACKING'", self.html)
+        self.assertIn("details.missing_expected_ticks", self.html)
+        self.assertIn("details.interval_ms", self.html)
+        self.assertIn("websocket_dispatch_wait_ms", self.html)
+        self.assertIn("processor_queue_wait_ms", self.html)
+        self.assertIn("prediction_to_trade_start_ms", self.html)
+        self.assertIn("contract_idle_wait_ms", self.html)
+        self.assertIn("proposal_response_to_buy_send_ms", self.html)
+        self.assertIn("tick_received_to_buy_send_ms", self.html)
+        self.assertIn("prediction_ready_to_buy_send_ms", self.html)
+        self.assertIn("buy_request_ms", self.html)
+        self.assertIn("contract_subscribe_request_ms", self.html)
+        self.assertIn("contract_open_duration_ms", self.html)
+        self.assertIn("buyResponseReceivedMonotonicMs", self.html)
+        self.assertIn("contractSubscribeAckMonotonicMs", self.html)
+
     def test_operation_feed_can_freeze_visually_without_pausing_trading(self):
         self.assertIn('id="toggleOperationFeedPause"', self.html)
         self.assertIn('id="operationFeedStatus"', self.html)
