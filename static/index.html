@@ -1617,6 +1617,7 @@
     if(state.activeContractMeta){
       state.activeContractMeta.proposalOpenContractReqId=requestId;
       state.activeContractMeta.contractSubscribeSentAtMonotonicMs=contractSubscribeSentAtMonotonicMs;
+      state.activeContractMeta.contractSubscribeTimeOrigin=performance.timeOrigin;
     }
     const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId});
     if(!sent){
@@ -4156,8 +4157,9 @@
             const contractSubscribeAckMonotonicMs=performance.now();
             state.activeContractMeta.proposalOpenContractSubscriptionId=String(data.subscription.id);
             state.activeContractMeta.contractSubscribeAckMonotonicMs=contractSubscribeAckMonotonicMs;
-            state.activeContractMeta.contractSubscribeLatencyMs=Number.isFinite(Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs))
-              ?Math.max(0,contractSubscribeAckMonotonicMs-Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs)):null;
+            state.activeContractMeta.contractSubscribeLatencyMs=Number(state.activeContractMeta.contractSubscribeTimeOrigin)===Number(performance.timeOrigin)
+              &&Number.isFinite(Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs))
+                ?Math.max(0,contractSubscribeAckMonotonicMs-Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs)):null;
             const contractDataId=data.proposal_open_contract?.id;
             if(contractDataId)state.activeContractMeta.proposalOpenContractDataId=String(contractDataId);
             persistMartingaleState();
@@ -4949,7 +4951,9 @@
       return reportTradeBlock('a Deriv já informou o encerramento do contrato, mas o P/L ainda não foi confirmado; liquidação em revisão','settlement-status-review');
     }
     if(state.activeContract){
-      const openedAtMonotonicMs=Number(state.activeContractMeta?.buyResponseReceivedMonotonicMs);
+      const sameMonotonicContext=Number(state.activeContractMeta?.monotonicTimeOrigin)===Number(performance.timeOrigin);
+      const openedAtMonotonicMs=sameMonotonicContext
+        ?Number(state.activeContractMeta?.buyResponseReceivedMonotonicMs):NaN;
       const contractOpenDurationMs=Number.isFinite(openedAtMonotonicMs)
         ?Math.max(0,performance.now()-openedAtMonotonicMs):null;
       return reportTradeBlock(
@@ -5199,6 +5203,7 @@
     state.pendingBuyMeta.predictionReadyToBuySendMs=Number.isFinite(Number(pending.predictionReadyMonotonic))
       ?Math.max(0,buySentMonotonicMs-Number(pending.predictionReadyMonotonic)):null;
     state.pendingBuyMeta.buySentAtMonotonicMs=buySentMonotonicMs;
+    state.pendingBuyMeta.monotonicTimeOrigin=performance.timeOrigin;
     state.lastBuyRequestAtMs=buySentAt;
     state.pendingBuyMeta.buySentAt=buySentAt;
     state.pendingBuyMeta.buySentAtEpoch=Math.floor(buySentAt/1000);
@@ -5254,8 +5259,9 @@
     if(pendingBuy){
       pendingBuy.buyResponseReqId=responseReqId??null;
       pendingBuy.buyResponseReceivedMonotonicMs=buyResponseReceivedMonotonicMs;
-      pendingBuy.buyLatencyMs=Number.isFinite(Number(pendingBuy.buySentAtMonotonicMs))
-        ?Math.max(0,buyResponseReceivedMonotonicMs-Number(pendingBuy.buySentAtMonotonicMs)):null;
+      pendingBuy.buyLatencyMs=Number(pendingBuy.monotonicTimeOrigin)===Number(performance.timeOrigin)
+        &&Number.isFinite(Number(pendingBuy.buySentAtMonotonicMs))
+          ?Math.max(0,buyResponseReceivedMonotonicMs-Number(pendingBuy.buySentAtMonotonicMs)):null;
       if(rawContractId)pendingBuy.contractId=rawContractId;
     }
     if(!buy?.contract_id){
@@ -5335,6 +5341,7 @@
       contractStartEpoch,
       purchaseEpoch,
       buyResponseReceivedMonotonicMs,
+      monotonicTimeOrigin:performance.timeOrigin,
       buyLatencyMs:pendingMeta.buyLatencyMs??null,
       activeContractOpenedAtMonotonicMs:buyResponseReceivedMonotonicMs,
       nextTickLeadMs,
