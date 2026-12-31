@@ -356,24 +356,57 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         class UniqueEpochBoundFakeDerivConnection(FakeDerivTradeConnection):
             async def request(self, payload, timeout=15.0):
-                response = await super().request(payload, timeout)
-                passthrough = payload.get("passthrough")
-                if isinstance(passthrough, dict):
-                    prediction_seq = int(passthrough["prediction_seq"])
+                self.requests.append(dict(payload))
+                correlation = payload.get("passthrough")
+                prediction_seq = (
+                    int(correlation["prediction_seq"])
+                    if isinstance(correlation, dict) else None
+                )
+                if payload.get("proposal") == 1 and prediction_seq is not None:
                     unique_contract_id = 900000 + prediction_seq
-                    if payload.get("proposal") == 1:
-                        response["proposal"]["id"] = f"proposal-{unique_contract_id}"
-                        response["proposal"]["spot_time"] = passthrough["deriv_epoch"]
-                    elif payload.get("buy"):
-                        response["buy"]["contract_id"] = unique_contract_id
-                        response["buy"]["start_time"] = passthrough["deriv_epoch"]
-                        response["buy"]["purchase_time"] = passthrough["deriv_epoch"]
-                        response["subscription"]["id"] = f"buy-subscription-{unique_contract_id}"
+                    epoch = int(correlation["deriv_epoch"])
+                    return {
+                        "msg_type": "proposal",
+                        "req_id": payload.get("req_id"),
+                        "echo_req": {"passthrough": dict(correlation)},
+                        "proposal": {
+                            "id": f"proposal-{unique_contract_id}",
+                            "spot_time": epoch,
+                            "ask_price": "0.35",
+                            "payout": "0.66",
+                        },
+                    }
+                if payload.get("buy") and prediction_seq is not None:
+                    unique_contract_id = 900000 + prediction_seq
+                    epoch = int(correlation["deriv_epoch"])
+                    return {
+                        "msg_type": "buy",
+                        "req_id": payload.get("req_id"),
+                        "echo_req": {"passthrough": dict(correlation)},
+                        "buy": {
+                            "contract_id": unique_contract_id,
+                            "buy_price": "0.35",
+                            "payout": "0.66",
+                            "start_time": epoch,
+                            "purchase_time": epoch,
+                        },
+                        "subscription": {"id": f"buy-subscription-{unique_contract_id}"},
+                    }
                 if payload.get("proposal_open_contract") == 1:
                     unique_contract_id = int(payload["contract_id"])
-                    response["subscription"]["id"] = f"contract-subscription-{unique_contract_id}"
-                    response["proposal_open_contract"]["contract_id"] = unique_contract_id
-                return response
+                    return {
+                        "msg_type": "proposal_open_contract",
+                        "req_id": payload.get("req_id"),
+                        "echo_req": {"contract_id": unique_contract_id},
+                        "subscription": {"id": f"contract-subscription-{unique_contract_id}"},
+                        "proposal_open_contract": {
+                            "contract_id": unique_contract_id,
+                            "status": "open",
+                            "is_sold": False,
+                            "profit": "0",
+                        },
+                    }
+                return {"msg_type": "forget", "req_id": payload.get("req_id")}
 
         runner.connection = UniqueEpochBoundFakeDerivConnection()
         runner.active_contracts["previous-contract"] = {
