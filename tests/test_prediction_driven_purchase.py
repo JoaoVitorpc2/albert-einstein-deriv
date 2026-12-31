@@ -18,7 +18,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_browser_uses_only_forecast_direction_as_statistical_purchase_signal(self):
         request = source_block(
             UI,
-            "function maybeRequestTrade(pred){",
+            "async function maybeRequestTradeNow(pred){",
             "async function handleProposal(data){",
         )
         self.assertIn("['EVEN','ODD'].includes(pred.decision)", request)
@@ -53,10 +53,10 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
-    def test_ui_prediction_and_trade_path_has_no_artificial_two_second_cooldown(self):
+    def test_browser_enforces_1700ms_minimum_between_deriv_buys(self):
         request = source_block(
             UI,
-            "function maybeRequestTrade(pred){",
+            "async function maybeRequestTradeNow(pred){",
             "async function handleProposal(data){",
         )
         proposal = source_block(
@@ -64,11 +64,48 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async function handleProposal(data){",
             "function handleBuy(data){",
         )
-        self.assertNotIn("MIN_TRADE_INTERVAL_MS", UI)
-        self.assertNotIn("lastTradeRequestAt", request)
-        self.assertNotIn("lastBuyRequestAt", proposal)
+        self.assertIn("const MIN_BUY_INTERVAL_MS=1700;", UI)
+        self.assertIn("const elapsedSinceLastBuyMs=Math.max(0,Date.now()-lastBuyRequestAtMs);", request)
+        self.assertIn("remainingBuyIntervalMs>0", request)
+        self.assertIn("scheduleTradeAfterBuyInterval(pred,remainingBuyIntervalMs)", request)
+        self.assertNotIn("await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs))", request)
+        self.assertLess(
+            request.index("scheduleTradeAfterBuyInterval(pred,remainingBuyIntervalMs)"),
+            request.index("send({proposal:1"),
+        )
+        self.assertIn("state.lastDerivEpoch)!==Number(pred.derivEpoch)", request)
+        self.assertIn("state.lastBuyRequestAtMs=buySentAt", proposal)
+        self.assertLess(
+            proposal.index("state.lastBuyRequestAtMs=buySentAt"),
+            proposal.index("send({buy:"),
+        )
+        self.assertIn("lastBuyRequestAtMs:state.lastBuyRequestAtMs", UI)
+        self.assertIn("localStorage.setItem(state.buyIntervalStorageKey,String(state.lastBuyRequestAtMs||0))", UI)
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
+
+    def test_browser_keeps_processing_ticks_during_1700ms_buy_wait_and_uses_latest_prediction(self):
+        scheduler = source_block(
+            UI,
+            "function scheduleTradeAfterBuyInterval(pred,remainingMs){",
+            "async function maybeRequestTradeNow(pred){",
+        )
+        request = source_block(
+            UI,
+            "async function maybeRequestTradeNow(pred){",
+            "async function handleProposal(data){",
+        )
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("state.buyIntervalTimer=setTimeout(", scheduler)
+        self.assertIn("const latest=state.lastPrediction", scheduler)
+        self.assertIn("void maybeRequestTrade(latest)", scheduler)
+        self.assertNotIn("await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs))", request)
+        self.assertIn("await maybeRequestTrade(state.lastPrediction)", processor)
+        self.assertIn("state.lastDerivEpoch)!==Number(pred.derivEpoch)", request)
 
     def test_browser_filters_exact_deriv_cadence_before_dispatching_trade(self):
         processor = source_block(
@@ -95,6 +132,13 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn('"PREDICTION"', tick)
         self.assertNotIn("lastPredictionEventAt", RUNNER)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", RUNNER)
+        self.assertIn("MIN_BUY_INTERVAL_MS = 1_700.0", RUNNER)
+        self.assertIn("def _buy_interval_remaining_ms", RUNNER)
+        self.assertIn("async with self.buy_send_lock", RUNNER)
+        self.assertIn("async with lock:", RUNNER)
+        self.assertIn('lock = getattr(self, "trade_pipeline_lock", None)', RUNNER)
+        self.assertIn("await self._wait_for_contract_idle(prediction)", RUNNER)
+        self.assertIn('"passthrough": trade_correlation', RUNNER)
 
     def test_browser_reports_each_silent_trade_gate_without_removing_protections(self):
         request = source_block(
@@ -136,7 +180,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         self.assertNotIn("lastTradeAt", trade)
@@ -181,7 +225,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn('"forecast_history": forecasts', backend)
         self.assertIn('"last_prediction": previous', backend)
         self.assertIn('"operation_prequential":', backend)
-        self.assertIn('setInterval(()=>pollServerRunner(false),5000)', UI)
+        self.assertIn('setInterval(()=>pollServerRunner(false),4000)', UI)
         self.assertIn("startRunnerLiveStream()", UI)
         self.assertIn("applyLiveRunnerPrediction(payload)", UI)
         self.assertNotIn("setInterval(()=>pollServerRunner(false),250)", UI)
@@ -246,7 +290,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         self.assertIn("asyncio.create_task(self._tick_processing_loop())", stream)
@@ -273,7 +317,14 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async function finalizeDemoContractSettlement",
             "async function handleContract",
         )
-        self.assertNotIn("maybeRequestTrade(state.lastPrediction)", settlement)
+        handle = source_block(
+            UI,
+            "async function handleContract(c){",
+            "function renderAutomationStatus(message=null){",
+        )
+        self.assertIn("void maybeRequestTrade(latest)", handle)
+        self.assertIn("state.lastLiveTickIdentity===String(latest.derivTickId)", handle)
+        self.assertIn("Number(state.lastDerivEpoch)===Number(latest.derivEpoch)", handle)
         proposal = source_block(
             UI,
             "async function handleProposal(data){",
@@ -328,7 +379,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_wait_never_creates_a_purchase_and_diagnostics_do_not_control_the_signal(self):
         request = source_block(
             UI,
-            "function maybeRequestTrade(pred){",
+            "async function maybeRequestTradeNow(pred){",
             "async function handleProposal(data){",
         )
         display = source_block(
@@ -344,7 +395,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_browser_keeps_execution_safety_controls_separate_from_prediction(self):
         request = source_block(
             UI,
-            "function maybeRequestTrade(pred){",
+            "async function maybeRequestTradeNow(pred){",
             "async function handleProposal(data){",
         )
         proposal = source_block(
@@ -487,7 +538,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         methods = [
             node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == "maybe_trade"
+            and node.name == "_maybe_trade_serial"
         ]
         self.assertEqual(len(methods), 1)
         method = methods[0]
@@ -525,7 +576,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
         trade = source_block(
             RUNNER,
-            "async def maybe_trade(self, result:",
+            "async def _maybe_trade_serial(self, result:",
             "async def _pause_on_server",
         )
         settled = source_block(
@@ -601,7 +652,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("pred.derivTickId!==state.symbol+':'+String(pred.derivEpoch)", request)
         self.assertIn("pending.derivTickId!==pending.symbol+':'+String(pending.derivEpoch)", proposal)
         self.assertNotIn("liveSignalFreshness(pending)", proposal)
-        self.assertNotIn("state.lastLiveTickIdentity", proposal)
+        self.assertIn("state.lastLiveTickIdentity!==String(pending.derivTickId)", proposal)
+        self.assertIn("echoedProposalCorrelation", proposal)
         self.assertIn("if(proposalSpotEpoch===null)", proposal)
         self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal)
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)

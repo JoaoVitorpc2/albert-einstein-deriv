@@ -59,6 +59,12 @@ jobs:
           python -m unittest discover -s tests -p 'test_server_runner.py'
           -k portfolio_listed_open_contract_reconciles_without_status_name_error -v
         timeout-minutes: 2
+      - name: Run four-second contract result watchdog regressions
+        run: python -m unittest discover -s tests -p 'test_contract_result_watchdog.py' -v
+        timeout-minutes: 2
+      - name: Run immediate one-tick settlement stream regressions
+        run: python -m unittest discover -s tests -p 'test_one_tick_settlement.py' -v
+        timeout-minutes: 2
       - name: Run engine and auditor tests
         run: python -m unittest discover -s tests -v
         timeout-minutes: 10
