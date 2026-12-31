@@ -354,18 +354,28 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.balance = 100.0
         runner.currency = "USD"
 
-        class EpochBoundFakeDerivConnection(FakeDerivTradeConnection):
+        class UniqueEpochBoundFakeDerivConnection(FakeDerivTradeConnection):
             async def request(self, payload, timeout=15.0):
                 response = await super().request(payload, timeout)
                 passthrough = payload.get("passthrough")
-                if payload.get("proposal") == 1 and isinstance(passthrough, dict):
-                    response["proposal"]["spot_time"] = passthrough["deriv_epoch"]
-                if payload.get("buy") and isinstance(passthrough, dict):
-                    response["buy"]["start_time"] = passthrough["deriv_epoch"]
-                    response["buy"]["purchase_time"] = passthrough["deriv_epoch"]
+                if isinstance(passthrough, dict):
+                    prediction_seq = int(passthrough["prediction_seq"])
+                    unique_contract_id = 900000 + prediction_seq
+                    if payload.get("proposal") == 1:
+                        response["proposal"]["id"] = f"proposal-{unique_contract_id}"
+                        response["proposal"]["spot_time"] = passthrough["deriv_epoch"]
+                    elif payload.get("buy"):
+                        response["buy"]["contract_id"] = unique_contract_id
+                        response["buy"]["start_time"] = passthrough["deriv_epoch"]
+                        response["buy"]["purchase_time"] = passthrough["deriv_epoch"]
+                        response["subscription"]["id"] = f"buy-subscription-{unique_contract_id}"
+                if payload.get("proposal_open_contract") == 1:
+                    unique_contract_id = int(payload["contract_id"])
+                    response["subscription"]["id"] = f"contract-subscription-{unique_contract_id}"
+                    response["proposal_open_contract"]["contract_id"] = unique_contract_id
                 return response
 
-        runner.connection = EpochBoundFakeDerivConnection()
+        runner.connection = UniqueEpochBoundFakeDerivConnection()
         runner.active_contracts["previous-contract"] = {
             "direction": "EVEN",
             "type": "DIGITEVEN",
@@ -464,9 +474,15 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             buys[0]["passthrough"]["deriv_tick_id"],
             "R_10:1700000002",
         )
-        self.assertIn("900001", runner.active_contracts)
+        self.assertEqual(buys[0]["buy"], "proposal-900014")
         self.assertEqual(
-            runner.active_contracts["900001"]["forecastId"],
+            next(item for item in runner.connection.requests if item.get("proposal_open_contract") == 1)["contract_id"],
+            900014,
+        )
+        self.assertIn("900014", runner.active_contracts)
+        self.assertNotIn("900013", runner.active_contracts)
+        self.assertEqual(
+            runner.active_contracts["900014"]["forecastId"],
             "forecast-current-waiter",
         )
         opened = next(
