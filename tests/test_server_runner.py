@@ -1529,6 +1529,7 @@ class RunnerTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(timing["buy_request_ms"], 28.0)
         self.assertGreaterEqual(timing["contract_subscribe_request_ms"], 10.0)
         self.assertGreaterEqual(timing["contract_idle_wait_ms"], 0.0)
+        self.assertGreaterEqual(timing["buy_send_lock_wait_ms"], 0.0)
         tracking = next(
             event for event in runner.session["state"]["events"]
             if event["type"] == "CONTRACT_STREAM_ATTACHED"
