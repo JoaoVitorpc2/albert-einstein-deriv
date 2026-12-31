@@ -187,5 +187,11 @@ class ApiResilienceTests(unittest.TestCase):
                 main._require_loopback_diagnostics_request(request)
 
 
+    def test_termux_diagnostics_exporter_compiles(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "export_termux_diagnostics.py"
+        source = script.read_text(encoding="utf-8")
+        compile(source, str(script), "exec")
+
+
 if __name__ == "__main__":
     unittest.main()
