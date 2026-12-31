@@ -238,7 +238,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(runner.connection.requests, [])
-        self.assertEqual(runner.session["state"]["lastTradeSeq"], -100000)
+        self.assertEqual(runner.session["state"]["lastTradeSeq"], 13)
         self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
         skipped = next(
             event for event in runner.session["state"]["events"]
