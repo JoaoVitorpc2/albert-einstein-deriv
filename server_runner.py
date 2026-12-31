@@ -32,6 +32,7 @@ CONTRACT_RESULT_WATCHDOG_MAX_SECONDS = 30.0
 MAX_PENDING_TRADE_TASKS = 3
 MAX_ACTIVE_CONTRACTS = 5
 MAX_EXECUTABLE_TICK_AGE_MS = 10_000.0
+MIN_BUY_INTERVAL_MS = 1_700.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
 logging.basicConfig(
@@ -244,6 +245,8 @@ class DemoRunner:
         self.last_deriv_tick_id: str | None = None
         self.latest_received_tick_counter = 0
         self.last_tick_received_monotonic: float | None = None
+        self.last_buy_request_monotonic: float | None = None
+        self.buy_send_lock = asyncio.Lock()
         self.tick_queue: asyncio.Queue | None = None
         self.balance: float | None = None
         self.currency: str | None = None
@@ -425,6 +428,7 @@ class DemoRunner:
             state["buyUncertain"] = True
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
+        state.setdefault("lastBuyRequestAtMs", 0)
         state.setdefault("persistedTelemetrySeq", 0)
         state.setdefault("tickTelemetryHistory", [])
         if not isinstance(state.get("tickTelemetryHistory"), list):
@@ -1664,6 +1668,19 @@ class DemoRunner:
         settings = self.config if isinstance(self.config, dict) else {}
         return settings
 
+    def _buy_interval_remaining_ms(self, state: dict[str, Any]) -> float:
+        last_buy_at_ms = finite_number(state.get("lastBuyRequestAtMs"))
+        if last_buy_at_ms is None or last_buy_at_ms <= 0:
+            return 0.0
+        if self.last_buy_request_monotonic is not None:
+            elapsed_ms = max(
+                0.0,
+                (time.perf_counter() - self.last_buy_request_monotonic) * 1000.0,
+            )
+        else:
+            elapsed_ms = max(0.0, time.time() * 1000.0 - last_buy_at_ms)
+        return max(0.0, MIN_BUY_INTERVAL_MS - elapsed_ms)
+
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
         """Compra no tick de origem, sem aguardar a liquidação de outro contrato."""
         prediction_seq = int(prediction.get("seq", 0) or 0)
@@ -1704,6 +1721,19 @@ class DemoRunner:
             return
 
         state = self.session["state"]
+        remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
+        if remaining_buy_interval_ms > 0:
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Entrada não iniciada: intervalo mínimo de 1.700 ms entre compras da Deriv ainda não concluído.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="minimum_buy_interval",
+                minimum_interval_ms=MIN_BUY_INTERVAL_MS,
+                remaining_interval_ms=round(remaining_buy_interval_ms, 2),
+                event_at=prediction_epoch,
+            )
+            return
         if self.settlement_retry_contracts or self.settling_contracts:
             self.record_event(
                 "ENTRY_SKIPPED",
@@ -1957,14 +1987,40 @@ class DemoRunner:
             # proposal.spot_time already proves this quote belongs to the forecast tick.
             # A newer tick may have arrived during the request; that must not invalidate
             # the already matched proposal or turn every network-latent quote into a miss.
-            # Só compra pelo ID da proposta que confirmou o spot_time do tick.
+            # Buy requests are serialized and spaced at least 1,700 ms apart. If this
+            # proposal waited behind another buy, discard it rather than send stale.
             phase = "buy"
-            buy_started_monotonic = time.perf_counter()
-            buy_sent = True
-            purchased = await self.connection.request({
-                "buy": str(proposal_id),
-                "price": ask_price,
-            }, timeout=8.0)
+            remaining_buy_interval_ms = 0.0
+            async with self.buy_send_lock:
+                remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
+                if remaining_buy_interval_ms <= 0:
+                    buy_started_monotonic = time.perf_counter()
+                    state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
+                    self.last_buy_request_monotonic = buy_started_monotonic
+                    buy_sent = True
+                    purchased = await self.connection.request({
+                        "buy": str(proposal_id),
+                        "price": ask_price,
+                    }, timeout=8.0)
+            if remaining_buy_interval_ms > 0:
+                pending_requests.pop(str(prediction_seq), None)
+                state["buyUncertain"] = any(
+                    bool(item.get("uncertain"))
+                    for item in pending_requests.values() if isinstance(item, dict)
+                )
+                self.record_event(
+                    "ENTRY_SKIPPED",
+                    "Proposta descartada: o intervalo mínimo de 1.700 ms entre compras ainda não havia terminado; nenhum buy foi enviado.",
+                    seq=prediction_seq,
+                    forecast_id=meta.get("forecastId"),
+                    reason_code="minimum_buy_interval",
+                    minimum_interval_ms=MIN_BUY_INTERVAL_MS,
+                    remaining_interval_ms=round(remaining_buy_interval_ms, 2),
+                    proposal_id=str(proposal_id),
+                    event_at=prediction_epoch,
+                )
+                await self.update(self.runtime_status())
+                return
         except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
