@@ -1612,9 +1612,11 @@
     if(state.contractSubscribePendingForId===contractId)return true;
     state.contractSubscribePendingForId=contractId;
     const requestId=nextId();
+    const contractSubscribeSentAtMonotonicMs=performance.now();
     state.contractSubscribeReqId=requestId;
     if(state.activeContractMeta){
       state.activeContractMeta.proposalOpenContractReqId=requestId;
+      state.activeContractMeta.contractSubscribeSentAtMonotonicMs=contractSubscribeSentAtMonotonicMs;
     }
     const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId});
     if(!sent){
@@ -3255,6 +3257,7 @@
           forecastId:latestCreatedForecast?.forecast_id||null,
           contextKey:result.ensemble.professor?.context_key||null,
           pDecision:result.ensemble.decision_probability===null||result.ensemble.decision_probability===undefined?null:Number(result.ensemble.decision_probability),
+          predictionReadyMonotonic:performance.now(),
           evReference:result.intelligence?.ev_reference||null,
           eligible:Boolean(result.eligible_for_demo_trade)
         };
@@ -4150,7 +4153,11 @@
           state.contractSubscribedForId=contractId;
           if(state.activeContractMeta&&String(state.activeContractMeta.contractId||state.activeContract)===contractId){
             state.activeContractMeta.proposalOpenContractResponseReqId=responseReqId;
+            const contractSubscribeAckMonotonicMs=performance.now();
             state.activeContractMeta.proposalOpenContractSubscriptionId=String(data.subscription.id);
+            state.activeContractMeta.contractSubscribeAckMonotonicMs=contractSubscribeAckMonotonicMs;
+            state.activeContractMeta.contractSubscribeLatencyMs=Number.isFinite(Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs))
+              ?Math.max(0,contractSubscribeAckMonotonicMs-Number(state.activeContractMeta.contractSubscribeSentAtMonotonicMs)):null;
             const contractDataId=data.proposal_open_contract?.id;
             if(contractDataId)state.activeContractMeta.proposalOpenContractDataId=String(contractDataId);
             persistMartingaleState();
@@ -4158,7 +4165,14 @@
               state.activeContractMeta,
               'ACOMPANHAMENTO INICIADO',
               'proposal_open_contract req_id '+String(responseReqId)+' · subscription_id '+String(data.subscription.id),
-              'info'
+              'info',
+              {timing:{
+                buy_latency_ms:state.activeContractMeta.buyLatencyMs??null,
+                proposal_response_to_buy_send_ms:state.activeContractMeta.proposalResponseToBuySendMs??null,
+                tick_received_to_buy_send_ms:state.activeContractMeta.tickReceivedToBuySendMs??null,
+                prediction_ready_to_buy_send_ms:state.activeContractMeta.predictionReadyToBuySendMs??null,
+                contract_subscribe_request_ms:state.activeContractMeta.contractSubscribeLatencyMs??null
+              }}
             );
           }
           resetContractSubscriptionRetry(contractId);
@@ -4368,7 +4382,13 @@
       ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
     )?'warn':'info';
     const timing={...(details.timing&&typeof details.timing==='object'?details.timing:{})};
-    for(const key of ['proposal_latency_ms','buy_latency_ms','signal_age_ms','execution_window_ms','interval_ms']){
+    for(const key of [
+      'proposal_latency_ms','buy_latency_ms','signal_age_ms','execution_window_ms','interval_ms',
+      'prediction_to_trade_start_ms','trade_pipeline_lock_wait_ms','contract_idle_wait_ms',
+      'proposal_request_ms','proposal_response_to_buy_send_ms','tick_received_to_buy_send_ms',
+      'prediction_ready_to_buy_send_ms','buy_request_ms','contract_subscribe_request_ms',
+      'websocket_dispatch_wait_ms','processor_queue_wait_ms','queue_depth_at_enqueue','contract_open_duration_ms'
+    ]){
       if(details[key]!==undefined)timing[key]=details[key];
     }
     const metadata=[];
@@ -4465,15 +4485,24 @@
     };
     return 'Tick/Deriv '+format(data.deriv_tick_interval_ms??data.interval_ms)+
       ' · chegada '+format(data.worker_arrival_interval_ms)+
-      ' · fila '+format(data.queue_wait_ms)+
+      ' · dispatch WebSocket '+format(data.websocket_dispatch_wait_ms)+
+      ' · fila do processador '+format(data.processor_queue_wait_ms)+
+      ' · fila total '+format(data.queue_wait_ms)+
       ' · worker→servidor '+format(data.worker_to_server_ms)+
       ' · neural '+format(data.model_ms)+
       ' · cálculo servidor '+format(data.server_compute_ms)+
       ' · banco '+format(data.persistence_ms)+
       ' · servidor '+format(data.server_total_ms)+
       ' · API '+format(data.api_round_trip_ms)+
-      ' · cotação '+format(data.proposal_latency_ms)+
-      ' · compra '+format(data.buy_latency_ms)+
+      ' · início execução '+format(data.prediction_to_trade_start_ms)+
+      ' · lock execução '+format(data.trade_pipeline_lock_wait_ms)+
+      ' · espera contrato '+format(data.contract_idle_wait_ms)+
+      ' · cotação '+format(data.proposal_latency_ms??data.proposal_request_ms)+
+      ' · cotação→buy '+format(data.proposal_response_to_buy_send_ms)+
+      ' · tick→buy '+format(data.tick_received_to_buy_send_ms)+
+      ' · previsão→buy '+format(data.prediction_ready_to_buy_send_ms)+
+      ' · buy→ACK '+format(data.buy_latency_ms??data.buy_request_ms)+
+      ' · assinatura contrato '+format(data.contract_subscribe_request_ms)+
       ' · idade do sinal '+format(data.signal_age_ms)+
       ' · janela '+format(data.execution_window_ms)+
       ' · worker '+format(data.worker_processing_ms);
@@ -4495,6 +4524,8 @@
       'Tick Deriv #'+String(seq||data.seq||'—')+
       ' · intervalo Deriv: '+format(interval)+
       ' · chegada: '+format(arrival)+
+      ' · dispatch WebSocket: '+format(telemetryValue(data.websocket_dispatch_wait_ms))+
+      ' · fila do processador: '+format(telemetryValue(data.processor_queue_wait_ms))+
       ' · fila: '+format(queue)+
       ' · worker→servidor: '+format(telemetryValue(data.worker_to_server_ms))+
       ' · lock: '+format(lock)+
@@ -4503,6 +4534,15 @@
       ' · banco: '+format(persist)+
       ' · servidor total: '+format(server)+
       ' · ida/volta API: '+format(api)+
+      ' · início execução: '+format(telemetryValue(data.prediction_to_trade_start_ms))+
+      ' · lock execução: '+format(telemetryValue(data.trade_pipeline_lock_wait_ms))+
+      ' · espera contrato: '+format(telemetryValue(data.contract_idle_wait_ms))+
+      ' · cotação: '+format(telemetryValue(data.proposal_request_ms))+
+      ' · cotação→buy: '+format(telemetryValue(data.proposal_response_to_buy_send_ms))+
+      ' · tick→buy: '+format(telemetryValue(data.tick_received_to_buy_send_ms))+
+      ' · previsão→buy: '+format(telemetryValue(data.prediction_ready_to_buy_send_ms))+
+      ' · buy→ACK: '+format(telemetryValue(data.buy_request_ms))+
+      ' · assinatura contrato: '+format(telemetryValue(data.contract_subscribe_request_ms))+
       ' · worker total: '+format(worker);
   }
   function applyLiveRunnerPrediction(message){
@@ -4793,15 +4833,16 @@
     startServerRunnerPolling();
   }
 
-  function reportTradeBlock(reason,key){
+  function reportTradeBlock(reason,key,signal=state.lastPrediction,timingExtra=null){
     const normalizedKey=String(key||reason);
     const now=Date.now();
-    if(state.lastPrediction&&state.lastPrediction.derivTickId){
+    if(signal&&signal.derivTickId){
       updateLocalTickAudit(
-        state.lastPrediction,
+        signal,
         'NÃO OPERADO',
         reason,
-        'warn'
+        'warn',
+        timingExtra
       );
     }
     if(state.lastTradeBlockReason!==normalizedKey||now-state.lastTradeBlockLogAt>=15000){
@@ -4886,6 +4927,12 @@
   }
 
   async function maybeRequestTradeNow(pred){
+    const tradeStartedMonotonicMs=performance.now();
+    const predictionReadyMonotonicMs=Number(pred?.predictionReadyMonotonic);
+    if(pred&&typeof pred==='object'&&pred.timing&&typeof pred.timing==='object'
+      &&Number.isFinite(predictionReadyMonotonicMs)){
+      pred.timing.prediction_to_trade_start_ms=Math.max(0,tradeStartedMonotonicMs-predictionReadyMonotonicMs);
+    }
     if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
     if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
     if(state.tradeOutboxStorage==='unavailable')return reportTradeBlock('armazenamento da fila financeira indisponível','outbox-unavailable');
@@ -4901,7 +4948,18 @@
     if(state.activeContractMeta?.settlementReviewPending){
       return reportTradeBlock('a Deriv já informou o encerramento do contrato, mas o P/L ainda não foi confirmado; liquidação em revisão','settlement-status-review');
     }
-    if(state.activeContract)return reportTradeBlock('já existe um contrato DEMO em acompanhamento','contract-open');
+    if(state.activeContract){
+      const openedAtMonotonicMs=Number(state.activeContractMeta?.buyResponseReceivedMonotonicMs);
+      const contractOpenDurationMs=Number.isFinite(openedAtMonotonicMs)
+        ?Math.max(0,performance.now()-openedAtMonotonicMs):null;
+      return reportTradeBlock(
+        'já existe um contrato DEMO em acompanhamento'+
+          (contractOpenDurationMs!==null?' há '+Math.round(contractOpenDurationMs)+' ms':''),
+        'contract-open',
+        pred,
+        {timing:{contract_open_duration_ms:contractOpenDurationMs}}
+      );
+    }
     if(state.cloudRunner)return reportTradeBlock('o worker associado controla as compras; o caminho local foi bloqueado para evitar dupla execução','runner-active');
     if(state.mode!=='demo')return reportTradeBlock('a conexão atual não está no modo DEMO','not-demo');
     if(!state.currency)return reportTradeBlock('moeda da conta ainda não foi confirmada pela Deriv','currency-pending');
@@ -4959,7 +5017,7 @@
     const decisionProbability=Number(pred.pDecision);
     const proposalReqId=nextId();
     const tradeCorrelation={prediction_seq:predictionSeq,forecast_id:forecastId,deriv_tick_id:String(pred.derivTickId),deriv_epoch:Number(pred.derivEpoch)};
-    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,tradeCorrelation,durationTicks:1,durationUnit:'t',observedContractTicks:[],proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
+    state.pendingProposal={type,votesFor,amount,baseStake,martingaleStep:step,symbol:state.symbol,tick:predictionSeq,forecastId,proposalReqId,tradeCorrelation,durationTicks:1,durationUnit:'t',observedContractTicks:[],proposalSentAtMonotonic:performance.now(),derivEpoch:pred.derivEpoch,derivTickId:pred.derivTickId,tickSource:pred.tickSource,derivTickIntervalMs:pred.derivTickIntervalMs,cadenceValid:pred.cadenceValid,tickReceivedMonotonic:pred.tickReceivedMonotonic,predictionReadyMonotonic:pred.predictionReadyMonotonic,timing:pred.timing&&typeof pred.timing==='object'?{...pred.timing}:{},tickClock:pred.tickClock||null,contextKey:pred.contextKey||null,decisionProbability:Number.isFinite(decisionProbability)?decisionProbability:null,evReference:pred.evReference||state.neuralResult?.intelligence?.ev_reference||null};
     updateResetPLButton();
     addLog(`Proposta enviada à Deriv: ${type==='DIGITEVEN'?'PAR':'ÍMPAR'} · votos ${votesFor}/6 · stake ${amount.toFixed(2)} ${state.currency} · aguardando cotação da Deriv; a direção é a previsão publicada.`);
     if(!send({proposal:1,amount,basis:'stake',contract_type:type,currency:state.currency,duration:1,duration_unit:'t',underlying_symbol:state.symbol,passthrough:tradeCorrelation,req_id:proposalReqId})){
@@ -5007,6 +5065,7 @@
     const proposalLatencyMs=Number.isFinite(Number(pending.proposalSentAtMonotonic))
       ?Math.max(0,performance.now()-Number(pending.proposalSentAtMonotonic)):null;
     pending.proposalLatencyMs=proposalLatencyMs;
+    pending.proposalResponseReceivedMonotonicMs=performance.now();
     pending.proposalResponseReqId=responseReqId;
     pending.proposalId=p.id?String(p.id):null;
     updateLocalTickAudit(
@@ -5132,6 +5191,14 @@
     }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy no tick confirmado pela cotação · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
     const buySentAt=Date.now();
+    const buySentMonotonicMs=performance.now();
+    state.pendingBuyMeta.proposalResponseToBuySendMs=Number.isFinite(Number(pending.proposalResponseReceivedMonotonicMs))
+      ?Math.max(0,buySentMonotonicMs-Number(pending.proposalResponseReceivedMonotonicMs)):null;
+    state.pendingBuyMeta.tickReceivedToBuySendMs=Number.isFinite(Number(pending.tickReceivedMonotonic))
+      ?Math.max(0,buySentMonotonicMs-Number(pending.tickReceivedMonotonic)):null;
+    state.pendingBuyMeta.predictionReadyToBuySendMs=Number.isFinite(Number(pending.predictionReadyMonotonic))
+      ?Math.max(0,buySentMonotonicMs-Number(pending.predictionReadyMonotonic)):null;
+    state.pendingBuyMeta.buySentAtMonotonicMs=buySentMonotonicMs;
     state.lastBuyRequestAtMs=buySentAt;
     state.pendingBuyMeta.buySentAt=buySentAt;
     state.pendingBuyMeta.buySentAtEpoch=Math.floor(buySentAt/1000);
@@ -5150,6 +5217,7 @@
   }
   function handleBuy(data){
     const buy=data?.buy;
+    const buyResponseReceivedMonotonicMs=performance.now();
     const pendingBuy=state.pendingBuyMeta;
     const responseReqId=data?.req_id??data?.echo_req?.req_id;
     const echoedBuyCorrelation=data?.echo_req?.passthrough;
@@ -5185,6 +5253,9 @@
     }
     if(pendingBuy){
       pendingBuy.buyResponseReqId=responseReqId??null;
+      pendingBuy.buyResponseReceivedMonotonicMs=buyResponseReceivedMonotonicMs;
+      pendingBuy.buyLatencyMs=Number.isFinite(Number(pendingBuy.buySentAtMonotonicMs))
+        ?Math.max(0,buyResponseReceivedMonotonicMs-Number(pendingBuy.buySentAtMonotonicMs)):null;
       if(rawContractId)pendingBuy.contractId=rawContractId;
     }
     if(!buy?.contract_id){
@@ -5263,6 +5334,9 @@
       nextTickStatus:pendingMeta.nextTickStatus||'WAITING_FOR_ACTUAL_SUCCESSOR',
       contractStartEpoch,
       purchaseEpoch,
+      buyResponseReceivedMonotonicMs,
+      buyLatencyMs:pendingMeta.buyLatencyMs??null,
+      activeContractOpenedAtMonotonicMs:buyResponseReceivedMonotonicMs,
       nextTickLeadMs,
       tickToPurchaseMs,
       proposalMatchesPrediction:positiveDerivEpoch(pendingMeta.proposalSpotEpoch)!==null&&predictionEpoch!==null&&positiveDerivEpoch(pendingMeta.proposalSpotEpoch)===predictionEpoch
