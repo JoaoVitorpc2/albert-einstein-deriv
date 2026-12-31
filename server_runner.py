@@ -777,7 +777,7 @@ class DemoRunner:
             "PROPOSAL_DELAYED", "PROPOSAL_REJECTED", "PROPOSAL_UNCONFIRMED",
             "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "BUY_CORRELATION_UNCERTAIN",
             "TRADE_OPENED", "CONTRACT_STREAM_ATTACHED", "CONTRACT_TRACKING_RETRY",
-            "TRADE_SETTLED",
+            "CONTRACT_STREAM_ERROR", "TRADE_SETTLED",
         }
         if event_type in trace_event_types:
             meta = None
@@ -833,6 +833,7 @@ class DemoRunner:
                 "proposal_open_contract_data_id": meta.get("proposalOpenContractDataId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_last_update_req_id": meta.get("lastContractUpdateReqId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_last_update_subscription_id": meta.get("lastContractUpdateSubscriptionId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_last_update_error_code": meta.get("lastContractUpdateErrorCode") if isinstance(meta, dict) else None,
                 "tick_stream_req_id": self.tick_stream_req_id,
                 "tick_stream_subscription_id": self.tick_stream_subscription_id,
             }
@@ -1446,8 +1447,25 @@ class DemoRunner:
                         raw_contract_id = echo.get("contract_id")
                         if raw_contract_id is not None:
                             failed_contract_id = str(raw_contract_id)
-                            if failed_contract_id in self.active_contracts:
-                                self.active_contracts[failed_contract_id]["subscriptionId"] = None
+                            meta = self.active_contracts.get(failed_contract_id)
+                            if isinstance(meta, dict):
+                                response_req_id = message.get("req_id")
+                                if response_req_id is None:
+                                    response_req_id = echo.get("req_id")
+                                if response_req_id is not None:
+                                    meta["lastContractUpdateReqId"] = response_req_id
+                                meta["lastContractUpdateErrorCode"] = str(error.get("code") or "DERIV_ERROR")
+                                self.record_event(
+                                    "CONTRACT_STREAM_ERROR",
+                                    f"A Deriv retornou erro no acompanhamento proposal_open_contract do contrato {failed_contract_id}.",
+                                    forecast_id=meta.get("forecastId"),
+                                    contract_id=failed_contract_id,
+                                    proposal_open_contract_last_update_req_id=response_req_id,
+                                    proposal_open_contract_last_update_error_code=meta["lastContractUpdateErrorCode"],
+                                    error_code=meta["lastContractUpdateErrorCode"],
+                                    event_at=meta.get("purchaseEpoch") or meta.get("predictionEpoch"),
+                                )
+                                meta["subscriptionId"] = None
                                 self._schedule_contract_reconciliation(failed_contract_id)
                     continue
                 kind = message.get("msg_type")

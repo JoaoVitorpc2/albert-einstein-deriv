@@ -113,6 +113,8 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("buyResponseReqId=errorReqId??null", UI)
         self.assertIn("buyResponseErrorCode=errorCode||null", UI)
         self.assertIn("proposalOpenContractErrorCode=errorCode||null", UI)
+        self.assertIn("lastContractUpdateErrorCode=errorCode||null", UI)
+        self.assertIn("'CONTRACT_STREAM_ERROR'", UI)
 
     def test_instrumentation_does_not_add_requests_and_buy_uses_separate_contract_subscription(self):
         recorder = source_block("function recordContractTickObservation(meta,observation){", "function onTick(tick){")

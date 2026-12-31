@@ -3864,6 +3864,17 @@
           return;
         }
         if(state.contractStatusReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractStatusReqId)){
+          if(state.activeContractMeta){
+            state.activeContractMeta.proposalOpenContractResponseReqId=errorReqId;
+            state.activeContractMeta.proposalOpenContractErrorCode=errorCode||null;
+            persistMartingaleState();
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'ERRO NA CONSULTA proposal_open_contract',
+              (errorCode?errorCode+': ':'')+errorText,
+              'warn'
+            );
+          }
           state.contractStatusReqId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
@@ -3878,6 +3889,8 @@
           if(state.activeContractMeta){
             state.activeContractMeta.proposalOpenContractResponseReqId=errorReqId??state.activeContractMeta.proposalOpenContractResponseReqId??null;
             state.activeContractMeta.proposalOpenContractErrorCode=errorCode||null;
+            state.activeContractMeta.lastContractUpdateReqId=errorReqId??state.activeContractMeta.lastContractUpdateReqId??null;
+            state.activeContractMeta.lastContractUpdateErrorCode=errorCode||null;
             persistMartingaleState();
             updateLocalTickAudit(
               state.activeContractMeta,
@@ -4341,7 +4354,7 @@
     return await apiPost('/api/runner/control',{...credentials,action});
   }
   const RUNNER_PURCHASE_EVENT_TYPES=new Set([
-    'TICK_AUDIT','TICK_GAP','CONTRACT_STREAM_ATTACHED','ENTRY_SKIPPED',
+    'TICK_AUDIT','TICK_GAP','CONTRACT_STREAM_ATTACHED','CONTRACT_STREAM_ERROR','ENTRY_SKIPPED',
     'PROPOSAL_SUBMITTED','PROPOSAL_DELAYED','PROPOSAL_REJECTED',
     'PROPOSAL_UNCONFIRMED','TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED'
   ]);
@@ -4350,7 +4363,7 @@
     const details=event.details||{};
     const type=String(event.type||'');
     const logType=(
-      type==='TICK_GAP'||type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
+      type==='TICK_GAP'||type==='CONTRACT_STREAM_ERROR'||type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
       ||type==='PROPOSAL_UNCONFIRMED'||type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'
       ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
     )?'warn':'info';
@@ -4382,6 +4395,7 @@
       ['proposal_open_contract_data_id','proposal_open_contract.id'],
       ['proposal_open_contract_last_update_req_id','última atualização req_id'],
       ['proposal_open_contract_last_update_subscription_id','última atualização subscription_id'],
+      ['proposal_open_contract_last_update_error_code','erro última atualização'],
       ['missing_expected_tick_count','janelas sem tick'],
       ['missing_expected_epochs','epochs esperados não recebidos'],
       ['actual_interval_ms','intervalo observado ms']
