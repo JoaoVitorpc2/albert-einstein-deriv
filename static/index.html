@@ -4026,7 +4026,7 @@
           state.contractSubscribedForId=contractId;
           if(state.activeContractMeta){
             state.activeContractMeta.contractSubscriptionId=String(data.subscription.id);
-            state.activeContractMeta.contractSubscribeReqId=state.contractSubscribeReqId??null;
+            state.activeContractMeta.contractSubscribeReqId=responseReqId??null;
             state.activeContractMeta.contractSubscribeResponseReqId=responseReqId??null;
             updateLocalTickAudit(
               state.activeContractMeta,
