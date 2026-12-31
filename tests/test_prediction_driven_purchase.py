@@ -159,7 +159,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "armazenamento da fila financeira indisponível",
             "resultado(s) financeiro(s) foram rejeitados pelo servidor e exigem revisão",
             "existe uma liquidação pendente de gravação",
-            "já existe uma proposta aguardando resposta da Deriv",
+            "já existe uma proposta mais recente aguardando resposta da Deriv",
             "já existe um contrato DEMO em acompanhamento",
             "moeda da conta ainda não foi confirmada pela Deriv",
             "somente PAR ou ÍMPAR gera uma proposta",
@@ -168,7 +168,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "aguardando saldo confirmado pela Deriv",
         ):
             self.assertIn(reason, request)
-        self.assertIn("function reportTradeBlock(reason,key)", UI)
+        self.assertIn("function reportTradeBlock(reason,key,signal=state.lastPrediction,timingExtra=null)", UI)
         self.assertIn("now-state.lastTradeBlockLogAt>=15000", UI)
         self.assertIn("Entrada DEMO não enviada:", UI)
 
