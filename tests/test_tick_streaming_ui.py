@@ -572,6 +572,8 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", self.html)
         self.assertIn("if(data.msg_type==='proposal'){", self.html)
         self.assertIn("handleProposal(data).catch", self.html)
+        self.assertIn("responseMatchesCurrentProposal", self.html)
+        self.assertIn("if(responseMatchesCurrentProposal", self.html)
 
     def test_tick_latency_diagnostics_expose_each_execution_stage(self):
         self.assertIn("websocket_dispatch_wait_ms", self.html)
