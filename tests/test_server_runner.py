@@ -353,7 +353,19 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.last_deriv_tick_id = "R_10:1700000000"
         runner.balance = 100.0
         runner.currency = "USD"
-        runner.connection = FakeDerivTradeConnection()
+
+        class EpochBoundFakeDerivConnection(FakeDerivTradeConnection):
+            async def request(self, payload, timeout=15.0):
+                response = await super().request(payload, timeout)
+                passthrough = payload.get("passthrough")
+                if payload.get("proposal") == 1 and isinstance(passthrough, dict):
+                    response["proposal"]["spot_time"] = passthrough["deriv_epoch"]
+                if payload.get("buy") and isinstance(passthrough, dict):
+                    response["buy"]["start_time"] = passthrough["deriv_epoch"]
+                    response["buy"]["purchase_time"] = passthrough["deriv_epoch"]
+                return response
+
+        runner.connection = EpochBoundFakeDerivConnection()
         runner.active_contracts["previous-contract"] = {
             "direction": "EVEN",
             "type": "DIGITEVEN",
