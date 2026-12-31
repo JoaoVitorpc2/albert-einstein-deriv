@@ -330,7 +330,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("900001", runner.active_contracts)
         self.assertFalse(runner.contract_idle_event.is_set())
 
-    async def test_contract_settlement_wait_does_not_hold_pipeline_lock_against_successor_tick(self):
+    async def test_contract_settlement_wait_does_not_hold_buy_lock_against_successor_tick(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-contract-wait-lock-release",
