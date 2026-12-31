@@ -315,6 +315,9 @@ class NeuralTickRequest(NeuralBase):
     neural_queue_delay_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
+    worker_websocket_dispatch_wait_ms: float | None = Field(default=None, ge=0)
+    worker_processor_queue_wait_ms: float | None = Field(default=None, ge=0)
+    worker_queue_depth_at_enqueue: int | None = Field(default=None, ge=0)
 
     @field_validator("digit")
     @classmethod
@@ -6037,6 +6040,9 @@ def neural_tick(
                 "tick_received_monotonic_source": tick_clock.get("tick_received_monotonic_source"),
                 "queue_wait_ms": payload.worker_queue_wait_ms,
                 "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
+                "websocket_dispatch_wait_ms": payload.worker_websocket_dispatch_wait_ms,
+                "processor_queue_wait_ms": payload.worker_processor_queue_wait_ms,
+                "queue_depth_at_enqueue": payload.worker_queue_depth_at_enqueue,
             }
             _broadcast_runner_stream(payload.runner_id, {
                 "type": "prediction",
@@ -6094,6 +6100,9 @@ def neural_tick(
             "clock_sync_uncertainty_ms": tick_clock.get("clock_sync_uncertainty_ms"),
             "queue_wait_ms": payload.worker_queue_wait_ms,
             "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
+            "websocket_dispatch_wait_ms": payload.worker_websocket_dispatch_wait_ms,
+            "processor_queue_wait_ms": payload.worker_processor_queue_wait_ms,
+            "queue_depth_at_enqueue": payload.worker_queue_depth_at_enqueue,
         }
 
         if payload.runner_id:
