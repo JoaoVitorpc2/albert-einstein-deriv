@@ -135,7 +135,8 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("MIN_BUY_INTERVAL_MS = 1_700.0", RUNNER)
         self.assertIn("def _buy_interval_remaining_ms", RUNNER)
         self.assertIn("async with self.buy_send_lock", RUNNER)
-        self.assertIn("async with self.trade_pipeline_lock", RUNNER)
+        self.assertIn("async with lock:", RUNNER)
+        self.assertIn('lock = getattr(self, "trade_pipeline_lock", None)', RUNNER)
         self.assertIn("await self._wait_for_contract_idle(prediction)", RUNNER)
         self.assertIn('"passthrough": trade_correlation', RUNNER)
 
