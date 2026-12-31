@@ -36,6 +36,7 @@ class ImmediateContractConnection:
         self.contract = contract
         self.sent_messages = 0
         self.requests = []
+        self.runner = None
 
     async def next_message(self, timeout=1.0):
         if self.sent_messages == 0:
@@ -45,6 +46,8 @@ class ImmediateContractConnection:
                 "proposal_open_contract": dict(self.contract),
             }
         await asyncio.sleep(0)
+        if self.runner is not None:
+            self.runner.shutdown_requested = True
         raise asyncio.TimeoutError()
 
     async def request(self, payload, timeout=15.0):
@@ -130,6 +133,7 @@ class OneTickSettlementTests(unittest.IsolatedAsyncioTestCase):
                 runner.config = {"max_loss": 35.0, "max_martingale_levels": 5}
                 runner.desired_state = "RUNNING"
                 runner.connection = connection
+                connection.runner = runner
                 runner.active_contracts[str(contract_id)] = {
                     "direction": "EVEN",
                     "type": "DIGITEVEN",
