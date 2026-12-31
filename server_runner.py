@@ -1052,6 +1052,12 @@ class DemoRunner:
                             "proposal_open_contract": 1,
                             "contract_id": int(key),
                         }, timeout=8.0)
+                        if (
+                            key not in self.active_contracts
+                            or key in self.settlement_retry_contracts
+                            or key in self.settling_contracts
+                        ):
+                            return
                         contract = snapshot.get("proposal_open_contract")
                         if not isinstance(contract, dict):
                             raise RunnerError(
@@ -1098,6 +1104,12 @@ class DemoRunner:
                             "contract_id": int(key),
                             "subscribe": 1,
                         }, timeout=8.0)
+                        if (
+                            key not in self.active_contracts
+                            or key in self.settlement_retry_contracts
+                            or key in self.settling_contracts
+                        ):
+                            return
                         subscription = refreshed.get("subscription")
                         if isinstance(subscription, dict) and subscription.get("id"):
                             meta["subscriptionId"] = str(subscription["id"])
@@ -1251,8 +1263,9 @@ class DemoRunner:
                         arrival_interval_ms,
                     ))
                 elif kind == "balance":
+                    # The next independent control poll publishes the new balance;
+                    # never await HTTP persistence in the WebSocket dispatcher.
                     self._accept_balance(message.get("balance"))
-                    await self.update(self.runtime_status())
                 elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
                     self._schedule_contract_update(message["proposal_open_contract"])
         finally:
