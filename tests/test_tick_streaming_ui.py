@@ -376,7 +376,7 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function handleBuy(data){")
         ]
         buy_send = proposal[proposal.index("const buyReqId=nextId();"):]
-        self.assertIn("send({buy:p.id,price:ask,req_id:buyReqId})", buy_send)
+        self.assertIn("send({buy:p.id,price:ask,passthrough:pending.tradeCorrelation,req_id:buyReqId})", buy_send)
         self.assertNotIn("subscribe:1", buy_send)
 
         buy = self.html[
@@ -434,7 +434,7 @@ class TickStreamingUiTests(unittest.TestCase):
             self.html.index("function pauseBot(")
         ])
 
-    def test_original_tick_quote_survives_successor_tick_and_buys_same_proposal(self):
+    def test_original_tick_quote_is_discarded_if_successor_tick_arrives_before_buy(self):
         freshness = self.html[
             self.html.index("function liveSignalFreshness("):
             self.html.index("function liveSignalCurrentness(")
@@ -449,11 +449,14 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("responseReqId===undefined", proposal)
         self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal)
         self.assertIn("proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch)", proposal)
-        self.assertNotIn("String(pending.derivTickId)!==String(state.lastLiveTickIdentity", proposal)
-        self.assertNotIn("const signalCurrentness=liveSignalCurrentness(pending)", proposal)
-        self.assertNotIn("finalSignalCurrentness", proposal)
+        self.assertIn("state.lastLiveTickIdentity!==String(pending.derivTickId)", proposal)
+        self.assertLess(
+            proposal.index("state.lastLiveTickIdentity!==String(pending.derivTickId)"),
+            proposal.index("send({buy:p.id"),
+        )
+        self.assertIn("echoedProposalCorrelation", proposal)
         self.assertIn("proposalId:p.id", proposal)
-        self.assertIn("send({buy:p.id,price:ask,req_id:buyReqId})", proposal)
+        self.assertIn("send({buy:p.id,price:ask,passthrough:pending.tradeCorrelation,req_id:buyReqId})", proposal)
         self.assertIn("if(!state.auto||state.paused||state.mode!=='demo')", proposal)
 
     def test_deriv_expired_and_sold_flags_finalize_only_with_numeric_pl(self):
