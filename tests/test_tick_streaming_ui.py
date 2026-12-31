@@ -497,7 +497,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("DEMO PROTEGIDA · contrato restaurado aguardando confirmação na carteira da Deriv.", automation)
 
     def test_pending_tick_backlog_is_visible_without_dropping_ticks(self):
-        self.assertIn('fila pendente: "+queueDepth', self.queue_processor)
+        self.assertIn("fila pendente: '+queueDepth", self.queue_processor)
         self.assertIn("while(state.neuralPendingDigits.length)", self.queue_processor)
         self.assertIn("state.neuralPendingDigits.shift()", self.queue_processor)
 
@@ -560,6 +560,56 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("session.tick_telemetry_history", self.html)
         self.assertIn('class="forecast-telemetry"', self.html)
         self.assertIn('class="log-telemetry"', self.html)
+
+
+    def test_neural_prediction_queue_does_not_wait_for_the_proposal_and_buy_pipeline(self):
+        self.assertIn("void maybeRequestTrade(state.lastPrediction)", self.queue_processor)
+        self.assertNotIn("await maybeRequestTrade(state.lastPrediction)", self.queue_processor)
+        self.assertIn("state.tradePipelinePromise", self.html)
+        self.assertIn("tradePipelinePromise=task.catch", self.html)
+
+    def test_forecast_latency_is_compared_with_the_actual_live_tick_interval(self):
+        self.assertIn("const cadenceWindowMs=Number(derivTickIntervalMs)", self.queue_processor)
+        self.assertIn("const forecastReadyLagMs=tickReceivedMonotonic!==null", self.queue_processor)
+        self.assertIn("forecast_ready_lag_ms:forecastReadyLagMs", self.queue_processor)
+        self.assertIn("forecastReadyLagMs<cadenceWindowMs", self.queue_processor)
+        self.assertIn("ATRASO SOBRE O INTERVALO", self.queue_processor)
+        self.assertIn("deriv_tick_interval_ms:derivTickIntervalMs", self.queue_processor)
+
+    def test_operation_feed_can_freeze_visually_without_pausing_trading(self):
+        self.assertIn('id="toggleOperationFeedPause"', self.html)
+        self.assertIn('id="operationFeedStatus"', self.html)
+        render = self.html[
+            self.html.index("function renderPurchaseLog(){"):
+            self.html.index("function addPurchaseLog(", self.html.index("function renderPurchaseLog(){"))
+        ]
+        add_log = self.html[
+            self.html.index("function addPurchaseLog("):
+            self.html.index("function updateLocalTickAudit(", self.html.index("function addPurchaseLog("))
+        ]
+        results = self.html[
+            self.html.index("function renderTradeResults(incoming){"):
+            self.html.index("function escapeHtml(", self.html.index("function renderTradeResults(incoming){"))
+        ]
+        pause = self.html[
+            self.html.index("function setOperationFeedPaused("):
+            self.html.index("function setOperationHistoryTab(", self.html.index("function setOperationFeedPaused("))
+        ]
+        self.assertIn("if(state.operationFeedPaused)return", render)
+        self.assertIn("state.operationFeedPending=Number(state.operationFeedPending||0)+1", add_log)
+        self.assertIn("state.tradeResults=Array.from(merged.values())", results)
+        self.assertIn("if(state.operationFeedPaused)", results)
+        self.assertIn("localStorage.setItem(tradeResultsStorageKey()", results)
+        self.assertIn("state.operationFeedPaused=next", pause)
+        self.assertIn("renderPurchaseLog()", pause)
+        self.assertIn("renderTradeResults([])", pause)
+        self.assertNotIn("pauseBot(", pause)
+        self.assertNotIn("state.paused=", pause)
+        self.assertIn("CONGELAR TELA", self.html)
+        self.assertIn("RETOMAR ATUALIZAÇÃO AO VIVO", self.html)
+        self.assertIn("BOT CONTINUA ATIVO", self.html)
+        self.assertIn("result-card-details", self.html) if "result-card-details" in self.html else self.assertIn("Ver detalhes técnicos, horários e auditoria", self.html)
+
 
 
 if __name__ == "__main__":
