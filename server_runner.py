@@ -1610,12 +1610,18 @@ class DemoRunner:
         pending_buy_count = len(pending_buy_requests) if isinstance(pending_buy_requests, dict) else 0
         entry_reason_code = ""
         entry_reason = ""
+        portfolio_review_pending = any(
+            bool(meta.get("portfolioReviewPending"))
+            for meta in self.active_contracts.values()
+        )
+        settlement_review_pending = any(
+            bool(meta.get("settlementReviewPending"))
+            for meta in self.active_contracts.values()
+        )
         settlement_pending = bool(
             self.settlement_retry_contracts
-            or any(
-                bool(meta.get("portfolioReviewPending") or meta.get("settlementReviewPending"))
-                for meta in self.active_contracts.values()
-            )
+            or portfolio_review_pending
+            or settlement_review_pending
         )
         dispatch_allowed = (
             self.desired_state == "RUNNING"
@@ -1639,11 +1645,14 @@ class DemoRunner:
         elif decision not in ("EVEN", "ODD"):
             entry_reason_code = "no_final_direction"
             entry_reason = f"Previsão {decision}; somente a direção final PAR/ÍMPAR pode gerar proposta."
+        elif len(self.active_contracts) + pending_buy_count >= MAX_ACTIVE_CONTRACTS:
+            entry_reason_code = "open_contract_capacity"
+            entry_reason = "Limite de contratos abertos e compras pendentes atingido."
         elif len(self.trade_tasks) >= MAX_PENDING_TRADE_TASKS:
             entry_reason_code = "pending_proposal_capacity"
             entry_reason = "Fila de propostas pendentes atingiu o limite de segurança."
-        # A posição anterior não descarta este tick: maybe_trade aguardará a
-        # liquidação por uma janela limitada e só comprará se o tick continuar atual.
+        # As posições abertas são independentes até o limite configurado.
+        # Cada proposta precisa permanecer vinculada à previsão de seu próprio tick.
         if dispatch_allowed and not entry_reason_code:
             self._record_tick_audit(
                 seq=self.seq,
@@ -1743,7 +1752,11 @@ class DemoRunner:
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
         """Serialize a complete tick-bound proposal/buy flow."""
-        async with self.trade_pipeline_lock:
+        lock = getattr(self, "trade_pipeline_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.trade_pipeline_lock = lock
+        async with lock:
             await self._maybe_trade_serial(result, prediction)
 
     async def _maybe_trade_serial(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
@@ -2036,6 +2049,10 @@ class DemoRunner:
                 reason_code=initial_reason,
                 signal_age_ms=initial_age_ms,
                 execution_window_ms=execution_window_ms,
+                expected_receive_counter=int(prediction.get("receiveCounter", 0) or 0),
+                latest_receive_counter=int(self.latest_received_tick_counter or 0),
+                expected_deriv_tick_id=prediction.get("derivTickId"),
+                latest_deriv_tick_id=self.last_deriv_tick_id,
                 timing=meta.get("timing"),
                 event_at=prediction_epoch,
             )
