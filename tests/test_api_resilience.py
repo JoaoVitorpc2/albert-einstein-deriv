@@ -1,4 +1,6 @@
 import inspect
+import json
+from types import SimpleNamespace
 import sys
 import unittest
 from pathlib import Path
@@ -104,6 +106,85 @@ class ApiResilienceTests(unittest.TestCase):
         }
         self.assertIn("/api/health", routes)
         self.assertTrue(inspect.iscoroutinefunction(routes["/api/health"]))
+
+
+    def test_local_diagnostics_route_is_read_only_and_registered_as_get(self):
+        route = next(
+            route for route in main.app.routes
+            if getattr(route, "path", None) == "/api/local-diagnostics"
+        )
+        self.assertIn("GET", route.methods)
+        self.assertFalse(inspect.iscoroutinefunction(route.endpoint))
+
+    def test_local_diagnostics_report_uses_allowlist_and_omits_session_identifiers(self):
+        registry = main.NeuralRegistry(
+            sqlite_path=Path(":memory:"),
+            legacy_state_paths=[],
+        )
+        private_client_id = "private-session-identifier-123"
+        try:
+            session = main.NeuralSession(private_client_id, "R_10")
+            session.updated_at = 1234.0
+            session.last_response = {
+                "seq": 42,
+                "digit": 8,
+                "parity": "EVEN",
+                "tick_source": "live_subscription",
+                "timestamp_source": "DERIV_LIVE_TICK",
+                "deriv_epoch": 1700000000,
+                "cadence_valid": True,
+                "cadence_interval_ms": 2000,
+                "tick_timing": {
+                    "lock_wait_ms": 1.25,
+                    "model_ms": 3.5,
+                    "server_total_ms": 7.0,
+                },
+                "eligible_for_demo_trade": False,
+                "trade_block_reason": "Previsão aguardando consenso.",
+                "ensemble": {
+                    "decision": "WAIT",
+                    "p_even": 0.573,
+                    "p_odd": 0.427,
+                    "votes_even": 0,
+                    "votes_odd": 0,
+                    "votes_neutral": 6,
+                    "votes_required": 4,
+                    "full_ensemble": True,
+                },
+                "request_identity": {
+                    "client_id": private_client_id,
+                    "token": "MUST_NEVER_BE_EXPORTED",
+                },
+            }
+            registry.sessions[(private_client_id, "R_10")] = session
+            report = main._build_local_diagnostics_report(registry)
+            encoded = json.dumps(report, ensure_ascii=False)
+
+            self.assertTrue(report["available"])
+            self.assertEqual(report["symbol"], "R_10")
+            self.assertEqual(report["latest_tick"]["digit"], 8)
+            self.assertEqual(report["ensemble"]["decision"], "WAIT")
+            self.assertEqual(report["ensemble"]["votes_neutral"], 6)
+            self.assertNotIn(private_client_id, encoded)
+            self.assertNotIn("MUST_NEVER_BE_EXPORTED", encoded)
+            self.assertNotIn('"client_id"', encoded)
+            self.assertNotIn('"token"', encoded)
+            self.assertFalse(report["safety"]["can_place_trades"])
+        finally:
+            if registry.db is not None:
+                registry.db.close()
+
+    def test_local_diagnostics_rejects_non_loopback_request(self):
+        request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.20"))
+        with self.assertRaises(main.HTTPException) as raised:
+            main._require_loopback_diagnostics_request(request)
+        self.assertEqual(raised.exception.status_code, 403)
+
+    def test_local_diagnostics_accepts_loopback_and_test_client(self):
+        for host in ("127.0.0.1", "::1", "testclient"):
+            with self.subTest(host=host):
+                request = SimpleNamespace(client=SimpleNamespace(host=host))
+                main._require_loopback_diagnostics_request(request)
 
 
 if __name__ == "__main__":
