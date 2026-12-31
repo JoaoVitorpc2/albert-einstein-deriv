@@ -301,7 +301,6 @@ class DemoRunner:
         self.last_tick_received_monotonic: float | None = None
         self.last_buy_request_monotonic: float | None = None
         self.buy_send_lock = asyncio.Lock()
-        self.trade_pipeline_lock = asyncio.Lock()
         self.contract_idle_event = asyncio.Event()
         self.contract_idle_event.set()
         self.tick_queue: asyncio.Queue | None = None
@@ -2053,29 +2052,21 @@ class DemoRunner:
                 idle, idle_reason, idle_age_ms, contract_idle_wait_ms
             )
 
-        # Only the short final validation + proposal/buy section is serialized.
-        # Other tick forecasts can wait for settlement concurrently and will be
-        # revalidated against the newest real tick after acquiring this lock.
-        lock = getattr(self, "trade_pipeline_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            self.trade_pipeline_lock = lock
-        lock_wait_started = time.perf_counter()
-        async with lock:
-            pipeline_lock_wait_ms = max(0.0, (time.perf_counter() - lock_wait_started) * 1000.0)
-            await self._maybe_trade_serial(
-                result,
-                prediction,
-                pipeline_lock_wait_ms=pipeline_lock_wait_ms,
-                contract_idle_result=contract_idle_result,
-            )
+        # Proposal requests are correlated independently by req_id/forecast_id.
+        # Do not hold a global lock while waiting for Deriv: a slow quote for an
+        # older tick must not stall the proposal pipeline for a newer real tick.
+        # buy_send_lock is retained for the final one-at-a-time purchase gate.
+        await self._maybe_trade_serial(
+            result,
+            prediction,
+            contract_idle_result=contract_idle_result,
+        )
 
     async def _maybe_trade_serial(
         self,
         result: dict[str, Any],
         prediction: dict[str, Any],
         *,
-        pipeline_lock_wait_ms: float | None = None,
         contract_idle_result: tuple[bool, str, float | None, float] | None = None,
     ) -> None:
         """Buy only while the proposal and latest live tick match the prediction."""
@@ -2168,8 +2159,6 @@ class DemoRunner:
             prediction.get("timing")
             if isinstance(prediction.get("timing"), dict) else {}
         )
-        if pipeline_lock_wait_ms is not None:
-            trade_timing["trade_pipeline_lock_wait_ms"] = round(pipeline_lock_wait_ms, 2)
         if prediction_to_trade_start_ms is not None:
             trade_timing["prediction_to_trade_start_ms"] = round(prediction_to_trade_start_ms, 2)
         trade_timing["contract_idle_wait_ms"] = round(contract_idle_wait_ms, 2)
@@ -2551,7 +2540,72 @@ class DemoRunner:
                 )
                 await self.update(self.runtime_status())
                 return
+            buy_send_lock_wait_started = time.perf_counter()
             async with self.buy_send_lock:
+                buy_send_lock_wait_ms = max(
+                    0.0, (time.perf_counter() - buy_send_lock_wait_started) * 1000.0
+                )
+                meta["timing"]["buy_send_lock_wait_ms"] = round(buy_send_lock_wait_ms, 2)
+
+                # A different tick may have arrived while this proposal was
+                # waiting for Deriv or for the final buy lock. Revalidate at
+                # the last possible point before sending the purchase.
+                if not self._prediction_is_current_tick(prediction):
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: um tick sucessor chegou antes do envio do buy.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="tick_superseded_at_buy_lock",
+                        proposal_id=str(proposal_id),
+                        proposal_spot_time=proposal_spot_time,
+                        latest_deriv_epoch=self.last_deriv_epoch,
+                        latest_receive_counter=self.latest_received_tick_counter,
+                        expected_receive_counter=prediction.get("receiveCounter"),
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
+                self._refresh_contract_idle_event()
+                if (
+                    self.active_contracts
+                    or self.settling_contracts
+                    or self.settlement_retry_contracts
+                    or state.get("buyUncertain")
+                ):
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: outra posição ou uma confirmação financeira ainda está protegida.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="contract_or_buy_guard_at_buy_lock",
+                        active_contracts=len(self.active_contracts),
+                        settling_contracts=len(self.settling_contracts),
+                        pending_buy_uncertain=bool(state.get("buyUncertain")),
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
+                if self.desired_state != "RUNNING" or not bool(self.settings().get("enabled", True)):
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: a execução foi pausada ou desativada antes do buy.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="automation_paused_at_buy_lock",
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
                 remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
                 if remaining_buy_interval_ms > 0:
                     pending_requests.pop(str(prediction_seq), None)
