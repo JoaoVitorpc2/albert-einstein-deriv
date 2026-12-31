@@ -517,7 +517,7 @@
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
-    lastBuyRequestAtMs:0, buyIntervalStorageKey:null,
+    lastBuyRequestAtMs:0, buyIntervalStorageKey:null, buyIntervalTimer:null, deferredTradePrediction:null,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribeRetryAttempts:0, contractSubscribeRetryForId:null, contractSubscribeReqId:null,
@@ -1534,6 +1534,8 @@
     if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
     if(state.contractReconcileTimer){clearTimeout(state.contractReconcileTimer);state.contractReconcileTimer=null;}
     if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
+    if(state.buyIntervalTimer){clearTimeout(state.buyIntervalTimer);state.buyIntervalTimer=null;}
+    state.deferredTradePrediction=null;
   }
   async function requestScreenWakeLock(){
     if(!('wakeLock' in navigator)||state.mode!=='demo'||!state.auto||document.visibilityState!=='visible')return;
@@ -4590,6 +4592,24 @@
     return task;
   }
 
+  function scheduleTradeAfterBuyInterval(pred,remainingMs){
+    if(pred&&typeof pred==='object')state.deferredTradePrediction={...pred};
+    if(state.buyIntervalTimer)return false;
+    const waitMs=Math.max(1,Math.ceil(Number(remainingMs)||MIN_BUY_INTERVAL_MS));
+    addLog('Próxima compra agendada para respeitar o intervalo mínimo de 1.700 ms; o bot continuará analisando os ticks e usará a previsão mais recente quando a janela liberar.');
+    state.buyIntervalTimer=setTimeout(()=>{
+      state.buyIntervalTimer=null;
+      const latest=state.lastPrediction&&Number(state.lastPrediction.seq||0)>=Number(state.deferredTradePrediction?.seq||0)
+        ?state.lastPrediction:state.deferredTradePrediction;
+      state.deferredTradePrediction=null;
+      if(!latest||!state.auto||state.paused||state.mode!=='demo')return;
+      void maybeRequestTrade(latest).catch(error=>{
+        addLog('Falha ao retomar compra após o intervalo de 1.700 ms: '+String(error&&error.message||error),'warn');
+      });
+    },waitMs);
+    return true;
+  }
+
   async function maybeRequestTradeNow(pred){
     if(state.martingalePersistenceBlocked)return reportTradeBlock('estado do martingale não foi salvo com segurança','martingale-storage');
     if(!state.tradeOutboxReady)return reportTradeBlock('fila financeira ainda está inicializando','outbox-loading');
@@ -4638,21 +4658,8 @@
       const elapsedSinceLastBuyMs=Math.max(0,Date.now()-lastBuyRequestAtMs);
       const remainingBuyIntervalMs=Math.max(0,MIN_BUY_INTERVAL_MS-elapsedSinceLastBuyMs);
       if(remainingBuyIntervalMs>0){
-        addLog('Aguardando '+Math.ceil(remainingBuyIntervalMs)+' ms para cumprir o intervalo mínimo de 1.700 ms; o sinal só será cotado se o mesmo tick continuar atual.');
-        await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs));
-        if(!state.auto||state.paused||state.mode!=='demo')return reportTradeBlock('automação DEMO mudou durante o intervalo de 1.700 ms','automation-changed-during-buy-interval');
-        if(Number(state.lastDerivEpoch)!==Number(pred.derivEpoch)||state.lastLiveTickIdentity!==String(pred.derivTickId)){
-          state.lastTradeTick=predictionSeq;
-          return reportTradeBlock('tick sucedido durante o intervalo de 1.700 ms; sinal antigo descartado sem compra atrasada','tick-superseded-during-buy-interval');
-        }
-        const resumedFreshness=liveSignalCurrentness(pred);
-        if(!resumedFreshness.fresh){
-          state.lastTradeTick=predictionSeq;
-          return reportTradeBlock('janela do tick expirou durante o intervalo de 1.700 ms; sinal descartado','tick-expired-during-buy-interval');
-        }
-        if(state.pendingProposal||state.pendingBuyMeta||state.activeContract||state.pendingSettlement){
-          return reportTradeBlock('outra etapa de compra/contrato ficou ativa durante o intervalo de 1.700 ms','trade-state-changed-during-buy-interval');
-        }
+        scheduleTradeAfterBuyInterval(pred,remainingBuyIntervalMs);
+        return reportTradeBlock('intervalo mínimo de 1.700 ms ainda ativo; aguardando a próxima janela para usar a previsão mais recente','buy-interval');
       }
     }
     if(Date.now()<state.rateLimitUntil)return reportTradeBlock('limite temporário de chamadas da Deriv ainda está ativo','deriv-rate-limit');
