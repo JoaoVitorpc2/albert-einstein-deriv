@@ -911,7 +911,11 @@ class ContractRecoveryTests(unittest.IsolatedAsyncioTestCase):
         runner.desired_state = "RUNNING"
         runner.active_contracts["900001"]["portfolioReviewPending"] = True
         stream_loop = inspect.getsource(DemoRunner.stream_loop)
-        self.assertIn("await self.update(self.runtime_status())", stream_loop)
+        control_loop = inspect.getsource(DemoRunner._control_poll_loop)
+        self.assertIn("await self.update(self.runtime_status())", control_loop)
+        self.assertIn("await self.get_lease()", control_loop)
+        self.assertNotIn("await self.get_lease()", stream_loop)
+        self.assertNotIn("time.monotonic() - self.last_control_poll", stream_loop)
         self.assertNotIn('"PAUSED" if self.desired_state != "RUNNING" else "RUNNING"', stream_loop)
         handle_tick = inspect.getsource(DemoRunner.handle_tick)
         self.assertIn('any(bool(meta.get("portfolioReviewPending")) for meta in self.active_contracts.values())', handle_tick)
