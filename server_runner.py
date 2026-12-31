@@ -1722,6 +1722,25 @@ class DemoRunner:
             elapsed_ms = max(0.0, time.time() * 1000.0 - last_buy_at_ms)
         return max(0.0, MIN_BUY_INTERVAL_MS - elapsed_ms)
 
+    def _prediction_is_current_tick(self, prediction: dict[str, Any]) -> bool:
+        prediction_epoch = finite_number(prediction.get("derivEpoch"))
+        if (
+            prediction_epoch is not None
+            and self.last_deriv_epoch is not None
+            and int(prediction_epoch) != int(self.last_deriv_epoch)
+        ):
+            return False
+        expected_receive_counter = finite_number(prediction.get("receiveCounter"))
+        if expected_receive_counter is not None and expected_receive_counter > 0:
+            latest_receive_counter = int(self.latest_received_tick_counter or 0)
+            if latest_receive_counter > 0 and int(expected_receive_counter) != latest_receive_counter:
+                return False
+        prediction_tick_id = str(prediction.get("derivTickId") or "")
+        latest_tick_id = str(self.last_deriv_tick_id or "")
+        if prediction_tick_id and latest_tick_id and prediction_tick_id != latest_tick_id:
+            return False
+        return True
+
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
         """Serialize a complete tick-bound proposal/buy flow."""
         async with self.trade_pipeline_lock:
@@ -1791,15 +1810,17 @@ class DemoRunner:
                 event_at=prediction_epoch,
             )
             return
-        if self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0):
+        if not self._prediction_is_current_tick(prediction):
             state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Sinal descartado: um tick sucessor da Deriv chegou enquanto o contrato anterior era liquidado.",
+                "Sinal descartado: um tick sucessor já foi recebido enquanto o contrato anterior era liquidado.",
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 reason_code="tick_superseded_waiting_for_contract",
                 latest_deriv_epoch=self.last_deriv_epoch,
+                latest_receive_counter=self.latest_received_tick_counter,
+                expected_receive_counter=prediction.get("receiveCounter"),
                 event_at=prediction_epoch,
             )
             return
@@ -1812,7 +1833,7 @@ class DemoRunner:
                 if received_monotonic_value is not None else float("inf")
             )
             if (
-                (self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0))
+                not self._prediction_is_current_tick(prediction)
                 or signal_age_ms >= MAX_EXECUTABLE_TICK_AGE_MS
             ):
                 state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
@@ -1985,12 +2006,11 @@ class DemoRunner:
             if received_monotonic_value is None or interval_ms_value is None or interval_ms_value <= 0:
                 return False, "invalid_tick_clock", None, None
             signal_age_ms = max(0.0, (time.perf_counter() - received_monotonic_value) * 1000.0)
-            # The quote is still tied to this exact forecast by Deriv spot_time.
-            # Do not demand that no newer market tick arrived while the network
-            # request was in flight; only reject a genuinely stale source signal.
             execution_window_ms = MAX_EXECUTABLE_TICK_AGE_MS
             if self.desired_state != "RUNNING":
                 return False, "automation_paused", signal_age_ms, execution_window_ms
+            if not self._prediction_is_current_tick(prediction):
+                return False, "tick_superseded_before_proposal", signal_age_ms, execution_window_ms
             if signal_age_ms >= execution_window_ms:
                 return False, "tick_expired_before_proposal", signal_age_ms, execution_window_ms
             return True, "current", signal_age_ms, execution_window_ms
@@ -2082,16 +2102,18 @@ class DemoRunner:
             # A proposta precisa continuar vinculada ao tick mais recente no
             # instante do envio. Um successor já recebido invalida esta cotação.
             phase = "buy"
-            if self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0):
+            if not self._prediction_is_current_tick(prediction):
                 pending_requests.pop(str(prediction_seq), None)
                 self.record_event(
                     "ENTRY_SKIPPED",
-                    "Proposta descartada: tick sucessor recebido antes do envio do buy; a cotação antiga não será comprada.",
+                    "Proposta descartada: um tick sucessor foi recebido antes do envio do buy; a cotação antiga não será comprada.",
                     seq=prediction_seq,
                     forecast_id=meta.get("ForecastId") or meta.get("forecastId"),
                     reason_code="tick_superseded_before_buy",
                     proposal_spot_time=proposal_spot_time,
                     latest_deriv_epoch=self.last_deriv_epoch,
+                    latest_receive_counter=self.latest_received_tick_counter,
+                    expected_receive_counter=prediction.get("receiveCounter"),
                     event_at=prediction_epoch,
                 )
                 await self.update(self.runtime_status())
