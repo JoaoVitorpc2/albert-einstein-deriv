@@ -498,7 +498,16 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         ]
         buys = [item for item in runner.connection.requests if item.get("buy")]
         self.assertEqual(len(proposals), 1)
-        self.assertEqual(len(buys), 1)
+        self.assertEqual(
+            len(buys),
+            1,
+            "Buy was not sent; requests="
+            + repr(runner.connection.requests)
+            + " events="
+            + repr(runner.session["state"].get("events", []))
+            + " active_contracts="
+            + repr(runner.active_contracts),
+        )
         self.assertEqual(
             proposals[0]["passthrough"]["forecast_id"],
             "forecast-current-waiter",
