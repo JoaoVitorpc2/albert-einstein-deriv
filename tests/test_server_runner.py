@@ -12,6 +12,7 @@ from server_runner import (
     DemoRunner,
     DerivConnection,
     CONTROL_POLL_SECONDS,
+    MIN_BUY_INTERVAL_MS,
     account_records,
     is_demo_account,
     last_digit_from_quote,
@@ -194,6 +195,57 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         opened = next(event for event in runner.session["state"]["events"] if event["type"] == "TRADE_OPENED")
         self.assertEqual(opened["at"], 1700000000)
         self.assertTrue(captured_updates)
+        self.assertEqual(MIN_BUY_INTERVAL_MS, 1700.0)
+        self.assertGreater(runner.session["state"]["lastBuyRequestAtMs"], 0)
+        self.assertIsNotNone(runner.last_buy_request_monotonic)
+
+    async def test_minimum_buy_interval_blocks_before_requesting_a_new_proposal(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-buy-interval-test",
+            "client_id": "client-buy-interval-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.session["state"]["lastBuyRequestAtMs"] = int(time.time() * 1000) - 500
+        runner.last_buy_request_monotonic = time.perf_counter() - 0.5
+        runner.desired_state = "RUNNING"
+        runner.seq = 13
+        runner.connection = FakeDerivTradeConnection()
+
+        await runner.maybe_trade(
+            {
+                "cadence_valid": True,
+                "deriv_tick_id": "R_10:1700000001",
+                "cadence_interval_ms": 1000.0,
+                "new_forecast": {"forecast_id": "forecast-too-soon"},
+            },
+            {
+                "seq": 13,
+                "derivEpoch": 1700000001,
+                "derivTickId": "R_10:1700000001",
+                "tickIntervalMs": 1000.0,
+                "tickReceivedMonotonic": time.perf_counter(),
+                "decision": "ODD",
+                "receiveCounter": 45,
+                "forecastId": "forecast-too-soon",
+                "votesEven": 2,
+                "votesOdd": 4,
+                "pDecision": 0.53,
+                "timing": {},
+            },
+        )
+
+        self.assertEqual(runner.connection.requests, [])
+        self.assertEqual(runner.session["state"]["lastTradeSeq"], -100000)
+        self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
+        skipped = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "ENTRY_SKIPPED"
+        )
+        self.assertEqual(skipped["details"]["reason_code"], "minimum_buy_interval")
+        self.assertEqual(skipped["details"]["minimum_interval_ms"], MIN_BUY_INTERVAL_MS)
 
     async def test_missing_purchase_time_is_audit_only_for_a_confirmed_buy(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
