@@ -4026,7 +4026,14 @@
           state.contractSubscribedForId=contractId;
           if(state.activeContractMeta){
             state.activeContractMeta.contractSubscriptionId=String(data.subscription.id);
+            state.activeContractMeta.contractSubscribeReqId=state.contractSubscribeReqId??null;
             state.activeContractMeta.contractSubscribeResponseReqId=responseReqId??null;
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'CONTRATO EM ACOMPANHAMENTO',
+              'proposal_open_contract req_id '+String(responseReqId??'ausente')+' · subscription.id '+String(data.subscription.id),
+              'info'
+            );
           }
           resetContractSubscriptionRetry(contractId);
           resetDerivRateLimitBackoff();

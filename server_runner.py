@@ -2480,6 +2480,22 @@ class DemoRunner:
             meta["subscriptionId"] = str(subscription["id"])
             meta["subscriptionSource"] = "proposal_open_contract"
             meta["contractSubscriptionId"] = str(subscription["id"])
+            self.record_event(
+                "CONTRACT_TRACKING",
+                f"Acompanhamento proposal_open_contract confirmado para o contrato {contract_id}.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                tick_identity=meta.get("tickIdentity"),
+                proposal_req_id=meta.get("proposalReqId"),
+                proposal_id=meta.get("proposalId"),
+                spot_time=meta.get("proposalSpotTime"),
+                buy_req_id=meta.get("buyReqId"),
+                contract_id=contract_id,
+                contract_subscribe_req_id=meta.get("contractSubscribeReqId"),
+                contract_subscribe_response_req_id=meta.get("contractSubscribeResponseReqId"),
+                subscription_id=meta.get("contractSubscriptionId"),
+                event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
+            )
             self._sync_active_contract_state()
             self._schedule_contract_watchdog(contract_id)
             current_status = self.runtime_status()

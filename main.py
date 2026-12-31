@@ -146,6 +146,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 RUNNER_PURCHASE_EVENT_TYPES = {
     "TICK_AUDIT",
     "TICK_GAP",
+    "CONTRACT_TRACKING",
     "ENTRY_SKIPPED",
     "PROPOSAL_SUBMITTED",
     "PROPOSAL_DELAYED",
