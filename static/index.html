@@ -1231,13 +1231,19 @@
       ['forecast_id',signal.forecastId??signal.forecast_id],
       ['proposal req_id',signal.proposalReqId??signal.proposal_req_id],
       ['proposal response req_id',signal.proposalResponseReqId??signal.proposal_response_req_id],
+      ['proposal response error',signal.proposalResponseErrorCode??signal.proposal_response_error_code],
+      ['proposal timeout req_id',signal.proposalTimeoutReqId??signal.proposal_timeout_req_id],
       ['proposal.id',signal.proposalId??signal.proposal_id],
       ['spot_time',signal.proposalSpotEpoch??signal.proposal_spot_time],
       ['buy req_id',signal.buyReqId??signal.buy_req_id],
       ['buy response req_id',signal.buyResponseReqId??signal.buy_response_req_id],
+      ['buy response error',signal.buyResponseErrorCode??signal.buy_response_error_code],
+      ['buy timeout req_id',signal.buyTimeoutReqId??signal.buy_timeout_req_id],
       ['contract_id',signal.contractId??signal.contract_id],
       ['proposal_open_contract req_id',signal.proposalOpenContractReqId??signal.proposal_open_contract_req_id],
       ['proposal_open_contract response req_id',signal.proposalOpenContractResponseReqId??signal.proposal_open_contract_response_req_id],
+      ['proposal_open_contract error',signal.proposalOpenContractErrorCode??signal.proposal_open_contract_error_code],
+      ['proposal_open_contract timeout req_id',signal.proposalOpenContractTimeoutReqId??signal.proposal_open_contract_timeout_req_id],
       ['proposal_open_contract subscription_id',signal.proposalOpenContractSubscriptionId??signal.proposal_open_contract_subscription_id],
       ['proposal_open_contract.id',signal.proposalOpenContractDataId??signal.proposal_open_contract_data_id]
     ];
@@ -3869,6 +3875,17 @@
           return;
         }
         if(isContractStreamError&&state.activeContract){
+          if(state.activeContractMeta){
+            state.activeContractMeta.proposalOpenContractResponseReqId=errorReqId??state.activeContractMeta.proposalOpenContractResponseReqId??null;
+            state.activeContractMeta.proposalOpenContractErrorCode=errorCode||null;
+            persistMartingaleState();
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'DERIV REJEITOU proposal_open_contract',
+              (errorCode?errorCode+': ':'')+errorText,
+              'warn'
+            );
+          }
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
@@ -3883,7 +3900,11 @@
         ));
         const matchesStatementError=Boolean(state.pendingBuyMeta&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.statementReqId));
         if(matchesProposalError){
-          const rejectedProposal={...state.pendingProposal};
+          const rejectedProposal={
+            ...state.pendingProposal,
+            proposalResponseReqId:errorReqId,
+            proposalResponseErrorCode:errorCode||null
+          };
           state.pendingProposal=null;
           releaseDerivTradeReservation();
           updateLocalTickAudit(
@@ -3894,6 +3915,8 @@
           addLog('A Deriv rejeitou a proposta correspondente. Nenhuma compra foi enviada para esse sinal.','warn');
         }
         if(matchesBuyError){
+          state.pendingBuyMeta.buyResponseReqId=errorReqId??null;
+          state.pendingBuyMeta.buyResponseErrorCode=errorCode||null;
           updateLocalTickAudit(
             state.pendingBuyMeta,'DERIV REJEITOU A COMPRA',
             (errorCode?errorCode+': ':'')+errorText,

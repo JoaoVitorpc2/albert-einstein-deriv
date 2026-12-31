@@ -776,7 +776,8 @@ class DemoRunner:
             "TICK_AUDIT", "TICK_GAP", "ENTRY_SKIPPED", "PROPOSAL_SUBMITTED",
             "PROPOSAL_DELAYED", "PROPOSAL_REJECTED", "PROPOSAL_UNCONFIRMED",
             "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "BUY_CORRELATION_UNCERTAIN",
-            "TRADE_OPENED", "CONTRACT_STREAM_ATTACHED", "TRADE_SETTLED",
+            "TRADE_OPENED", "CONTRACT_STREAM_ATTACHED", "CONTRACT_TRACKING_RETRY",
+            "TRADE_SETTLED",
         }
         if event_type in trace_event_types:
             meta = None
@@ -812,16 +813,22 @@ class DemoRunner:
                 "forecast_id": meta.get("forecastId") if isinstance(meta, dict) else details.get("forecast_id"),
                 "proposal_req_id": meta.get("proposalReqId") if isinstance(meta, dict) else None,
                 "proposal_response_req_id": meta.get("proposalResponseReqId") if isinstance(meta, dict) else None,
+                "proposal_response_error_code": meta.get("proposalResponseErrorCode") if isinstance(meta, dict) else None,
+                "proposal_timeout_req_id": meta.get("proposalTimeoutReqId") if isinstance(meta, dict) else None,
                 "proposal_id": meta.get("proposalId") if isinstance(meta, dict) else None,
                 "proposal_spot_time": meta.get("proposalSpotEpoch") if isinstance(meta, dict) else None,
                 "buy_req_id": meta.get("buyReqId") if isinstance(meta, dict) else None,
                 "buy_response_req_id": meta.get("buyResponseReqId") if isinstance(meta, dict) else None,
+                "buy_response_error_code": meta.get("buyResponseErrorCode") if isinstance(meta, dict) else None,
+                "buy_timeout_req_id": meta.get("buyTimeoutReqId") if isinstance(meta, dict) else None,
                 "contract_id": (
                     details.get("contract_id")
                     or (meta.get("contractId") if isinstance(meta, dict) else None)
                 ),
                 "proposal_open_contract_req_id": meta.get("proposalOpenContractReqId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_response_req_id": meta.get("proposalOpenContractResponseReqId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_error_code": meta.get("proposalOpenContractErrorCode") if isinstance(meta, dict) else None,
+                "proposal_open_contract_timeout_req_id": meta.get("proposalOpenContractTimeoutReqId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_subscription_id": meta.get("proposalOpenContractSubscriptionId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_data_id": meta.get("proposalOpenContractDataId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_last_update_req_id": meta.get("lastContractUpdateReqId") if isinstance(meta, dict) else None,
@@ -2384,6 +2391,12 @@ class DemoRunner:
                 if isinstance(response_buy, dict) and response_buy.get("contract_id"):
                     meta["contractId"] = str(response_buy["contract_id"])
         except DerivRequestError as exc:
+            if phase == "proposal":
+                meta["proposalResponseReqId"] = exc.req_id or meta.get("proposalReqId")
+                meta["proposalResponseErrorCode"] = exc.code
+            else:
+                meta["buyResponseReqId"] = exc.req_id or meta.get("buyReqId")
+                meta["buyResponseErrorCode"] = exc.code
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
                 bool(item.get("uncertain"))
@@ -2425,6 +2438,8 @@ class DemoRunner:
             return
         except Exception as exc:
             if not buy_sent:
+                if isinstance(exc, DerivRequestTimeout):
+                    meta["proposalTimeoutReqId"] = exc.req_id
                 # Falha/timeout da cotação não envia contrato: não classificar
                 # como compra incerta nem pausar por uma ordem inexistente.
                 pending_requests.pop(str(prediction_seq), None)
@@ -2447,6 +2462,8 @@ class DemoRunner:
                 )
                 await self.update(self.runtime_status())
                 return
+            if isinstance(exc, DerivRequestTimeout):
+                meta["buyTimeoutReqId"] = exc.req_id
             pending_meta = pending_requests.get(str(prediction_seq))
             if isinstance(pending_meta, dict):
                 pending_meta["uncertain"] = True
@@ -2649,6 +2666,11 @@ class DemoRunner:
                 subscription_response.get("req_id") or proposal_open_contract_req_id
             )
         except Exception as exc:
+            if isinstance(exc, DerivRequestError):
+                meta["proposalOpenContractResponseReqId"] = exc.req_id or meta.get("proposalOpenContractReqId")
+                meta["proposalOpenContractErrorCode"] = exc.code
+            elif isinstance(exc, DerivRequestTimeout):
+                meta["proposalOpenContractTimeoutReqId"] = exc.req_id
             self.record_event(
                 "CONTRACT_TRACKING_RETRY",
                 "Compra confirmada; a assinatura própria de proposal_open_contract será recuperada.",

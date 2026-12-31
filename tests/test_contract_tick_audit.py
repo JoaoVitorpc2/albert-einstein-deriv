@@ -108,6 +108,11 @@ class OneTickContractAuditIntegrationTests(unittest.TestCase):
         self.assertIn("currentMeta.lastContractUpdateSubscriptionId=String(updateSubscriptionId)", contract_updates)
         self.assertIn("currentMeta.proposalOpenContractDataId=String(contractDataId)", contract_updates)
         self.assertIn("if(traceChanged)persistMartingaleState()", contract_updates)
+        self.assertIn("proposalResponseReqId:errorReqId", UI)
+        self.assertIn("proposalResponseErrorCode:errorCode||null", UI)
+        self.assertIn("buyResponseReqId=errorReqId??null", UI)
+        self.assertIn("buyResponseErrorCode=errorCode||null", UI)
+        self.assertIn("proposalOpenContractErrorCode=errorCode||null", UI)
 
     def test_instrumentation_does_not_add_requests_and_buy_uses_separate_contract_subscription(self):
         recorder = source_block("function recordContractTickObservation(meta,observation){", "function onTick(tick){")

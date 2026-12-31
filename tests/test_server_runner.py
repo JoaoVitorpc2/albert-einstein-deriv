@@ -925,6 +925,8 @@ class ServerRunnerTests(unittest.TestCase):
             "proposalSpotEpoch": 1700000000,
             "buyReqId": 102,
             "buyResponseReqId": 102,
+            "proposalResponseErrorCode": "InvalidContract",
+            "buyTimeoutReqId": 103,
         }
         state["pendingBuyRequests"] = {"7": trace_meta}
         runner.execution_meta_by_forecast["forecast-7"] = trace_meta
@@ -944,6 +946,8 @@ class ServerRunnerTests(unittest.TestCase):
         self.assertEqual(details["proposal_id"], "proposal-7")
         self.assertEqual(details["proposal_spot_time"], 1700000000)
         self.assertEqual(details["buy_req_id"], 102)
+        self.assertEqual(details["proposal_response_error_code"], "InvalidContract")
+        self.assertEqual(details["buy_timeout_req_id"], 103)
         self.assertEqual(details["tick_stream_req_id"], 99)
         self.assertEqual(details["tick_stream_subscription_id"], "ticks-sub-99")
 
