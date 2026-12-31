@@ -105,9 +105,16 @@ class DerivConnection:
             await self.inbox.put(exc)
 
     async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
-        self.request_id += 1
-        request_id = self.request_id
         request = dict(payload)
+        supplied_request_id = request.get("req_id")
+        if supplied_request_id is None:
+            self.request_id += 1
+            request_id = self.request_id
+        else:
+            request_id = int(supplied_request_id)
+            if request_id <= 0:
+                raise ValueError("req_id deve ser um inteiro positivo.")
+            self.request_id = max(self.request_id, request_id)
         request["req_id"] = request_id
         waiter = asyncio.get_running_loop().create_future()
         self.pending_requests[str(request_id)] = waiter
@@ -2098,8 +2105,10 @@ class DemoRunner:
             "deriv_epoch": int(prediction_epoch or 0),
         }
         try:
+            meta["proposalReqId"] = self.connection.request_id + 1
             proposed = await self.connection.request({
                 "proposal": 1,
+                "req_id": meta["proposalReqId"],
                 "amount": amount,
                 "basis": "stake",
                 "contract_type": contract_type,
@@ -2182,15 +2191,17 @@ class DemoRunner:
                     await self.update(self.runtime_status())
                     return
                 buy_started_monotonic = time.perf_counter()
+                meta["buyReqId"] = self.connection.request_id + 1
                 state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
                 self.last_buy_request_monotonic = buy_started_monotonic
                 buy_sent = True
                 purchased = await self.connection.request({
                     "buy": str(proposal_id),
+                    "req_id": meta["buyReqId"],
                     "price": ask_price,
                     "passthrough": trade_correlation,
                 }, timeout=8.0)
-                meta["buyReqId"] = purchased.get("_request_req_id")
+                meta["buyReqId"] = purchased.get("_request_req_id", meta.get("buyReqId"))
                 meta["buyResponseReqId"] = purchased.get("req_id")
         except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
@@ -2451,8 +2462,10 @@ class DemoRunner:
 
         try:
             # Sempre criar a assinatura correta, separada da resposta de buy.
+            meta["contractSubscribeReqId"] = self.connection.request_id + 1
             subscription_response = await self.connection.request({
                 "proposal_open_contract": 1,
+                "req_id": meta["contractSubscribeReqId"],
                 "contract_id": int(contract_id),
                 "subscribe": 1,
             }, timeout=8.0)
