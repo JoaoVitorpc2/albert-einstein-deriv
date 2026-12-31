@@ -53,7 +53,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertLess(dispatch, forecast_render)
         self.assertLess(dispatch, history_render)
 
-    def test_ui_prediction_and_trade_path_has_no_artificial_two_second_cooldown(self):
+    def test_browser_enforces_1700ms_minimum_between_deriv_buys(self):
         request = source_block(
             UI,
             "function maybeRequestTrade(pred){",
@@ -64,9 +64,20 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "async function handleProposal(data){",
             "function handleBuy(data){",
         )
-        self.assertNotIn("MIN_TRADE_INTERVAL_MS", UI)
-        self.assertNotIn("lastTradeRequestAt", request)
-        self.assertNotIn("lastBuyRequestAt", proposal)
+        self.assertIn("const MIN_BUY_INTERVAL_MS=1700;", UI)
+        self.assertIn("const elapsedSinceLastBuyMs=Date.now()-lastBuyRequestAtMs;", request)
+        self.assertIn("elapsedSinceLastBuyMs<MIN_BUY_INTERVAL_MS", request)
+        self.assertLess(
+            request.index("elapsedSinceLastBuyMs<MIN_BUY_INTERVAL_MS"),
+            request.index("send({proposal:1"),
+        )
+        self.assertIn("state.lastBuyRequestAtMs=buySentAt", proposal)
+        self.assertLess(
+            proposal.index("state.lastBuyRequestAtMs=buySentAt"),
+            proposal.index("send({buy:"),
+        )
+        self.assertIn("lastBuyRequestAtMs:state.lastBuyRequestAtMs", UI)
+        self.assertIn("localStorage.setItem(state.buyIntervalStorageKey,String(state.lastBuyRequestAtMs||0))", UI)
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
 
@@ -95,6 +106,9 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertNotIn('"PREDICTION"', tick)
         self.assertNotIn("lastPredictionEventAt", RUNNER)
         self.assertNotIn("MIN_ACTION_INTERVAL_SECONDS", RUNNER)
+        self.assertIn("MIN_BUY_INTERVAL_MS = 1_700.0", RUNNER)
+        self.assertIn("def _buy_interval_remaining_ms", RUNNER)
+        self.assertIn("async with self.buy_send_lock", RUNNER)
 
     def test_browser_reports_each_silent_trade_gate_without_removing_protections(self):
         request = source_block(
