@@ -43,6 +43,7 @@ const context = {
 
 const functions = [
   "recordContractTickObservation",
+  "buildExpectedTickGapAudit",
   "buildContractTickAudit",
   "recordContractLifecycleUpdate",
   "isContractSettled",
@@ -71,6 +72,18 @@ function observe(meta, epoch, previousEpoch, previousIdentity) {
     previousIdentity,
     receivedAt: epoch + 0.25,
   });
+}
+
+// A cadence gap is reported as missing expected slots only. No synthetic tick
+// is inserted into the market history or used to shift the forecast.
+{
+  const gapFour = context.buildExpectedTickGapAudit(1000, 1004, 2000);
+  assert.equal(gapFour.missing_expected_tick_count, 1);
+  assert.deepEqual(Array.from(gapFour.missing_expected_epochs), [1002]);
+  const gapSix = context.buildExpectedTickGapAudit(1000, 1006, 2000);
+  assert.equal(gapSix.missing_expected_tick_count, 2);
+  assert.deepEqual(Array.from(gapSix.missing_expected_epochs), [1002, 1004]);
+  assert.equal(context.buildExpectedTickGapAudit(1000, 1002, 2000), null);
 }
 
 // Happy path: the first real successor is the entry spot, the second is the

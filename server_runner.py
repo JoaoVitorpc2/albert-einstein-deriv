@@ -33,6 +33,7 @@ MAX_PENDING_TRADE_TASKS = 8
 MAX_ACTIVE_CONTRACTS = 5
 MAX_EXECUTABLE_TICK_AGE_MS = 10_000.0
 MIN_BUY_INTERVAL_MS = 1_700.0
+EXPECTED_TICK_INTERVAL_MS = 2_000.0
 WORKER_ID = os.getenv("RENDER_INSTANCE_ID") or f"albert-einstein-worker-{os.getpid()}"
 
 logging.basicConfig(
@@ -46,10 +47,17 @@ class RunnerError(RuntimeError):
     pass
 
 
+class DerivRequestTimeout(TimeoutError):
+    def __init__(self, req_id: int, message: str):
+        self.req_id = int(req_id)
+        super().__init__(message)
+
+
 class DerivRequestError(RunnerError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, req_id: int | None = None):
         self.code = str(code or "DERIV_ERROR")
         self.message = " ".join(str(message or "Erro retornado pela Deriv.").split())[:220]
+        self.req_id = int(req_id) if req_id is not None else None
         super().__init__(f"{self.code}: {self.message}")
 
 
@@ -104,10 +112,18 @@ class DerivConnection:
                     waiter.set_exception(failure)
             await self.inbox.put(exc)
 
-    async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
+    def next_request_id(self) -> int:
         self.request_id += 1
-        request_id = self.request_id
+        return self.request_id
+
+    async def request(self, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
         request = dict(payload)
+        supplied_req_id = request.get("req_id")
+        if isinstance(supplied_req_id, int) and not isinstance(supplied_req_id, bool) and supplied_req_id > 0:
+            request_id = int(supplied_req_id)
+            self.request_id = max(self.request_id, request_id)
+        else:
+            request_id = self.next_request_id()
         request["req_id"] = request_id
         waiter = asyncio.get_running_loop().create_future()
         self.pending_requests[str(request_id)] = waiter
@@ -117,10 +133,13 @@ class DerivConnection:
             try:
                 item = await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
             except asyncio.TimeoutError as exc:
-                raise TimeoutError("A Deriv não confirmou a solicitação dentro do prazo.") from exc
+                raise DerivRequestTimeout(
+                    request_id,
+                    "A Deriv não confirmou a solicitação dentro do prazo.",
+                ) from exc
             if item.get("error"):
                 error = item["error"]
-                raise DerivRequestError(error.get("code"), error.get("message"))
+                raise DerivRequestError(error.get("code"), error.get("message"), request_id)
             return item
         finally:
             self.pending_requests.pop(str(request_id), None)
@@ -158,6 +177,38 @@ def finite_number(value: Any) -> float | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def expected_tick_gap(
+    previous_epoch: Any,
+    current_epoch: Any,
+    expected_interval_seconds: int = 2,
+) -> dict[str, Any] | None:
+    """Descreve slots de cadência sem criar ticks ou alterar epochs reais."""
+    previous = finite_number(previous_epoch)
+    current = finite_number(current_epoch)
+    interval = int(expected_interval_seconds)
+    if (
+        previous is None or current is None or interval <= 0
+        or current <= previous or not previous.is_integer() or not current.is_integer()
+    ):
+        return None
+    elapsed = int(current - previous)
+    if elapsed <= interval:
+        return None
+    missing_epochs = [
+        int(previous) + slot * interval
+        for slot in range(1, math.ceil(elapsed / interval))
+        if int(previous) + slot * interval < int(current)
+    ]
+    if not missing_epochs:
+        return None
+    return {
+        "expected_interval_ms": float(interval * 1000),
+        "actual_interval_ms": float(elapsed * 1000),
+        "missing_expected_tick_count": len(missing_epochs),
+        "missing_expected_epochs": missing_epochs,
+    }
 
 
 def deriv_contract_is_terminal(contract: dict[str, Any]) -> bool:
@@ -243,6 +294,8 @@ class DemoRunner:
         self.pip_size: int | None = None
         self.last_deriv_epoch: int | None = None
         self.last_deriv_tick_id: str | None = None
+        self.tick_stream_req_id: int | None = None
+        self.tick_stream_subscription_id: str | None = None
         self.latest_received_tick_counter = 0
         self.last_tick_received_monotonic: float | None = None
         self.last_buy_request_monotonic: float | None = None
@@ -718,6 +771,62 @@ class DemoRunner:
     def record_event(self, event_type: str, message: str, **details: Any) -> dict[str, Any]:
         """Journal sequenciado; eventos de operação usam o epoch da própria Deriv."""
         state = self.session.setdefault("state", self.state_defaults())
+        trace_event_types = {
+            "TICK_AUDIT", "TICK_GAP", "ENTRY_SKIPPED", "PROPOSAL_SUBMITTED",
+            "PROPOSAL_DELAYED", "PROPOSAL_REJECTED", "PROPOSAL_UNCONFIRMED",
+            "ENTRY_REJECTED", "ENTRY_UNCONFIRMED", "BUY_CORRELATION_UNCERTAIN",
+            "TRADE_OPENED", "CONTRACT_STREAM_ATTACHED", "TRADE_SETTLED",
+        }
+        if event_type in trace_event_types:
+            meta = None
+            sequence = finite_number(details.get("seq"))
+            pending = state.get("pendingBuyRequests", {})
+            if sequence is not None and isinstance(pending, dict):
+                candidate = pending.get(str(int(sequence)))
+                if isinstance(candidate, dict):
+                    meta = candidate
+            if meta is None:
+                contract_id = details.get("contract_id")
+                if contract_id is not None:
+                    candidate = self.active_contracts.get(str(contract_id))
+                    if isinstance(candidate, dict):
+                        meta = candidate
+            if meta is None and details.get("forecast_id"):
+                forecast_id = str(details.get("forecast_id"))
+                candidates = []
+                if isinstance(pending, dict):
+                    candidates.extend(item for item in pending.values() if isinstance(item, dict))
+                candidates.extend(item for item in self.active_contracts.values() if isinstance(item, dict))
+                meta = next(
+                    (item for item in candidates if str(item.get("forecastId") or "") == forecast_id),
+                    None,
+                )
+            trace = {
+                "symbol": (meta.get("symbol") if isinstance(meta, dict) else None) or self.session.get("symbol"),
+                "tick_identity": meta.get("derivTickId") if isinstance(meta, dict) else details.get("deriv_tick_id"),
+                "forecast_id": meta.get("forecastId") if isinstance(meta, dict) else details.get("forecast_id"),
+                "proposal_req_id": meta.get("proposalReqId") if isinstance(meta, dict) else None,
+                "proposal_response_req_id": meta.get("proposalResponseReqId") if isinstance(meta, dict) else None,
+                "proposal_id": meta.get("proposalId") if isinstance(meta, dict) else None,
+                "proposal_spot_time": meta.get("proposalSpotEpoch") if isinstance(meta, dict) else None,
+                "buy_req_id": meta.get("buyReqId") if isinstance(meta, dict) else None,
+                "buy_response_req_id": meta.get("buyResponseReqId") if isinstance(meta, dict) else None,
+                "contract_id": (
+                    details.get("contract_id")
+                    or (meta.get("contractId") if isinstance(meta, dict) else None)
+                ),
+                "proposal_open_contract_req_id": meta.get("proposalOpenContractReqId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_response_req_id": meta.get("proposalOpenContractResponseReqId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_subscription_id": meta.get("proposalOpenContractSubscriptionId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_data_id": meta.get("proposalOpenContractDataId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_last_update_req_id": meta.get("lastContractUpdateReqId") if isinstance(meta, dict) else None,
+                "proposal_open_contract_last_update_subscription_id": meta.get("lastContractUpdateSubscriptionId") if isinstance(meta, dict) else None,
+                "tick_stream_req_id": self.tick_stream_req_id,
+                "tick_stream_subscription_id": self.tick_stream_subscription_id,
+            }
+            for key, value in trace.items():
+                if key not in details and value is not None:
+                    details[key] = value
         event_at = finite_number(details.pop("event_at", None))
         if event_at is None or event_at <= 0:
             event_at = time.time()
@@ -866,6 +975,15 @@ class DemoRunner:
             "style": "ticks",
             "subscribe": 1,
         }, timeout=25.0)
+        self.tick_stream_req_id = (
+            int(history_response["req_id"])
+            if isinstance(history_response.get("req_id"), int) else None
+        )
+        history_subscription = history_response.get("subscription")
+        self.tick_stream_subscription_id = (
+            str(history_subscription.get("id"))
+            if isinstance(history_subscription, dict) and history_subscription.get("id") else None
+        )
         history = history_response.get("history", {})
         prices = history.get("prices", []) if isinstance(history, dict) else []
         history_times = history.get("times", []) if isinstance(history, dict) else []
@@ -1338,7 +1456,16 @@ class DemoRunner:
                     # never await HTTP persistence in the WebSocket dispatcher.
                     self._accept_balance(message.get("balance"))
                 elif kind == "proposal_open_contract" and isinstance(message.get("proposal_open_contract"), dict):
-                    self._schedule_contract_update(message["proposal_open_contract"])
+                    contract_update = dict(message["proposal_open_contract"])
+                    response_req_id = message.get("req_id")
+                    if response_req_id is None and isinstance(message.get("echo_req"), dict):
+                        response_req_id = message["echo_req"].get("req_id")
+                    if response_req_id is not None:
+                        contract_update["_runner_response_req_id"] = response_req_id
+                    subscription = message.get("subscription")
+                    if isinstance(subscription, dict) and subscription.get("id"):
+                        contract_update["_runner_subscription_id"] = str(subscription["id"])
+                    self._schedule_contract_update(contract_update)
         finally:
             for task in (processor, control_poller):
                 if not task.done():
@@ -1389,6 +1516,12 @@ class DemoRunner:
             tick_interval_ms = float(deriv_epoch - self.last_deriv_epoch) * 1000.0
         else:
             tick_interval_ms = None
+        previous_deriv_epoch = self.last_deriv_epoch
+        previous_deriv_tick_id = self.last_deriv_tick_id
+        cadence_gap = (
+            expected_tick_gap(previous_deriv_epoch, deriv_epoch)
+            if previous_deriv_epoch is not None and deriv_epoch is not None else None
+        )
 
         quote = finite_number(tick.get("quote"))
         if quote is None:
@@ -1405,6 +1538,36 @@ class DemoRunner:
         )
         queue_wait_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
         self.last_tick_at = received_at
+        tick_identity = (
+            tick_id or f"{self.session['symbol']}:{deriv_epoch}"
+            if deriv_epoch is not None else tick_id
+        )
+        if cadence_gap is not None and deriv_epoch is not None:
+            expected_epochs_text = ",".join(
+                str(value) for value in cadence_gap["missing_expected_epochs"]
+            )
+            self.record_event(
+                "TICK_GAP",
+                (
+                    f"Lacuna de cadência: {cadence_gap['missing_expected_tick_count']} "
+                    f"janela(s) esperada(s) de {EXPECTED_TICK_INTERVAL_MS:.0f} ms sem tick observado. "
+                    "Somente os ticks reais recebidos foram processados; nenhum tick foi criado."
+                ),
+                seq=self.seq + 1,
+                symbol=self.session["symbol"],
+                previous_tick_identity=(
+                    previous_deriv_tick_id
+                    or f"{self.session['symbol']}:{previous_deriv_epoch}"
+                ),
+                previous_tick_epoch=previous_deriv_epoch,
+                tick_identity=tick_identity,
+                tick_epoch=deriv_epoch,
+                expected_interval_ms=cadence_gap["expected_interval_ms"],
+                actual_interval_ms=cadence_gap["actual_interval_ms"],
+                missing_expected_tick_count=cadence_gap["missing_expected_tick_count"],
+                missing_expected_epochs=expected_epochs_text,
+                event_at=deriv_epoch,
+            )
         if deriv_epoch is not None:
             self.last_deriv_epoch = deriv_epoch
         if tick_id:
@@ -1543,6 +1706,13 @@ class DemoRunner:
             "deriv_epoch": deriv_epoch,
             "deriv_tick_id": tick_id or f"{self.session['symbol']}:{deriv_epoch}",
             "deriv_tick_interval_ms": round(tick_interval_ms, 2) if tick_interval_ms is not None else None,
+            "expected_tick_interval_ms": EXPECTED_TICK_INTERVAL_MS,
+            "cadence_gap_count": cadence_gap["missing_expected_tick_count"] if cadence_gap else 0,
+            "cadence_gap_expected_epochs": (
+                ",".join(str(value) for value in cadence_gap["missing_expected_epochs"])
+                if cadence_gap else None
+            ),
+            "cadence_status": "GAP_OBSERVED" if cadence_gap else "NO_GAP_DETECTED",
             "worker_arrival_interval_ms": round(arrival_interval_ms, 2) if arrival_interval_ms is not None else None,
             "queue_wait_ms": round(queue_wait_ms, 2),
             "queue_depth_at_processing": self.tick_queue.qsize() if self.tick_queue is not None else 0,
@@ -1585,6 +1755,9 @@ class DemoRunner:
         prediction = {
             "seq": self.seq,
             "derivEpoch": deriv_epoch,
+            "derivTickId": tick_identity,
+            "tickStreamReqId": self.tick_stream_req_id,
+            "tickStreamSubscriptionId": self.tick_stream_subscription_id,
             "decision": decision,
             "pEven": finite_number(ensemble.get("p_even")),
             "pOdd": finite_number(ensemble.get("p_odd")),
@@ -1717,6 +1890,22 @@ class DemoRunner:
     def settings(self) -> dict[str, Any]:
         settings = self.config if isinstance(self.config, dict) else {}
         return settings
+
+    def _next_deriv_request_id(self) -> int:
+        """Reserva req_id antes do envio, inclusive para auditar timeouts."""
+        connection = self.connection
+        if connection is None:
+            raise RunnerError("WebSocket da Deriv indisponível.")
+        allocator = getattr(connection, "next_request_id", None)
+        if callable(allocator):
+            return int(allocator())
+        current = int(getattr(connection, "request_id", 100) or 100)
+        request_id = current + 1
+        try:
+            setattr(connection, "request_id", request_id)
+        except Exception:
+            pass
+        return request_id
 
     def _buy_interval_remaining_ms(self, state: dict[str, Any]) -> float:
         last_buy_at_ms = finite_number(state.get("lastBuyRequestAtMs"))
@@ -2000,7 +2189,7 @@ class DemoRunner:
         # Reserva a identidade antes de consultar a proposta; qualquer resposta
         # tardia permanece vinculada a este forecast e nunca é reaproveitada.
         state["lastTradeSeq"] = prediction_seq
-        pending_requests[str(prediction_seq)] = dict(meta)
+        pending_requests[str(prediction_seq)] = meta
         self.record_event(
             "PROPOSAL_SUBMITTED",
             f"Cotação solicitada à Deriv: {contract_type} · stake {amount:.2f}.",
@@ -2071,6 +2260,10 @@ class DemoRunner:
             "deriv_epoch": int(prediction_epoch or 0),
         }
         try:
+            if not self.connection:
+                raise RunnerError("WebSocket da Deriv indisponível antes da cotação.")
+            proposal_req_id = self._next_deriv_request_id()
+            meta["proposalReqId"] = proposal_req_id
             proposed = await self.connection.request({
                 "proposal": 1,
                 "amount": amount,
@@ -2081,8 +2274,9 @@ class DemoRunner:
                 "duration_unit": "t",
                 "underlying_symbol": self.session["symbol"],
                 "passthrough": trade_correlation,
+                "req_id": proposal_req_id,
             }, timeout=8.0)
-            meta["proposalReqId"] = proposed.get("req_id")
+            meta["proposalResponseReqId"] = proposed.get("req_id") or proposal_req_id
             proposal_echo = proposed.get("echo_req", {}).get("passthrough") if isinstance(proposed.get("echo_req"), dict) else None
             if isinstance(proposal_echo, dict) and any(
                 str(proposal_echo.get(key)) != str(value) for key, value in trade_correlation.items()
@@ -2153,6 +2347,8 @@ class DemoRunner:
                     await self.update(self.runtime_status())
                     return
                 buy_started_monotonic = time.perf_counter()
+                buy_req_id = self._next_deriv_request_id()
+                meta["buyReqId"] = buy_req_id
                 state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
                 self.last_buy_request_monotonic = buy_started_monotonic
                 buy_sent = True
@@ -2160,7 +2356,12 @@ class DemoRunner:
                     "buy": str(proposal_id),
                     "price": ask_price,
                     "passthrough": trade_correlation,
+                    "req_id": buy_req_id,
                 }, timeout=8.0)
+                meta["buyResponseReqId"] = purchased.get("req_id") or buy_req_id
+                response_buy = purchased.get("buy")
+                if isinstance(response_buy, dict) and response_buy.get("contract_id"):
+                    meta["contractId"] = str(response_buy["contract_id"])
         except DerivRequestError as exc:
             pending_requests.pop(str(prediction_seq), None)
             state["buyUncertain"] = any(
@@ -2341,6 +2542,8 @@ class DemoRunner:
             return
 
         contract_id = str(buy["contract_id"])
+        meta["contractId"] = contract_id
+        meta["buyResponseReqId"] = purchased.get("req_id") or meta.get("buyReqId")
         actual_stake = finite_number(buy.get("buy_price"))
         payout = finite_number(buy.get("payout"))
         purchase_epoch = finite_number(buy.get("purchase_time"))
@@ -2413,11 +2616,17 @@ class DemoRunner:
 
         try:
             # Sempre criar a assinatura correta, separada da resposta de buy.
+            proposal_open_contract_req_id = self._next_deriv_request_id()
+            meta["proposalOpenContractReqId"] = proposal_open_contract_req_id
             subscription_response = await self.connection.request({
                 "proposal_open_contract": 1,
                 "contract_id": int(contract_id),
                 "subscribe": 1,
+                "req_id": proposal_open_contract_req_id,
             }, timeout=8.0)
+            meta["proposalOpenContractResponseReqId"] = (
+                subscription_response.get("req_id") or proposal_open_contract_req_id
+            )
         except Exception as exc:
             self.record_event(
                 "CONTRACT_TRACKING_RETRY",
@@ -2436,10 +2645,26 @@ class DemoRunner:
             )
             raise
         subscription = subscription_response.get("subscription")
+        open_contract = subscription_response.get("proposal_open_contract")
         if isinstance(subscription, dict) and subscription.get("id"):
             meta["subscriptionId"] = str(subscription["id"])
             meta["subscriptionSource"] = "proposal_open_contract"
+            meta["proposalOpenContractSubscriptionId"] = str(subscription["id"])
+            if isinstance(open_contract, dict) and open_contract.get("id"):
+                meta["proposalOpenContractDataId"] = str(open_contract["id"])
             self._sync_active_contract_state()
+            self.record_event(
+                "CONTRACT_STREAM_ATTACHED",
+                f"Acompanhamento proposal_open_contract conectado ao contrato {contract_id}.",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                contract_id=contract_id,
+                proposal_open_contract_req_id=meta.get("proposalOpenContractReqId"),
+                proposal_open_contract_response_req_id=meta.get("proposalOpenContractResponseReqId"),
+                proposal_open_contract_subscription_id=meta.get("proposalOpenContractSubscriptionId"),
+                proposal_open_contract_data_id=meta.get("proposalOpenContractDataId"),
+                event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
+            )
             self._schedule_contract_watchdog(contract_id)
             current_status = self.runtime_status()
             await self.update(
@@ -2484,8 +2709,16 @@ class DemoRunner:
                 return
             meta = legacy_meta
             self.active_contracts[contract_id] = meta
-        status = str(contract.get("status") or "").strip().lower()
+        response_req_id = contract.get("_runner_response_req_id")
+        if response_req_id is not None:
+            meta["lastContractUpdateReqId"] = response_req_id
+        response_subscription_id = contract.get("_runner_subscription_id")
+        if response_subscription_id:
+            meta["lastContractUpdateSubscriptionId"] = str(response_subscription_id)
+        if contract.get("id"):
+            meta["proposalOpenContractDataId"] = str(contract["id"])
         # Deriv can expose terminal state through status and explicit flags.
+        status = str(contract.get("status") or "").strip().lower()
         # Financial progress still waits for a confirmed numeric P/L below.
         settled = deriv_contract_is_terminal(contract)
         if not settled:

@@ -18,6 +18,7 @@ from server_runner import (
     last_digit_from_quote,
     validate_demo_ws_url,
     RunnerError,
+    expected_tick_gap,
 )
 
 
@@ -897,6 +898,54 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ServerRunnerTests(unittest.TestCase):
+    def test_expected_tick_gap_reports_only_missing_slots_between_real_ticks(self):
+        self.assertIsNone(expected_tick_gap(1700000000, 1700000002))
+        gap_four = expected_tick_gap(1700000000, 1700000004)
+        self.assertEqual(gap_four["missing_expected_tick_count"], 1)
+        self.assertEqual(gap_four["missing_expected_epochs"], [1700000002])
+        gap_six = expected_tick_gap(1700000000, 1700000006)
+        self.assertEqual(gap_six["missing_expected_tick_count"], 2)
+        self.assertEqual(gap_six["missing_expected_epochs"], [1700000002, 1700000004])
+
+    def test_runner_event_journal_preserves_full_deriv_execution_trace(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-trace-test",
+            "symbol": "R_10",
+            "state": {},
+        }
+        state = runner.state_defaults()
+        state["pendingBuyRequests"] = {
+            "7": {
+                "symbol": "R_10",
+                "derivTickId": "R_10:1700000000",
+                "forecastId": "forecast-7",
+                "proposalReqId": 101,
+                "proposalResponseReqId": 101,
+                "proposalId": "proposal-7",
+                "proposalSpotEpoch": 1700000000,
+                "buyReqId": 102,
+                "buyResponseReqId": 102,
+            }
+        }
+        runner.tick_stream_req_id = 99
+        runner.tick_stream_subscription_id = "ticks-sub-99"
+        event = runner.record_event(
+            "PROPOSAL_SUBMITTED",
+            "proposal sent",
+            seq=7,
+            forecast_id="forecast-7",
+        )
+        details = event["details"]
+        self.assertEqual(details["tick_identity"], "R_10:1700000000")
+        self.assertEqual(details["forecast_id"], "forecast-7")
+        self.assertEqual(details["proposal_req_id"], 101)
+        self.assertEqual(details["proposal_id"], "proposal-7")
+        self.assertEqual(details["proposal_spot_time"], 1700000000)
+        self.assertEqual(details["buy_req_id"], 102)
+        self.assertEqual(details["tick_stream_req_id"], 99)
+        self.assertEqual(details["tick_stream_subscription_id"], "ticks-sub-99")
+
     def test_last_digit_uses_market_precision(self):
         self.assertEqual(last_digit_from_quote("1234.5678", 2), 7)
         self.assertEqual(last_digit_from_quote("101.20", 2), 0)
