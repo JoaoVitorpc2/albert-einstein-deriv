@@ -1145,7 +1145,10 @@ class DemoRunner:
         if self.tick_queue is None:
             raise RunnerError("Fila de ticks não foi inicializada.")
         while not self.shutdown_requested:
-            tick, received_at, received_monotonic, received_counter, arrival_interval_ms = await self.tick_queue.get()
+            (
+                tick, received_at, received_monotonic, received_counter,
+                arrival_interval_ms, dispatched_monotonic, queue_depth_at_enqueue,
+            ) = await self.tick_queue.get()
             try:
                 await self.handle_tick(
                     tick,
@@ -1153,6 +1156,8 @@ class DemoRunner:
                     received_monotonic=received_monotonic,
                     received_counter=received_counter,
                     arrival_interval_ms=arrival_interval_ms,
+                    dispatched_monotonic=dispatched_monotonic,
+                    queue_depth_at_enqueue=queue_depth_at_enqueue,
                 )
             finally:
                 self.tick_queue.task_done()
@@ -1479,12 +1484,16 @@ class DemoRunner:
                     queued_monotonic = finite_number(message.get("_runner_received_monotonic"))
                     received_counter = finite_number(message.get("_runner_receive_counter"))
                     arrival_interval_ms = finite_number(message.get("_runner_arrival_interval_ms"))
+                    dispatched_monotonic = time.perf_counter()
+                    queue_depth_at_enqueue = self.tick_queue.qsize()
                     self.tick_queue.put_nowait((
                         message["tick"],
                         queued_at if queued_at is not None else time.time(),
-                        queued_monotonic if queued_monotonic is not None else time.perf_counter(),
+                        queued_monotonic if queued_monotonic is not None else dispatched_monotonic,
                         int(received_counter) if received_counter is not None else self.latest_received_tick_counter,
                         arrival_interval_ms,
+                        dispatched_monotonic,
+                        queue_depth_at_enqueue,
                     ))
                 elif kind == "balance":
                     # The next independent control poll publishes the new balance;
@@ -1526,6 +1535,8 @@ class DemoRunner:
         received_monotonic: float | None = None,
         received_counter: int | None = None,
         arrival_interval_ms: float | None = None,
+        dispatched_monotonic: float | None = None,
+        queue_depth_at_enqueue: int | None = None,
     ) -> None:
         if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
             return
@@ -1571,7 +1582,16 @@ class DemoRunner:
             int(received_counter)
             if received_counter is not None else int(self.latest_received_tick_counter)
         )
-        queue_wait_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
+        processing_started_monotonic = time.perf_counter()
+        queue_wait_ms = max(0.0, (processing_started_monotonic - received_monotonic) * 1000.0)
+        websocket_dispatch_wait_ms = (
+            max(0.0, (dispatched_monotonic - received_monotonic) * 1000.0)
+            if dispatched_monotonic is not None else None
+        )
+        processor_queue_wait_ms = (
+            max(0.0, (processing_started_monotonic - dispatched_monotonic) * 1000.0)
+            if dispatched_monotonic is not None else None
+        )
         self.last_tick_at = received_at
         tick_identity = (
             tick_id or f"{self.session['symbol']}:{deriv_epoch}"
@@ -1624,6 +1644,9 @@ class DemoRunner:
             "worker_tick_interval_ms": tick_interval_ms,
             "worker_queue_wait_ms": queue_wait_ms,
             "worker_arrival_interval_ms": arrival_interval_ms,
+            "worker_websocket_dispatch_wait_ms": websocket_dispatch_wait_ms,
+            "worker_processor_queue_wait_ms": processor_queue_wait_ms,
+            "worker_queue_depth_at_enqueue": queue_depth_at_enqueue,
         }
         try:
             result = None
@@ -1682,6 +1705,15 @@ class DemoRunner:
                 timing={
                     "queue_wait_ms": round(queue_wait_ms, 2),
                     "worker_arrival_interval_ms": arrival_interval_ms,
+                    "websocket_dispatch_wait_ms": (
+                        round(websocket_dispatch_wait_ms, 2)
+                        if websocket_dispatch_wait_ms is not None else None
+                    ),
+                    "processor_queue_wait_ms": (
+                        round(processor_queue_wait_ms, 2)
+                        if processor_queue_wait_ms is not None else None
+                    ),
+                    "queue_depth_at_enqueue": queue_depth_at_enqueue,
                     "worker_to_server_ms": round(
                         max(0.0, (time.time() - received_at) * 1000.0), 2
                     ),
@@ -1723,6 +1755,15 @@ class DemoRunner:
                 timing={
                     "queue_wait_ms": round(queue_wait_ms, 2),
                     "worker_arrival_interval_ms": arrival_interval_ms,
+                    "websocket_dispatch_wait_ms": (
+                        round(websocket_dispatch_wait_ms, 2)
+                        if websocket_dispatch_wait_ms is not None else None
+                    ),
+                    "processor_queue_wait_ms": (
+                        round(processor_queue_wait_ms, 2)
+                        if processor_queue_wait_ms is not None else None
+                    ),
+                    "queue_depth_at_enqueue": queue_depth_at_enqueue,
                     "worker_processing_ms": round((time.perf_counter() - received_monotonic) * 1000.0, 2),
                 },
             )
@@ -1730,6 +1771,7 @@ class DemoRunner:
             return
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
+        prediction_ready_monotonic = time.perf_counter()
         server_timing = result.get("tick_timing") if isinstance(result.get("tick_timing"), dict) else {}
         forecast_record = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
         forecast_id_value = forecast_record.get("forecast_id")
@@ -1749,7 +1791,16 @@ class DemoRunner:
             ),
             "cadence_status": "GAP_OBSERVED" if cadence_gap else "NO_GAP_DETECTED",
             "worker_arrival_interval_ms": round(arrival_interval_ms, 2) if arrival_interval_ms is not None else None,
+            "websocket_dispatch_wait_ms": (
+                round(websocket_dispatch_wait_ms, 2)
+                if websocket_dispatch_wait_ms is not None else None
+            ),
+            "processor_queue_wait_ms": (
+                round(processor_queue_wait_ms, 2)
+                if processor_queue_wait_ms is not None else None
+            ),
             "queue_wait_ms": round(queue_wait_ms, 2),
+            "queue_depth_at_enqueue": queue_depth_at_enqueue,
             "queue_depth_at_processing": self.tick_queue.qsize() if self.tick_queue is not None else 0,
             "received_counter": received_counter,
             "api_round_trip_ms": round(api_round_trip_ms, 2),
@@ -1763,6 +1814,7 @@ class DemoRunner:
             "tick_received_monotonic_ms": round(received_monotonic * 1000.0, 3),
             "tick_received_monotonic_source": "time.perf_counter",
             "prediction_ready_at": prediction_ready_at,
+            "prediction_ready_monotonic_ms": round(prediction_ready_monotonic * 1000.0, 3),
             "worker_processing_ms": worker_processing_ms,
         }
         worker_state = self.session.setdefault("state", self.state_defaults())
@@ -1806,6 +1858,7 @@ class DemoRunner:
             "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
             "receiveCounter": received_counter,
             "tickReceivedMonotonic": received_monotonic,
+            "predictionReadyMonotonic": prediction_ready_monotonic,
             "tickIntervalMs": tick_interval_ms,
             "timing": telemetry,
         }
