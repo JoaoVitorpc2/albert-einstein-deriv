@@ -253,7 +253,18 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data.msg_type==='statement'", on_message)
         self.assertIn("String(data.req_id??data.echo_req?.req_id)", on_message)
         self.assertIn("handleProposal(data).catch(error=>", on_message)
-        self.assertIn("proposalResponseReqId=data.req_id??data.echo_req?.req_id", on_message)
+        proposal_wrapper = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("async function handleProposalResponse(data){")
+        ]
+        proposal_response = self.html[
+            self.html.index("async function handleProposalResponse(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        self.assertIn("responseMatchesCurrentProposal", proposal_wrapper)
+        self.assertIn("if(responseMatchesCurrentProposal", proposal_wrapper)
+        self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal_response)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal_response)
         self.assertIn("data.msg_type==='proposal'", on_message)
         self.assertIn("data.msg_type==='buy'", on_message)
         self.assertIn("data.msg_type==='buy'){handleBuy(data);return;", on_message)
