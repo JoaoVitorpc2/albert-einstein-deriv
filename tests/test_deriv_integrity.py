@@ -30,13 +30,17 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
         self.assertFalse(server_runner.is_demo_account(legacy_only))
 
     def test_worker_requires_valid_tick_and_final_direction_not_engine_eligibility(self):
-        trade = inspect.getsource(server_runner.DemoRunner._maybe_trade_serial)
+        trade = inspect.getsource(server_runner.DemoRunner._maybe_trade_for_tick)
         wrapper = inspect.getsource(server_runner.DemoRunner.maybe_trade)
-        self.assertIn('async with lock:', wrapper)
+        self.assertIn('await self._wait_for_contract_idle(prediction)', wrapper)
+        self.assertIn('await self._maybe_trade_for_tick(', wrapper)
+        self.assertNotIn('async with lock:', wrapper)
+        self.assertNotIn('trade_pipeline_lock', wrapper)
         self.assertIn('result.get("cadence_valid") is not True', trade)
         self.assertIn('prediction.get("decision") not in ("EVEN", "ODD")', trade)
         self.assertNotIn("eligible_for_demo_trade", trade)
         self.assertNotIn('prediction.get("eligible")', trade)
+        self.assertIn("async with self.buy_send_lock", trade)
 
         tick = inspect.getsource(server_runner.DemoRunner.handle_tick)
         dispatch_start = tick.index("dispatch_allowed = (")
