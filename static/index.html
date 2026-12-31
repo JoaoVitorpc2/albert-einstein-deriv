@@ -175,6 +175,39 @@
     .corr-scroll{background:#14191c;border-color:#394148;border-radius:6px}.corr-table{font-size:9px}.corr-table th,.corr-table td{padding:6px;border-color:#30383e}.corr-table th,.corr-table td:first-child{background:#20262a;color:#d4dbde}
     .corr-module-grid{gap:7px}.corr-module{background:#15191c;border-color:#343b41;border-radius:6px;padding:8px}
     details summary{font-size:11px;color:#dce2e5}.detailsbody{margin-top:12px}.footer{color:#7e888e;font-size:9px}
+    .operation-feed-toolbar{display:flex;align-items:center;justify-content:space-between;gap:9px;margin:11px 0 5px;padding:9px 10px;background:#151a1e;border:1px solid #343d43;border-radius:8px}
+    .operation-feed-status{font-size:9px;line-height:1.4;color:#74d9bd;font-weight:800;letter-spacing:.25px;text-align:right}
+    .operation-feed-status.paused{color:#f0c56e}
+    .log{max-height:390px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#59646b #171c20}
+    .logitem{display:grid;grid-template-columns:62px minmax(0,1fr) auto;align-items:start;gap:9px;margin:0 0 7px;padding:10px;background:#171c20;border:1px solid #343d43;border-radius:8px;font-size:10px;line-height:1.45}
+    .logitem .log-time{color:#8e9ba1;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .logitem .log-message{min-width:0;overflow-wrap:anywhere;color:#e0e6e9}
+    .logitem .log-kind{align-self:start;padding:3px 6px;border:1px solid #45535a;border-radius:5px;background:#242c31;color:#b9c7cb;font-size:8px;font-weight:900;letter-spacing:.35px;white-space:nowrap}
+    .logitem .log-kind.warn{background:#32271b;border-color:#705334;color:#f0c56e}
+    .result-card{margin:0 0 9px;padding:11px;background:#171c20;border:1px solid #343d43;border-left:3px solid #53636a;border-radius:8px}
+    .result-card.win-card{border-left-color:#00b995}.result-card.loss-card{border-left-color:#df6d70}
+    .result-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:9px}
+    .result-card-main{min-width:0;overflow-wrap:anywhere;font-size:11px;line-height:1.5;color:#e5ebed}
+    .result-card-main strong{font-size:12px}
+    .result-side{display:inline-block;margin-right:6px;padding:3px 7px;border-radius:5px;background:#203b37;color:#76e1cb;font-size:9px;font-weight:900}
+    .result-contract{font-size:9px;color:#a1adb2;overflow-wrap:anywhere;margin-top:5px}
+    .result-profit{flex:0 0 auto;text-align:right;font-size:12px;font-weight:900;font-variant-numeric:tabular-nums}
+    .result-card-time{font-size:9px;color:#91a0a7;margin-top:7px}
+    .result-details{margin-top:9px;padding-top:8px;border-top:1px solid #303a40}
+    .result-details summary{font-size:9px;color:#a8c4c4}
+    .result-details-body{display:grid;gap:5px;margin-top:8px;min-width:0}
+    .result-details-body small{display:block;overflow-wrap:anywhere}
+    @media(max-width:600px){
+      .operation-feed-toolbar{align-items:flex-start;flex-direction:column}
+      .operation-feed-toolbar button{width:100%}
+      .operation-feed-status{text-align:left}
+      .logitem{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px}
+      .logitem .log-time{grid-column:1/-1}
+      .logitem .log-message{grid-column:1}
+      .logitem .log-kind{grid-column:2;grid-row:2}
+      .result-card-head{gap:6px}
+      .result-card-main{font-size:10px}
+    }
     .hidden{display:none!important}
     @media(max-width:1100px){.grid.trading-layout{grid-template-columns:minmax(0,1fr) 330px}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:860px){.wrap{padding:0 12px 24px}.app-header{margin:0 -12px;padding:0 14px}.primary-nav{gap:0}.primary-nav a{padding:0 9px;font-size:10px}.grid.trading-layout{grid-template-columns:1fr}.market-toolbar{margin:10px 0}.market-toolbar-meta{font-size:10px}}
@@ -394,10 +427,15 @@
 
       <section class="card" id="operationHistory">
         <div class="topline"><h2>Operações</h2><span class="tag">DEMO</span></div>
-        <div class="buttons" style="margin-top:8px">
+        <div class="buttons operation-tabs" style="margin-top:8px">
           <button class="secondary small" id="purchaseHistoryTab" type="button" aria-pressed="true">Compras</button>
           <button class="secondary small" id="tradeResultsTab" type="button" aria-pressed="false">Resultados</button>
         </div>
+        <div class="operation-feed-toolbar">
+          <button class="secondary small" id="toggleOperationFeedPause" type="button" aria-pressed="false">CONGELAR TELA</button>
+          <span class="operation-feed-status" id="operationFeedStatus" aria-live="polite">AO VIVO · bot e registros ativos</span>
+        </div>
+        <p class="hint">Congelar a tela serve apenas para revisar os detalhes. O bot continua recebendo ticks, analisando, comprando e registrando resultados normalmente.</p>
         <div id="purchaseHistoryPane">
           <div class="topline"><h3>Auditoria de ticks e execução</h3><button class="secondary small" id="clearLog" type="button">Limpar tela</button></div>
           <p class="hint">Cada tick recebido aparece aqui com o resultado da análise e o motivo da entrada: sinal não elegível, contrato aberto, tick expirado, cotação atrasada ou resposta da Deriv.</p>
@@ -534,7 +572,8 @@
     tradeOutboxReady:false, tradeOutboxStorage:'checking', tradeOutboxLoadPromise:null,
     pendingSettlement:null, settlingContractIds:new Set(), martingalePersistenceBlocked:false, lastFinancialError:'',
     tradePipelinePromise:Promise.resolve(),
-    digitStatsWindow:1000
+    digitStatsWindow:1000,
+    operationFeedPaused:false, operationFeedPending:0
   };
   const STORE_KEY='derivEvenOddAI_v1';
   let store={learners:{}};
@@ -1102,7 +1141,27 @@
     state.systemLog.unshift({time,message:formatUiMessage(message),type});
     state.systemLog=state.systemLog.slice(0,100);
   }
+  function renderOperationFeedStatus(){
+    const button=$('toggleOperationFeedPause');
+    const status=$('operationFeedStatus');
+    const clearButton=$('clearLog');
+    const frozen=state.operationFeedPaused===true;
+    if(button){
+      button.textContent=frozen?'RETOMAR ATUALIZAÇÃO AO VIVO':'CONGELAR TELA';
+      button.setAttribute('aria-pressed',frozen?'true':'false');
+      button.classList.toggle('green',frozen);
+      button.classList.toggle('secondary',!frozen);
+    }
+    if(status){
+      status.classList.toggle('paused',frozen);
+      status.textContent=frozen
+        ?'TELA CONGELADA · '+Number(state.operationFeedPending||0)+' novo(s) evento(s) · BOT CONTINUA ATIVO'
+        :'AO VIVO · bot e registros ativos';
+    }
+    if(clearButton)clearButton.disabled=frozen;
+  }
   function renderPurchaseLog(){
+    if(state.operationFeedPaused)return;
     const list=$('eventLog');
     if(!list)return;
     list.innerHTML=state.log.length
@@ -1113,7 +1172,7 @@
           :String(x.eventType||'').startsWith('PROPOSAL_')?'COTAÇÃO'
           :x.eventType==='ENTRY_SKIPPED'?'BLOQUEIO'
           :x.type==='warn'?'ALERTA':'COMPRA';
-        return `<div class="logitem"><span class="muted">${escapeHtml(x.time)}</span><span>${escapeHtml(x.message)}${timing}</span><b class="${x.type==='warn'?'':'muted'}">${kind}</b></div>`;
+        return `<article class="logitem"><time class="log-time">${escapeHtml(x.time)}</time><div class="log-message">${escapeHtml(x.message)}${timing}</div><span class="log-kind ${x.type==='warn'?'warn':''}">${kind}</span></article>`;
       }).join('')
       :'<div class="muted">Nenhum tick recebido ou evento de execução nesta sessão.</div>';
   }
@@ -1136,7 +1195,10 @@
     else state.log.unshift(entry);
     state.log.sort((a,b)=>Number(b.at||0)-Number(a.at||0));
     state.log=state.log.slice(0,200);
-    renderPurchaseLog();
+    if(state.operationFeedPaused){
+      state.operationFeedPending=Number(state.operationFeedPending||0)+1;
+      renderOperationFeedStatus();
+    }else renderPurchaseLog();
   }
   function updateLocalTickAudit(signalOrIdentity,status,reason,type='info',timingExtra=null){
     const signal=signalOrIdentity&&typeof signalOrIdentity==='object'?signalOrIdentity:{};
@@ -1196,6 +1258,11 @@
       return bt-at;
     }).slice(0,300);
     try{localStorage.setItem(tradeResultsStorageKey(),JSON.stringify(state.tradeResults));}catch(_){}
+    if(state.operationFeedPaused){
+      state.operationFeedPending=Number(state.operationFeedPending||0)+1;
+      renderOperationFeedStatus();
+      return;
+    }
     const confirmedRows=state.tradeResults.filter(item=>String(item.details?.protection_status||'CONFIRMED')!=='PENDING_LOCAL_SAVE');
     const wins=confirmedRows.filter(item=>String(item.details?.outcome||'').toUpperCase()==='WIN').length;
     const losses=confirmedRows.filter(item=>String(item.details?.outcome||'').toUpperCase()==='LOSS').length;
@@ -1331,7 +1398,19 @@
         :protectionStatus==='CONFIRMED'
           ?'<small class="log-telemetry">Resultado confirmado e protegido.</small>':'';
       const contract=escapeHtml(String(details.contract_id||item.contract_id||item.id||'—'));
-      return `<div class="logitem"><span class="muted">${escapeHtml(when+timestampNote)}</span><span><b>${side}</b> · stake ${stake} · contrato ${contract}${timingHtml}${tickAuditHtml}${protectionNote}</span><b class="${klass}">${result} ${profitText}</b></div>`;
+      const cardClass=result==='VITÓRIA'?'win-card':result==='DERROTA'?'loss-card':'';
+      return `<article class="result-card ${cardClass}">
+        <div class="result-card-head">
+          <div class="result-card-main"><span class="result-side">${side}</span><strong>Stake ${stake}</strong></div>
+          <div class="result-profit ${klass}">${result}<br>${profitText}</div>
+        </div>
+        <div class="result-contract">Contrato #${contract}</div>
+        <div class="result-card-time">${escapeHtml(when+timestampNote)}</div>
+        <details class="result-details">
+          <summary>Ver detalhes técnicos, horários e auditoria</summary>
+          <div class="result-details-body">${timingHtml}${tickAuditHtml}${protectionNote}</div>
+        </details>
+      </article>`;
     }).join('');
   }
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -3070,13 +3149,20 @@
         const roundTripMs=performance.now()-requestStarted;
         const serverMs=Number(result.server_processing_ms);
         const queueDepth=state.neuralPendingDigits.length;
-        $("neuralLatency").textContent=Number.isFinite(serverMs)
-          ?"Servidor: "+serverMs.toFixed(1)+" ms · ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth
-          :"Ida e volta: "+roundTripMs.toFixed(0)+" ms · fila pendente: "+queueDepth;
         if(generation!==state.neuralGeneration||symbol!==state.symbol)return;
         state.neuralResult=result;
         const latestCreatedForecast=result.new_forecast||null;
         const forecastReadyLagMs=tickReceivedMonotonic!==null?Math.max(0,performance.now()-tickReceivedMonotonic):null;
+        const cadenceWindowMs=Number(derivTickIntervalMs);
+        const cadenceWindowLabel=Number.isFinite(cadenceWindowMs)&&cadenceWindowMs>0?Math.round(cadenceWindowMs)+' ms':'—';
+        const readyLagLabel=Number.isFinite(forecastReadyLagMs)?Math.round(forecastReadyLagMs)+' ms':'—';
+        const cadenceState=Number.isFinite(cadenceWindowMs)&&cadenceWindowMs>0&&Number.isFinite(forecastReadyLagMs)
+          ?(forecastReadyLagMs<cadenceWindowMs?'DENTRO DO INTERVALO':'ATRASO SOBRE O INTERVALO')
+          :'INTERVALO NÃO MEDIDO';
+        const serverLabel=Number.isFinite(serverMs)?serverMs.toFixed(1)+' ms':'—';
+        $('neuralLatency').textContent='Tick #'+seq+' · intervalo Deriv '+cadenceWindowLabel
+          +' · previsão pronta '+readyLagLabel+' ('+cadenceState+')'
+          +' · servidor '+serverLabel+' · ida/volta '+roundTripMs.toFixed(0)+' ms · fila '+queueDepth;
         const forecastTickClock={
           ...(result.tick_clock||tickClock),
           neural_queue_delay_ms:neuralQueueDelayMs,
@@ -3122,6 +3208,7 @@
           server_compute_ms:result.tick_timing?.server_compute_ms??null,
           persistence_ms:result.persistence_ms??result.tick_timing?.persistence_ms??null,
           server_total_ms:result.server_processing_ms??result.tick_timing?.server_total_ms??null,
+          forecast_ready_lag_ms:forecastReadyLagMs,
           api_round_trip_ms:roundTripMs,
           signal_age_ms:freshness.ageMs,
           execution_window_ms:freshness.maxAgeMs
@@ -3131,7 +3218,11 @@
           state.lastPrediction=candidatePrediction;
           updateLocalTickAudit(candidatePrediction,'PREVISÃO PRONTA','direção calculada para este tick de origem','info');
           if(state.auto&&state.mode==="demo"&&!state.paused){
-            await maybeRequestTrade(state.lastPrediction);
+            // A fila neural não deve aguardar a etapa de proposta/compra.
+            // A execução continua serializada no pipeline próprio e presa ao tick original.
+            void maybeRequestTrade(state.lastPrediction).catch(error=>{
+              addLog('Falha no pipeline de compra do tick: '+String(error&&error.message||error),'warn');
+            });
           }else{
             updateLocalTickAudit(
               candidatePrediction,
@@ -5642,6 +5733,17 @@
   $('maxMartingaleLevels').addEventListener('change',applyMartingaleConfig);
   $('maxLoss').addEventListener('input',()=>{renderMartingaleStatus();});
   $('brierRequirement').addEventListener('change',persistBrierPolicy);
+  function setOperationFeedPaused(paused){
+    const next=Boolean(paused);
+    if(next===state.operationFeedPaused){renderOperationFeedStatus();return;}
+    state.operationFeedPaused=next;
+    if(!next){
+      state.operationFeedPending=0;
+      renderPurchaseLog();
+      renderTradeResults([]);
+    }
+    renderOperationFeedStatus();
+  }
   function setOperationHistoryTab(tab){
     const purchases=tab==='purchases';
     $('purchaseHistoryPane').classList.toggle('hidden',!purchases);
@@ -5655,7 +5757,9 @@
   }
   $('purchaseHistoryTab').addEventListener('click',()=>setOperationHistoryTab('purchases'));
   $('tradeResultsTab').addEventListener('click',()=>setOperationHistoryTab('results'));
+  $('toggleOperationFeedPause').addEventListener('click',()=>setOperationFeedPaused(!state.operationFeedPaused));
   $('clearLog').addEventListener('click',()=>{state.log=[];renderPurchaseLog();});
+  renderOperationFeedStatus();
   $('runArenaReplay').addEventListener('click',async()=>{
     const button=$('runArenaReplay'),status=$('prequentialArenaReplayStatus');
     button.disabled=true;button.textContent='RECONSTRUINDO...';
