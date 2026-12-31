@@ -424,7 +424,7 @@
           <div class="field"><label for="maxMartingaleLevels">Níveis máximos do martingale</label><select id="maxMartingaleLevels"><option value="0">Desativado (0)</option><option value="1">1 nível</option><option value="2">2 níveis</option><option value="3">3 níveis</option><option value="4">4 níveis</option><option value="5" selected>5 níveis</option><option value="unlimited">Desativar limite de níveis</option></select></div>
           <div class="field"><label for="maxLoss">Limite de perda da sessão</label><input id="maxLoss" type="number" min="0.35" max="1000000" step="0.01" value="35.00" inputmode="decimal"></div>
         </div>
-        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Uma posição por vez e intervalo de segurança entre propostas para respeitar os limites da Deriv. O usuário escolhe o multiplicador entre 1,01x e 10,00x e pode selecionar de 0 a 5 níveis ou desativar o limite de níveis. Sem limite de níveis, a progressão continua após cada derrota, até que outra proteção operacional impeça a ordem. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão, o saldo disponível e a validade da proposta continuam ativos. A progressão não garante recuperação e pode consumir rapidamente o saldo.</p>
+        <p class="hint">A previsão PAR/ÍMPAR é formada pelos agentes: exige pelo menos 4 dos 6 votos para indicar um lado. A execução não faz uma segunda votação nem aplica um segundo filtro de consenso; apenas segue o sinal final da previsão. Brier e Máquina do Tempo são diagnósticos e não bloqueiam a entrada. Toda compra DEMO respeita o intervalo mínimo de 1.700 ms entre envios; sinais dentro desse intervalo não são atrasados com uma proposta antiga. Uma posição por vez e as demais proteções operacionais continuam ativas. O usuário escolhe o multiplicador entre 1,01x e 10,00x e pode selecionar de 0 a 5 níveis ou desativar o limite de níveis. Sem limite de níveis, a progressão continua após cada derrota, até que outra proteção operacional impeça a ordem. Com 0 níveis, o martingale fica desativado. O limite de perda da sessão, o saldo disponível e a validade da proposta continuam ativos. A progressão não garante recuperação e pode consumir rapidamente o saldo.</p>
       </section>
 
       <section class="card">
@@ -489,6 +489,7 @@
   const MAX_MARTINGALE_LEVELS_ALLOWED = 5;
   // Limite de segurança para descartar previsões antigas sem inventar o epoch do próximo tick.
   const MAX_EXECUTABLE_TICK_AGE_MS = 10000;
+  const MIN_BUY_INTERVAL_MS=1700;
   const MARTINGALE_CONFIG_KEY = 'derivEvenOddMartingaleConfig_v1';
   const DIGIT_STATS_WINDOWS=[25,50,75,100,250,1000];
   const DIGIT_STATS_WINDOW_KEY='derivDigitStatsWindow_v1';
@@ -516,6 +517,7 @@
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
+    lastBuyRequestAtMs:0, buyIntervalStorageKey:null,
     derivRateLimitBackoffMs:DERIV_RATE_LIMIT_INITIAL_BACKOFF_MS, derivTradeReservation:0,
     derivTradeRequestTimes:[], lastRateLimitNoticeAt:0, contractSubscribeRetryTimer:null,
     contractSubscribeRetryAttempts:0, contractSubscribeRetryForId:null, contractSubscribeReqId:null,
@@ -931,12 +933,16 @@
   function makeMartingaleStorageKey(accountId,symbol){
     return `derivEvenOddMartingale_v2:${String(accountId||'unknown')}:${String(symbol||'R_10')}`;
   }
+  function makeBuyIntervalStorageKey(accountId){
+    return `derivEvenOddBuyInterval_v1:${String(accountId||'unknown')}`;
+  }
   async function persistMartingaleState(){
     if(!state.martingaleStorageKey)return true;
     const payload={
       trades:state.session.trades,wins:state.session.wins,losses:state.session.losses,
       pl:state.session.pl,lossStreak:state.session.lossStreak,
       martingaleStep:state.session.martingaleStep,lastStake:state.session.lastStake,
+      lastBuyRequestAtMs:state.lastBuyRequestAtMs,
       activeContract:state.activeContract,activeContractMeta:state.activeContractMeta,
       pendingBuyMeta:state.pendingBuyMeta?{...state.pendingBuyMeta}:null,
       settledIds:Array.from(state.settledContractIds).slice(-50),
@@ -945,7 +951,11 @@
       savedAt:Date.now()
     };
     let localSaved=false,indexedDbSaved=false;
-    try{localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));localSaved=true;}
+    try{
+      localStorage.setItem(state.martingaleStorageKey,JSON.stringify(payload));
+      if(state.buyIntervalStorageKey)localStorage.setItem(state.buyIntervalStorageKey,String(state.lastBuyRequestAtMs||0));
+      localSaved=true;
+    }
     catch(e){addLog('localStorage cheio; o estado do martingale será protegido no IndexedDB.','warn');}
     try{
       await writeTradeOutboxRecord({id:'martingale:'+state.martingaleStorageKey,...payload});
@@ -961,6 +971,12 @@
   }
   async function loadMartingaleState(accountId,symbol){
     state.martingaleStorageKey=makeMartingaleStorageKey(accountId,symbol);
+    state.buyIntervalStorageKey=makeBuyIntervalStorageKey(accountId);
+    state.lastBuyRequestAtMs=0;
+    try{
+      const intervalSaved=Number(localStorage.getItem(state.buyIntervalStorageKey));
+      if(Number.isFinite(intervalSaved)&&intervalSaved>0)state.lastBuyRequestAtMs=intervalSaved;
+    }catch(_){}
     state.session={trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0};
     state.activeContract=null;state.activeContractMeta=null;state.pendingBuyMeta=null;state.settledContractIds=new Set();
     state.openedContractIds=new Set();state.tradedForecastIds=new Set();
@@ -972,6 +988,10 @@
     const saved=indexedSaved&&(!localSaved||Number(indexedSaved.savedAt||0)>=Number(localSaved.savedAt||0))
       ?indexedSaved:localSaved;
     if(saved&&typeof saved==='object'){
+      const savedBuyAt=Number(saved.lastBuyRequestAtMs);
+      if(Number.isFinite(savedBuyAt)&&savedBuyAt>0)state.lastBuyRequestAtMs=Math.max(state.lastBuyRequestAtMs,savedBuyAt);
+      const recoveredPendingBuyAt=Number(saved.pendingBuyMeta?.buySentAt??saved.pendingBuyMeta?.createdAt);
+      if(Number.isFinite(recoveredPendingBuyAt)&&recoveredPendingBuyAt>0)state.lastBuyRequestAtMs=Math.max(state.lastBuyRequestAtMs,recoveredPendingBuyAt);
       for(const key of ['trades','wins','losses','pl','lossStreak','lastStake']){
         const n=Number(saved[key]);if(Number.isFinite(n))state.session[key]=n;
       }
@@ -4595,10 +4615,18 @@
     const forecastId=String(pred.forecastId||'');
     if(!forecastId)return reportTradeBlock('a previsão não possui forecast_id confirmado; compra bloqueada','forecast-id-missing');
     if(state.tradedForecastIds.has(forecastId))return reportTradeBlock('este forecast_id já teve uma proposta enviada; duplicidade bloqueada','duplicate-forecast-'+forecastId);
-    // A proposta acompanha a previsão do tick atual; sem cooldown temporal.
-    // A sequência, a proposta pendente e os controles de segurança evitam duplicidade.
+    // The 1,700 ms minimum is checked before asking for a fresh quote, never by
+    // sleeping with an old proposal whose spot_time is bound to an earlier tick.
     const predictionSeq=Number(pred.seq||state.neuralSeq);
     if(!Number.isFinite(predictionSeq)||predictionSeq<=state.lastTradeTick)return reportTradeBlock('previsão repetida ou fora da sequência atual','stale-forecast');
+    const lastBuyRequestAtMs=Number(state.lastBuyRequestAtMs)||0;
+    if(lastBuyRequestAtMs>0){
+      const elapsedSinceLastBuyMs=Date.now()-lastBuyRequestAtMs;
+      if(elapsedSinceLastBuyMs<MIN_BUY_INTERVAL_MS){
+        const remainingBuyIntervalMs=Math.max(0,MIN_BUY_INTERVAL_MS-Math.max(0,elapsedSinceLastBuyMs));
+        return reportTradeBlock('intervalo mínimo de 1.700 ms entre compras da Deriv: '+Math.ceil(remainingBuyIntervalMs)+' ms restantes','buy-interval');
+      }
+    }
     if(Date.now()<state.rateLimitUntil)return reportTradeBlock('limite temporário de chamadas da Deriv ainda está ativo','deriv-rate-limit');
     const maxLoss=Math.abs(Number($('maxLoss').value));
     if(Number.isFinite(maxLoss)&&maxLoss>0&&state.session.pl<=-maxLoss){pauseBot('Limite de perda da sessão atingido.');return;}
@@ -4715,8 +4743,9 @@
     }
     state.session.lastStake=pending.amount;
     const buyReqId=nextId();
-    const buySentAt=Date.now();
-    state.pendingBuyMeta={...pending,proposalSpotEpoch:proposalSpotEpoch,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buySentAt,buyReqId,buySentAt,buySentAtEpoch:Math.floor(buySentAt/1000),appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
+    const buyPreparedAt=Date.now();
+    const previousLastBuyRequestAtMs=Number(state.lastBuyRequestAtMs)||0;
+    state.pendingBuyMeta={...pending,proposalSpotEpoch:proposalSpotEpoch,amount:pending.amount,step:pending.martingaleStep,symbol:pending.symbol,proposalId:p.id,askPrice:ask,payout:payout,createdAt:buyPreparedAt,buyReqId,appId:String(state.demoAuth?.appId||''),accountId:String(state.demoAuth?.accountId||state.demoAccountId||''),uncertain:false,reconciliationAttempts:0};
     updateResetPLButton();
     const buyStatePersisted=await persistMartingaleState();
     if(!buyStatePersisted){
@@ -4743,11 +4772,19 @@
       return;
     }
     addLog(`Sinal confirmado pela proposta: ${pending.type==='DIGITEVEN'?'PAR':'ÍMPAR'}; enviando o buy enquanto o sinal ainda está atual, sem projetar o horário do próximo tick · stake ${pending.amount.toFixed(2)} ${state.currency||''} · martingale ${pending.martingaleStep}/${MAX_MARTINGALE_LEVELS}.`);
+    const buySentAt=Date.now();
+    state.lastBuyRequestAtMs=buySentAt;
+    state.pendingBuyMeta.buySentAt=buySentAt;
+    const buyTimestampPersistence=persistMartingaleState();
     if(!send({buy:p.id,price:ask,req_id:buyReqId})){
-      state.pendingBuyMeta=null;releaseDerivTradeReservation();persistMartingaleState();
+      state.lastBuyRequestAtMs=previousLastBuyRequestAtMs;
+      state.pendingBuyMeta=null;releaseDerivTradeReservation();
+      await buyTimestampPersistence;
+      await persistMartingaleState();
       updateLocalTickAudit(pending,'COMPRA NÃO ENVIADA','WebSocket indisponível no envio do buy','warn',{timing:{proposal_latency_ms:proposalLatencyMs}});
       addLog('Compra não enviada: conexão indisponível. O sinal não será repetido com uma proposta antiga.','warn');
     }else{
+      await buyTimestampPersistence;
       updateLocalTickAudit(pending,'BUY ENVIADO','aguardando confirmação da Deriv','info',{timing:{proposal_latency_ms:proposalLatencyMs}});
     }
   }
