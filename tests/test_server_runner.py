@@ -690,7 +690,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             if event["type"] == "ENTRY_SKIPPED"
             and event["details"].get("reason_code") == "tick_superseded_before_buy"
         )
-        self.assertEqual(skipped["forecast_id"], "forecast-slow-13")
+        self.assertEqual(skipped["details"]["forecast_id"], "forecast-slow-13")
 
     async def test_waiting_for_prior_contract_discards_old_tick_when_successor_arrives(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
