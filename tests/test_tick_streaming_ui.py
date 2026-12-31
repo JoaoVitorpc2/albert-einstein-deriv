@@ -569,7 +569,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.lastLiveTickIdentity===String(pred?.derivTickId||'')", self.html)
         self.assertIn("'PROPOSTA SUBSTITUÍDA'", self.html)
         self.assertIn("releaseDerivTradeReservation()", self.html)
-        self.assertIn("String(proposalResponseReqId)!==String(pending.proposalReqId)", self.html)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", self.html)
         self.assertIn("if(data.msg_type==='proposal'){", self.html)
         self.assertIn("handleProposal(data).catch", self.html)
 
