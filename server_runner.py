@@ -772,6 +772,12 @@ class DemoRunner:
     def record_event(self, event_type: str, message: str, **details: Any) -> dict[str, Any]:
         """Journal sequenciado; eventos de operação usam o epoch da própria Deriv."""
         state = self.session.setdefault("state", self.state_defaults())
+        active_contracts = getattr(self, "active_contracts", {})
+        if not isinstance(active_contracts, dict):
+            active_contracts = {}
+        execution_meta_by_forecast = getattr(self, "execution_meta_by_forecast", {})
+        if not isinstance(execution_meta_by_forecast, dict):
+            execution_meta_by_forecast = {}
         trace_event_types = {
             "TICK_AUDIT", "TICK_GAP", "ENTRY_SKIPPED", "PROPOSAL_SUBMITTED",
             "PROPOSAL_DELAYED", "PROPOSAL_REJECTED", "PROPOSAL_UNCONFIRMED",
@@ -790,7 +796,7 @@ class DemoRunner:
             if meta is None:
                 contract_id = details.get("contract_id")
                 if contract_id is not None:
-                    candidate = self.active_contracts.get(str(contract_id))
+                    candidate = active_contracts.get(str(contract_id))
                     if isinstance(candidate, dict):
                         meta = candidate
             if meta is None and details.get("forecast_id"):
@@ -798,15 +804,14 @@ class DemoRunner:
                 candidates = []
                 if isinstance(pending, dict):
                     candidates.extend(item for item in pending.values() if isinstance(item, dict))
-                candidates.extend(item for item in self.active_contracts.values() if isinstance(item, dict))
+                candidates.extend(item for item in active_contracts.values() if isinstance(item, dict))
                 meta = next(
                     (item for item in candidates if str(item.get("forecastId") or "") == forecast_id),
                     None,
                 )
-                if meta is None:
-                    cached_meta = self.execution_meta_by_forecast.get(forecast_id)
-                    if isinstance(cached_meta, dict):
-                        meta = cached_meta
+                cached_meta = execution_meta_by_forecast.get(forecast_id)
+                if isinstance(cached_meta, dict):
+                    meta = cached_meta
             trace = {
                 "symbol": (meta.get("symbol") if isinstance(meta, dict) else None) or self.session.get("symbol"),
                 "tick_identity": meta.get("derivTickId") if isinstance(meta, dict) else details.get("deriv_tick_id"),
@@ -834,8 +839,8 @@ class DemoRunner:
                 "proposal_open_contract_last_update_req_id": meta.get("lastContractUpdateReqId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_last_update_subscription_id": meta.get("lastContractUpdateSubscriptionId") if isinstance(meta, dict) else None,
                 "proposal_open_contract_last_update_error_code": meta.get("lastContractUpdateErrorCode") if isinstance(meta, dict) else None,
-                "tick_stream_req_id": self.tick_stream_req_id,
-                "tick_stream_subscription_id": self.tick_stream_subscription_id,
+                "tick_stream_req_id": getattr(self, "tick_stream_req_id", None),
+                "tick_stream_subscription_id": getattr(self, "tick_stream_subscription_id", None),
             }
             for key, value in trace.items():
                 if key not in details and value is not None:
@@ -2215,16 +2220,16 @@ class DemoRunner:
             "tickIntervalMs": result.get("cadence_interval_ms"),
             "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
         }
+        # O registro pendente é uma cópia inicial, mas passa a ser a referência
+        # única para a tentativa; req_ids e IDs de resposta são gravados nela.
+        state["lastTradeSeq"] = prediction_seq
+        pending_requests[str(prediction_seq)] = dict(meta)
+        meta = pending_requests[str(prediction_seq)]
         forecast_trace_key = str(meta.get("forecastId") or "")
         if forecast_trace_key:
             self.execution_meta_by_forecast[forecast_trace_key] = meta
             while len(self.execution_meta_by_forecast) > 500:
                 self.execution_meta_by_forecast.pop(next(iter(self.execution_meta_by_forecast)))
-
-        # Reserva a identidade antes de consultar a proposta; qualquer resposta
-        # tardia permanece vinculada a este forecast e nunca é reaproveitada.
-        state["lastTradeSeq"] = prediction_seq
-        pending_requests[str(prediction_seq)] = meta
         def signal_currentness() -> tuple[bool, str, float | None, float | None]:
             received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
             interval_ms_value = finite_number(prediction.get("tickIntervalMs"))
@@ -2284,6 +2289,35 @@ class DemoRunner:
             await self.update(self.runtime_status())
             return
         await self.update("BUYING")
+        # A atualização de estado pode aguardar I/O. Revalide o tick original
+        # imediatamente antes de reservar req_id e enviar a cotação.
+        final_current, final_reason, final_age_ms, final_window_ms = signal_currentness()
+        if not final_current:
+            pending_requests.pop(str(prediction_seq), None)
+            explanation = (
+                "um tick sucessor chegou durante a atualização do estado"
+                if final_reason == "tick_superseded_before_proposal"
+                else "a janela do tick expirou durante a atualização do estado"
+                if final_reason == "tick_expired_before_proposal"
+                else "a automação ou o relógio do tick deixou de ser válido"
+            )
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Sinal descartado antes da cotação: " + explanation + ".",
+                seq=prediction_seq,
+                forecast_id=meta.get("forecastId"),
+                reason_code=final_reason,
+                signal_age_ms=round(final_age_ms, 2) if final_age_ms is not None else None,
+                execution_window_ms=final_window_ms,
+                expected_receive_counter=int(prediction.get("receiveCounter", 0) or 0),
+                latest_receive_counter=int(self.latest_received_tick_counter or 0),
+                expected_deriv_tick_id=prediction.get("derivTickId"),
+                latest_deriv_tick_id=self.last_deriv_tick_id,
+                timing=meta.get("timing"),
+                event_at=prediction_epoch,
+            )
+            await self.update(self.runtime_status())
+            return
         proposal_req_id = self._next_deriv_request_id()
         meta["proposalReqId"] = proposal_req_id
         self.record_event(
