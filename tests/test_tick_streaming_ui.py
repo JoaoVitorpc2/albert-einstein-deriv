@@ -562,6 +562,20 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn('class="log-telemetry"', self.html)
 
 
+    def test_tick_latency_diagnostics_expose_each_execution_stage(self):
+        self.assertIn("websocket_dispatch_wait_ms", self.html)
+        self.assertIn("processor_queue_wait_ms", self.html)
+        self.assertIn("prediction_to_trade_start_ms", self.html)
+        self.assertIn("trade_pipeline_lock_wait_ms", self.html)
+        self.assertIn("contract_idle_wait_ms", self.html)
+        self.assertIn("proposal_request_ms", self.html)
+        self.assertIn("proposal_response_to_buy_send_ms", self.html)
+        self.assertIn("tick_received_to_buy_send_ms", self.html)
+        self.assertIn("prediction_ready_to_buy_send_ms", self.html)
+        self.assertIn("buy_request_ms", self.html)
+        self.assertIn("contract_subscribe_request_ms", self.html)
+        self.assertIn("contract_open_duration_ms", self.html)
+
     def test_neural_prediction_queue_does_not_wait_for_the_proposal_and_buy_pipeline(self):
         self.assertIn("void maybeRequestTrade(state.lastPrediction)", self.queue_processor)
         self.assertNotIn("await maybeRequestTrade(state.lastPrediction)", self.queue_processor)
