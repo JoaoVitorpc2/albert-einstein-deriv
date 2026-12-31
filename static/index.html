@@ -1169,6 +1169,8 @@
         const timing=x.timing&&typeof x.timing==='object'
           ?`<small class="log-telemetry">${escapeHtml(telemetrySummary(x.timing))}</small>`:'';
         const kind=x.eventType==='TICK_AUDIT'?'TICK'
+          :x.eventType==='TICK_GAP'?'LACUNA'
+          :x.eventType==='CONTRACT_STREAM_ATTACHED'?'CONTRATO'
           :String(x.eventType||'').startsWith('PROPOSAL_')?'COTAÇÃO'
           :x.eventType==='ENTRY_SKIPPED'?'BLOQUEIO'
           :x.type==='warn'?'ALERTA':'COMPRA';
@@ -1222,6 +1224,32 @@
     }
     parts.push(status);
     if(reason)parts.push(reason);
+    const traceFields=[
+      ['tick_id',signal.derivTickId||signal.tickIdentity],
+      ['tick stream req_id',signal.tickStreamReqId??signal.tick_stream_req_id],
+      ['tick stream subscription_id',signal.tickStreamSubscriptionId??signal.tick_stream_subscription_id],
+      ['forecast_id',signal.forecastId??signal.forecast_id],
+      ['proposal req_id',signal.proposalReqId??signal.proposal_req_id],
+      ['proposal response req_id',signal.proposalResponseReqId??signal.proposal_response_req_id],
+      ['proposal response error',signal.proposalResponseErrorCode??signal.proposal_response_error_code],
+      ['proposal timeout req_id',signal.proposalTimeoutReqId??signal.proposal_timeout_req_id],
+      ['proposal.id',signal.proposalId??signal.proposal_id],
+      ['spot_time',signal.proposalSpotEpoch??signal.proposal_spot_time],
+      ['buy req_id',signal.buyReqId??signal.buy_req_id],
+      ['buy response req_id',signal.buyResponseReqId??signal.buy_response_req_id],
+      ['buy response error',signal.buyResponseErrorCode??signal.buy_response_error_code],
+      ['buy timeout req_id',signal.buyTimeoutReqId??signal.buy_timeout_req_id],
+      ['contract_id',signal.contractId??signal.contract_id],
+      ['proposal_open_contract req_id',signal.proposalOpenContractReqId??signal.proposal_open_contract_req_id],
+      ['proposal_open_contract response req_id',signal.proposalOpenContractResponseReqId??signal.proposal_open_contract_response_req_id],
+      ['proposal_open_contract error',signal.proposalOpenContractErrorCode??signal.proposal_open_contract_error_code],
+      ['proposal_open_contract timeout req_id',signal.proposalOpenContractTimeoutReqId??signal.proposal_open_contract_timeout_req_id],
+      ['proposal_open_contract subscription_id',signal.proposalOpenContractSubscriptionId??signal.proposal_open_contract_subscription_id],
+      ['proposal_open_contract.id',signal.proposalOpenContractDataId??signal.proposal_open_contract_data_id]
+    ];
+    for(const [label,value] of traceFields){
+      if(value!==null&&value!==undefined&&value!=='')parts.push(label+' '+String(value));
+    }
     const sourceTiming=signal.timing&&typeof signal.timing==='object'?signal.timing:
       signal.tickClock&&typeof signal.tickClock==='object'?signal.tickClock:{};
     const extra=timingExtra&&typeof timingExtra==='object'?timingExtra:{};
@@ -1234,6 +1262,31 @@
       'TICK_AUDIT'
     );
   }
+  function buildExpectedTickGapAudit(previousEpoch,currentEpoch,expectedIntervalMs=2000){
+    const previous=positiveDerivEpoch(previousEpoch);
+    const current=positiveDerivEpoch(currentEpoch);
+    const intervalMs=Number(expectedIntervalMs);
+    if(previous===null||current===null||!Number.isFinite(intervalMs)||intervalMs<=0||current<=previous)return null;
+    const intervalSeconds=intervalMs/1000;
+    const elapsedSeconds=current-previous;
+    if(elapsedSeconds<=intervalSeconds)return null;
+    const missingExpectedEpochs=[];
+    const slots=Math.ceil(elapsedSeconds/intervalSeconds)-1;
+    for(let slot=1;slot<=slots;slot++){
+      const expectedEpoch=previous+(slot*intervalSeconds);
+      if(expectedEpoch<current)missingExpectedEpochs.push(expectedEpoch);
+    }
+    if(!missingExpectedEpochs.length)return null;
+    return {
+      previous_epoch:previous,
+      current_epoch:current,
+      expected_interval_ms:intervalMs,
+      actual_interval_ms:elapsedSeconds*1000,
+      missing_expected_tick_count:missingExpectedEpochs.length,
+      missing_expected_epochs:missingExpectedEpochs
+    };
+  }
+
   function tradeResultsStorageKey(){
     return 'albertEinsteinTradeResults_v1:'+String(state.neuralClientId||'unknown-client');
   }
@@ -1525,6 +1578,9 @@
     if(!id||String(state.activeContract||'')!==id||state.contractStatusReqId!==null)return false;
     const requestId=nextId();
     state.contractStatusReqId=requestId;
+    if(state.activeContractMeta){
+      state.activeContractMeta.proposalOpenContractStatusReqId=requestId;
+    }
     if(!send({proposal_open_contract:1,contract_id:Number(id),req_id:requestId})){
       state.contractStatusReqId=null;
       if(allowSubscriptionRetry)scheduleContractSubscriptionRetry(nextDerivTradeSlotDelay());
@@ -1557,6 +1613,9 @@
     state.contractSubscribePendingForId=contractId;
     const requestId=nextId();
     state.contractSubscribeReqId=requestId;
+    if(state.activeContractMeta){
+      state.activeContractMeta.proposalOpenContractReqId=requestId;
+    }
     const sent=send({proposal_open_contract:1,contract_id:Number(contractId),subscribe:1,req_id:requestId});
     if(!sent){
       state.contractSubscribePendingForId=null;
@@ -3424,6 +3483,7 @@
     if(state.tickStreamSubscriptionId||state.tickStreamRequestId!==null)return true;
     const reqId=nextId();
     state.tickStreamRequestId=reqId;
+    state.tickStreamRequestedReqId=reqId;
     if(!send({ticks:state.symbol,subscribe:1,req_id:reqId})){
       state.tickStreamRequestId=null;
       addLog('Não foi possível iniciar a assinatura exclusiva de ticks ao vivo.','warn');
@@ -3511,6 +3571,8 @@
     const tickAuditSignal={
       derivTickId:tickIdentity,derivEpoch:tickEpoch,digit,
       derivTickIntervalMs:state.lastDerivEpoch!==null?(tickEpoch-state.lastDerivEpoch)*1000:null,
+      tickStreamReqId:state.tickStreamAcceptedReqId??state.tickStreamRequestedReqId??null,
+      tickStreamSubscriptionId:state.tickStreamSubscriptionId??null,
       tickClock
     };
     updateLocalTickAudit(
@@ -3556,10 +3618,36 @@
     // Persist only when a new contract tick was added (at most four per deal).
     // This keeps reconnect recovery durable without polling or extra Deriv requests.
     if(contractAuditNeedsPersistence)persistMartingaleState();
+    const previousDerivEpoch=Number.isSafeInteger(state.lastDerivEpoch)?state.lastDerivEpoch:null;
     let intervalMs=null;
-    if(Number.isSafeInteger(state.lastDerivEpoch)){
-      intervalMs=(tickEpoch-state.lastDerivEpoch)*1000;
+    if(previousDerivEpoch!==null){
+      intervalMs=(tickEpoch-previousDerivEpoch)*1000;
       if(intervalMs<=0)return;
+    }
+    const cadenceGap=buildExpectedTickGapAudit(
+      previousDerivEpoch,tickEpoch,DERIV_TICK_INTERVAL_MS
+    );
+    if(cadenceGap){
+      const expectedEpochs=cadenceGap.missing_expected_epochs.join(', ');
+      addPurchaseLog(
+        'LACUNA DE CADÊNCIA · tick real anterior '+previousDerivEpoch+
+        ' · tick real atual '+tickEpoch+
+        ' · intervalo observado '+Math.round(cadenceGap.actual_interval_ms)+' ms'+
+        ' · '+cadenceGap.missing_expected_tick_count+
+        ' janela(s) esperada(s) de 2.000 ms sem tick observado'+
+        ' · epochs esperados (não recebidos): '+expectedEpochs+
+        ' · nenhum tick foi criado e nenhuma previsão antiga foi deslocada.',
+        'warn',
+        'local-gap:'+state.symbol+':'+previousDerivEpoch+':'+tickEpoch,
+        tickEpoch,
+        {
+          expected_tick_interval_ms:cadenceGap.expected_interval_ms,
+          actual_interval_ms:cadenceGap.actual_interval_ms,
+          missing_expected_tick_count:cadenceGap.missing_expected_tick_count,
+          missing_expected_epochs:expectedEpochs
+        },
+        'TICK_GAP'
+      );
     }
     state.lastDerivEpoch=tickEpoch;
     state.lastLiveTickIdentity=tickIdentity;
@@ -3657,7 +3745,8 @@
     state.neuralGeneration++;state.neuralRecoveryGeneration++;state.neuralRecoveryRunning=false;
     state.neuralBlocked=true;state.neuralPendingDigits=[];state.history=[];state.tickCount=0;
     state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;
-    state.tickStreamSubscriptionId=null;state.liveWarmupRequired=false;state.liveWarmupSeeding=false;
+    state.tickStreamSubscriptionId=null;state.tickStreamRequestedReqId=null;state.tickStreamAcceptedReqId=null;
+    state.liveWarmupRequired=false;state.liveWarmupSeeding=false;
     state.lastLiveTickIdentity=null;state.lastPrediction=null;state.neuralSeq=0;
     state.lastTradeTick=-1;state.pendingProposal=null;state.lastDerivEpoch=null;
     const sym=state.symbol,historyReqId=nextId();
@@ -3684,7 +3773,9 @@
       state.activeContractMeta={...(state.activeContractMeta||{}),portfolioReviewPending:true,portfolioReviewStatus:'AWAITING_PORTFOLIO'};
       persistMartingaleState();
     }
-    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
+    state.subscriptionId=null;state.historyRequestId=null;state.tickStreamRequestId=null;state.tickStreamSubscriptionId=null;
+    state.tickStreamRequestedReqId=null;state.tickStreamAcceptedReqId=null;
+    state.lastLiveTickIdentity=null;state.lastLiveTickMeta=null;state.lastDerivEpoch=null;
     state.derivTimeSyncRequest=null;state.derivTimeSync=null;state.derivTimeSyncSamples=[];state.lastTickAgeNoticeAt=0;
     if(!isReconnect){
       state.manualDisconnect=false;
@@ -3773,6 +3864,17 @@
           return;
         }
         if(state.contractStatusReqId!==null&&errorReqId!==undefined&&String(errorReqId)===String(state.contractStatusReqId)){
+          if(state.activeContractMeta){
+            state.activeContractMeta.proposalOpenContractResponseReqId=errorReqId;
+            state.activeContractMeta.proposalOpenContractErrorCode=errorCode||null;
+            persistMartingaleState();
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'ERRO NA CONSULTA proposal_open_contract',
+              (errorCode?errorCode+': ':'')+errorText,
+              'warn'
+            );
+          }
           state.contractStatusReqId=null;
           if(state.contractRequestTimeoutTimer){clearTimeout(state.contractRequestTimeoutTimer);state.contractRequestTimeoutTimer=null;}
           addLog('A consulta individual do estado do contrato falhou. A posição permanece protegida até uma resposta confirmada da Deriv.','warn');
@@ -3784,6 +3886,19 @@
           return;
         }
         if(isContractStreamError&&state.activeContract){
+          if(state.activeContractMeta){
+            state.activeContractMeta.proposalOpenContractResponseReqId=errorReqId??state.activeContractMeta.proposalOpenContractResponseReqId??null;
+            state.activeContractMeta.proposalOpenContractErrorCode=errorCode||null;
+            state.activeContractMeta.lastContractUpdateReqId=errorReqId??state.activeContractMeta.lastContractUpdateReqId??null;
+            state.activeContractMeta.lastContractUpdateErrorCode=errorCode||null;
+            persistMartingaleState();
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'DERIV REJEITOU proposal_open_contract',
+              (errorCode?errorCode+': ':'')+errorText,
+              'warn'
+            );
+          }
           state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;state.contractSubscribeReqId=null;
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           if(!state.activeContractMeta?.portfolioReviewPending&&!state.activeContractMeta?.settlementReviewPending){
@@ -3798,7 +3913,11 @@
         ));
         const matchesStatementError=Boolean(state.pendingBuyMeta&&errorReqId!==undefined&&String(errorReqId)===String(state.pendingBuyMeta.statementReqId));
         if(matchesProposalError){
-          const rejectedProposal={...state.pendingProposal};
+          const rejectedProposal={
+            ...state.pendingProposal,
+            proposalResponseReqId:errorReqId,
+            proposalResponseErrorCode:errorCode||null
+          };
           state.pendingProposal=null;
           releaseDerivTradeReservation();
           updateLocalTickAudit(
@@ -3809,6 +3928,8 @@
           addLog('A Deriv rejeitou a proposta correspondente. Nenhuma compra foi enviada para esse sinal.','warn');
         }
         if(matchesBuyError){
+          state.pendingBuyMeta.buyResponseReqId=errorReqId??null;
+          state.pendingBuyMeta.buyResponseErrorCode=errorCode||null;
           updateLocalTickAudit(
             state.pendingBuyMeta,'DERIV REJEITOU A COMPRA',
             (errorCode?errorCode+': ':'')+errorText,
@@ -3893,6 +4014,7 @@
         if(state.tickStreamSubscriptionId===null){
           if(!streamSubscriptionId||state.tickStreamRequestId===null||responseReqId===undefined||String(responseReqId)!==String(state.tickStreamRequestId)||!echoedCurrentSymbol)return;
           state.tickStreamSubscriptionId=streamSubscriptionId;
+          state.tickStreamAcceptedReqId=responseReqId;
           state.subscriptionId=streamSubscriptionId;
           state.tickStreamRequestId=null;
           addLog('Assinatura Deriv ticks confirmada. A partir daqui previsões executáveis usam somente eventos tick desta assinatura ao vivo.');
@@ -3988,6 +4110,28 @@
           addLog('Atualização de contrato ignorada: contract_id ausente ou diferente da posição DEMO atualmente conciliada.','warn');
           return;
         }
+        if(state.activeContractMeta&&String(state.activeContractMeta.contractId||state.activeContract)===contractId){
+          const currentMeta=state.activeContractMeta;
+          const updateSubscriptionId=data.subscription?.id??state.contractSubscriptionId;
+          let traceChanged=false;
+          if(responseReqId!==undefined&&responseReqId!==null
+            &&String(currentMeta.lastContractUpdateReqId??'')!==String(responseReqId)){
+            currentMeta.lastContractUpdateReqId=responseReqId;
+            traceChanged=true;
+          }
+          if(updateSubscriptionId
+            &&String(currentMeta.lastContractUpdateSubscriptionId||'')!==String(updateSubscriptionId)){
+            currentMeta.lastContractUpdateSubscriptionId=String(updateSubscriptionId);
+            traceChanged=true;
+          }
+          const contractDataId=data.proposal_open_contract.id;
+          if(contractDataId
+            &&String(currentMeta.proposalOpenContractDataId||'')!==String(contractDataId)){
+            currentMeta.proposalOpenContractDataId=String(contractDataId);
+            traceChanged=true;
+          }
+          if(traceChanged)persistMartingaleState();
+        }
         const isStatusSnapshotResponse=state.contractStatusReqId!==null&&responseReqId!==undefined&&String(responseReqId)===String(state.contractStatusReqId);
         if(isStatusSnapshotResponse){
           state.contractStatusReqId=null;
@@ -4004,6 +4148,19 @@
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           state.contractSubscriptionId=data.subscription.id;
           state.contractSubscribedForId=contractId;
+          if(state.activeContractMeta&&String(state.activeContractMeta.contractId||state.activeContract)===contractId){
+            state.activeContractMeta.proposalOpenContractResponseReqId=responseReqId;
+            state.activeContractMeta.proposalOpenContractSubscriptionId=String(data.subscription.id);
+            const contractDataId=data.proposal_open_contract?.id;
+            if(contractDataId)state.activeContractMeta.proposalOpenContractDataId=String(contractDataId);
+            persistMartingaleState();
+            updateLocalTickAudit(
+              state.activeContractMeta,
+              'ACOMPANHAMENTO INICIADO',
+              'proposal_open_contract req_id '+String(responseReqId)+' · subscription_id '+String(data.subscription.id),
+              'info'
+            );
+          }
           resetContractSubscriptionRetry(contractId);
           resetDerivRateLimitBackoff();
         }
@@ -4197,16 +4354,16 @@
     return await apiPost('/api/runner/control',{...credentials,action});
   }
   const RUNNER_PURCHASE_EVENT_TYPES=new Set([
-    'TICK_AUDIT','ENTRY_SKIPPED','PROPOSAL_SUBMITTED','PROPOSAL_DELAYED',
-    'PROPOSAL_REJECTED','PROPOSAL_UNCONFIRMED','TRADE_OPENED',
-    'ENTRY_REJECTED','ENTRY_UNCONFIRMED'
+    'TICK_AUDIT','TICK_GAP','CONTRACT_STREAM_ATTACHED','CONTRACT_STREAM_ERROR','CONTRACT_TRACKING_RETRY','ENTRY_SKIPPED',
+    'PROPOSAL_SUBMITTED','PROPOSAL_DELAYED','PROPOSAL_REJECTED',
+    'PROPOSAL_UNCONFIRMED','TRADE_OPENED','ENTRY_REJECTED','ENTRY_UNCONFIRMED'
   ]);
   function appendRunnerPurchaseEvent(event){
     if(!event||!RUNNER_PURCHASE_EVENT_TYPES.has(String(event.type||'')))return;
     const details=event.details||{};
     const type=String(event.type||'');
     const logType=(
-      type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
+      type==='TICK_GAP'||type==='CONTRACT_STREAM_ERROR'||type==='CONTRACT_TRACKING_RETRY'||type==='ENTRY_SKIPPED'||type==='PROPOSAL_DELAYED'||type==='PROPOSAL_REJECTED'
       ||type==='PROPOSAL_UNCONFIRMED'||type==='ENTRY_REJECTED'||type==='ENTRY_UNCONFIRMED'
       ||(type==='TICK_AUDIT'&&details.status==='NÃO OPERADO')
     )?'warn':'info';
@@ -4220,6 +4377,33 @@
     if(details.active_contracts!==undefined)metadata.push('contratos abertos '+details.active_contracts);
     if(details.pending_buys!==undefined)metadata.push('compras pendentes '+details.pending_buys);
     if(details.error_code)metadata.push('código Deriv '+details.error_code);
+    const traceLabels=[
+      ['tick_identity','tick ID'],
+      ['tick_stream_req_id','ticks req_id'],
+      ['tick_stream_subscription_id','ticks subscription_id'],
+      ['forecast_id','forecast_id'],
+      ['proposal_req_id','proposal req_id'],
+      ['proposal_response_req_id','proposal response req_id'],
+      ['proposal_id','proposal.id'],
+      ['proposal_spot_time','spot_time'],
+      ['buy_req_id','buy req_id'],
+      ['buy_response_req_id','buy response req_id'],
+      ['contract_id','contract_id'],
+      ['proposal_open_contract_req_id','proposal_open_contract req_id'],
+      ['proposal_open_contract_response_req_id','proposal_open_contract response req_id'],
+      ['proposal_open_contract_subscription_id','proposal_open_contract subscription_id'],
+      ['proposal_open_contract_data_id','proposal_open_contract.id'],
+      ['proposal_open_contract_last_update_req_id','última atualização req_id'],
+      ['proposal_open_contract_last_update_subscription_id','última atualização subscription_id'],
+      ['proposal_open_contract_last_update_error_code','erro última atualização'],
+      ['missing_expected_tick_count','janelas sem tick'],
+      ['missing_expected_epochs','epochs esperados não recebidos'],
+      ['actual_interval_ms','intervalo observado ms']
+    ];
+    for(const [key,label] of traceLabels){
+      const value=details[key];
+      if(value!==null&&value!==undefined&&value!=='')metadata.push(label+' '+String(value));
+    }
     const message=String(event.message||'Notificação de execução')+(metadata.length?' · '+metadata.join(' · '):'');
     addPurchaseLog(
       message,
@@ -4823,6 +5007,8 @@
     const proposalLatencyMs=Number.isFinite(Number(pending.proposalSentAtMonotonic))
       ?Math.max(0,performance.now()-Number(pending.proposalSentAtMonotonic)):null;
     pending.proposalLatencyMs=proposalLatencyMs;
+    pending.proposalResponseReqId=responseReqId;
+    pending.proposalId=p.id?String(p.id):null;
     updateLocalTickAudit(
       pending,
       'COTAÇÃO RECEBIDA',
@@ -4857,6 +5043,14 @@
       return;
     }
     const proposalMatchesPrediction=proposalSpotEpoch===positiveDerivEpoch(pending.derivEpoch);
+    pending.proposalSpotEpoch=proposalSpotEpoch;
+    updateLocalTickAudit(
+      pending,
+      'COTAÇÃO IDENTIFICADA',
+      'proposal.id '+String(p.id)+' · spot_time '+String(proposalSpotEpoch),
+      'info',
+      {timing:{proposal_latency_ms:proposalLatencyMs}}
+    );
     if(!proposalMatchesPrediction){
       releaseDerivTradeReservation();
       updateLocalTickAudit(
@@ -4988,6 +5182,10 @@
       pauseBot('A Deriv enviou uma confirmação buy sem uma tentativa correspondente registrada. Verifique o extrato antes de continuar.');
       addLog('Confirmação buy sem tentativa pendente correspondente ignorada; contrato '+(rawContractId||'sem ID')+'.','warn');
       return;
+    }
+    if(pendingBuy){
+      pendingBuy.buyResponseReqId=responseReqId??null;
+      if(rawContractId)pendingBuy.contractId=rawContractId;
     }
     if(!buy?.contract_id){
       if(pendingBuy){

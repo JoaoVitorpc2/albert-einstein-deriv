@@ -145,6 +145,10 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # Os resultados liquidados continuam sendo consultados separadamente.
 RUNNER_PURCHASE_EVENT_TYPES = {
     "TICK_AUDIT",
+    "TICK_GAP",
+    "CONTRACT_STREAM_ATTACHED",
+    "CONTRACT_STREAM_ERROR",
+    "CONTRACT_TRACKING_RETRY",
     "ENTRY_SKIPPED",
     "PROPOSAL_SUBMITTED",
     "PROPOSAL_DELAYED",
