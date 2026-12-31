@@ -1723,6 +1723,7 @@ class DemoRunner:
         state = self.session["state"]
         remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
         if remaining_buy_interval_ms > 0:
+            state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
             self.record_event(
                 "ENTRY_SKIPPED",
                 "Entrada não iniciada: intervalo mínimo de 1.700 ms entre compras da Deriv ainda não concluído.",
