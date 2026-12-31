@@ -3162,7 +3162,7 @@
         const serverLabel=Number.isFinite(serverMs)?serverMs.toFixed(1)+' ms':'—';
         $('neuralLatency').textContent='Tick #'+seq+' · intervalo Deriv '+cadenceWindowLabel
           +' · previsão pronta '+readyLagLabel+' ('+cadenceState+')'
-          +' · servidor '+serverLabel+' · ida/volta '+roundTripMs.toFixed(0)+' ms · fila '+queueDepth;
+          +' · servidor '+serverLabel+' · ida/volta '+roundTripMs.toFixed(0)+' ms · fila pendente: '+queueDepth;
         const forecastTickClock={
           ...(result.tick_clock||tickClock),
           neural_queue_delay_ms:neuralQueueDelayMs,
