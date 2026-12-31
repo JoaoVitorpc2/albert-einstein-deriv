@@ -278,7 +278,7 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("state.log=[];", self.html)
         self.assertNotIn("albertEinsteinRunnerEventSeq:", self.html)
         self.assertIn("applyNeuralSnapshot(payload.neural_sync)", self.html)
-        self.assertIn("setInterval(()=>pollServerRunner(false),5000)", self.html)
+        self.assertIn("setInterval(()=>pollServerRunner(false),4000)", self.html)
 
     def test_received_tick_audit_uses_identity_until_neural_sequence_is_known(self):
         audit = self.html[self.html.index("function updateLocalTickAudit("):self.html.index("function tradeResultsStorageKey(")]
