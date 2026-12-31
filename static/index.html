@@ -1220,6 +1220,14 @@
     if(signal.votesEven!==undefined||signal.votesOdd!==undefined){
       parts.push('votos PAR/ÍMPAR '+Number(signal.votesEven||0)+'/6 · '+Number(signal.votesOdd||0)+'/6');
     }
+    if(signal.forecastId)parts.push('forecast_id '+String(signal.forecastId));
+    if(signal.proposalReqId!==undefined&&signal.proposalReqId!==null)parts.push('proposal req_id '+String(signal.proposalReqId));
+    if(signal.proposalId)parts.push('proposal.id '+String(signal.proposalId));
+    if(signal.proposalSpotEpoch!==undefined&&signal.proposalSpotEpoch!==null)parts.push('spot_time '+String(signal.proposalSpotEpoch));
+    if(signal.buyReqId!==undefined&&signal.buyReqId!==null)parts.push('buy req_id '+String(signal.buyReqId));
+    if(signal.buyResponseReqId!==undefined&&signal.buyResponseReqId!==null)parts.push('buy response req_id '+String(signal.buyResponseReqId));
+    if(signal.contractId)parts.push('contract_id '+String(signal.contractId));
+    if(signal.contractSubscriptionId)parts.push('subscription.id '+String(signal.contractSubscriptionId));
     parts.push(status);
     if(reason)parts.push(reason);
     const sourceTiming=signal.timing&&typeof signal.timing==='object'?signal.timing:
@@ -3508,11 +3516,23 @@
     }
     const tickIdentity=state.symbol+':'+String(tickEpoch);
     if(tickIdentity===state.lastLiveTickIdentity)return;
+    const previousDerivEpoch=Number.isSafeInteger(state.lastDerivEpoch)?state.lastDerivEpoch:null;
+    const observedIntervalMs=previousDerivEpoch!==null?(tickEpoch-previousDerivEpoch)*1000:null;
     const tickAuditSignal={
       derivTickId:tickIdentity,derivEpoch:tickEpoch,digit,
-      derivTickIntervalMs:state.lastDerivEpoch!==null?(tickEpoch-state.lastDerivEpoch)*1000:null,
+      derivTickIntervalMs:observedIntervalMs,
       tickClock
     };
+    if(previousDerivEpoch!==null&&tickEpoch-previousDerivEpoch>2){
+      const missingExpectedTicks=Math.max(1,Math.floor((tickEpoch-previousDerivEpoch-1)/2));
+      updateLocalTickAudit(
+        {...tickAuditSignal,seq:state.neuralSeq},
+        'FALHA DE CADÊNCIA',
+        'intervalo observado '+(tickEpoch-previousDerivEpoch)+' s; '+missingExpectedTicks+' tick(s) esperado(s) de 2 s ausente(s). Nenhum tick foi criado ou previsão deslocada.',
+        'warn',
+        {timing:{previous_deriv_epoch:previousDerivEpoch,current_deriv_epoch:tickEpoch,expected_interval_ms:2000,missing_expected_ticks:missingExpectedTicks}}
+      );
+    }
     updateLocalTickAudit(
       tickAuditSignal,
       'RECEBIDO',
@@ -4004,6 +4024,10 @@
           if(state.contractSubscribeRetryTimer){clearTimeout(state.contractSubscribeRetryTimer);state.contractSubscribeRetryTimer=null;}
           state.contractSubscriptionId=data.subscription.id;
           state.contractSubscribedForId=contractId;
+          if(state.activeContractMeta){
+            state.activeContractMeta.contractSubscriptionId=String(data.subscription.id);
+            state.activeContractMeta.contractSubscribeResponseReqId=responseReqId??null;
+          }
           resetContractSubscriptionRetry(contractId);
           resetDerivRateLimitBackoff();
         }
@@ -4823,6 +4847,10 @@
     const proposalLatencyMs=Number.isFinite(Number(pending.proposalSentAtMonotonic))
       ?Math.max(0,performance.now()-Number(pending.proposalSentAtMonotonic)):null;
     pending.proposalLatencyMs=proposalLatencyMs;
+    pending.proposalReqId=responseReqId;
+    pending.proposalResponseReqId=responseReqId;
+    pending.proposalId=p.id??null;
+    pending.proposalSpotEpoch=positiveDerivEpoch(p.spot_time);
     updateLocalTickAudit(
       pending,
       'COTAÇÃO RECEBIDA',
@@ -4969,6 +4997,10 @@
       addLog('Confirmação buy com passthrough divergente do forecast/tick de origem. A tentativa foi preservada como incerta e será conciliada pelo extrato.','warn');
       setTimeout(()=>reconcilePendingBuyStatement(),500);
       return;
+    }
+    if(pendingBuy){
+      pendingBuy.buyResponseReqId=responseReqId??null;
+      pendingBuy.contractId=buy?.contract_id??pendingBuy.contractId??null;
     }
     const rawContractId=buy?.contract_id?String(buy.contract_id):'';
     if(pendingBuy&&(responseReqId===undefined||responseReqId===null||String(responseReqId)!==String(pendingBuy.buyReqId))){
