@@ -301,7 +301,6 @@ class DemoRunner:
         self.last_tick_received_monotonic: float | None = None
         self.last_buy_request_monotonic: float | None = None
         self.buy_send_lock = asyncio.Lock()
-        self.trade_pipeline_lock = asyncio.Lock()
         self.contract_idle_event = asyncio.Event()
         self.contract_idle_event.set()
         self.tick_queue: asyncio.Queue | None = None
@@ -480,8 +479,12 @@ class DemoRunner:
             pending_buy_requests = {}
         state["pendingBuyRequests"] = pending_buy_requests
         state.setdefault("buyUncertain", False)
-        if pending_buy_requests:
-            # Uma reinicialização durante o ACK de buy é ambígua; nunca repetir.
+        if any(
+            isinstance(meta, dict) and (meta.get("buyReqId") or meta.get("uncertain"))
+            for meta in pending_buy_requests.values()
+        ):
+            # Only attempts with a buy req_id can represent an uncertain order.
+            # Proposal-only requests never sent a purchase and are safe to retire.
             state["buyUncertain"] = True
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
@@ -517,6 +520,36 @@ class DemoRunner:
             self.contract_idle_event.clear()
         else:
             self.contract_idle_event.set()
+
+    def _discard_superseded_unbought_proposals(self, current_seq: int) -> int:
+        """Free proposal-only slots made stale by a newer real tick."""
+        state = self.session.get("state", {}) if isinstance(self.session, dict) else {}
+        pending = state.get("pendingBuyRequests", {}) if isinstance(state, dict) else {}
+        if not isinstance(pending, dict):
+            return 0
+        removed = 0
+        for key, meta in list(pending.items()):
+            if not isinstance(meta, dict):
+                continue
+            sequence_value = finite_number(meta.get("predictionSeq"))
+            if sequence_value is None:
+                try:
+                    sequence_value = float(key)
+                except (TypeError, ValueError):
+                    continue
+            # Never discard a request once a buy req_id has been reserved or
+            # a buy is marked uncertain. Only the quote phase is replaceable.
+            if int(sequence_value) >= int(current_seq) or meta.get("buyReqId") or meta.get("uncertain"):
+                continue
+            meta["supersededByTickSeq"] = int(current_seq)
+            pending.pop(key, None)
+            forecast_key = str(meta.get("forecastId") or "")
+            if forecast_key and self.execution_meta_by_forecast.get(forecast_key) is meta:
+                self.execution_meta_by_forecast.pop(forecast_key, None)
+            removed += 1
+        if removed:
+            self._refresh_contract_idle_event()
+        return removed
 
     async def _wait_for_contract_idle(self, prediction: dict[str, Any]) -> tuple[bool, str, float | None]:
         self._refresh_contract_idle_event()
@@ -1145,7 +1178,10 @@ class DemoRunner:
         if self.tick_queue is None:
             raise RunnerError("Fila de ticks não foi inicializada.")
         while not self.shutdown_requested:
-            tick, received_at, received_monotonic, received_counter, arrival_interval_ms = await self.tick_queue.get()
+            (
+                tick, received_at, received_monotonic, received_counter,
+                arrival_interval_ms, dispatched_monotonic, queue_depth_at_enqueue,
+            ) = await self.tick_queue.get()
             try:
                 await self.handle_tick(
                     tick,
@@ -1153,6 +1189,8 @@ class DemoRunner:
                     received_monotonic=received_monotonic,
                     received_counter=received_counter,
                     arrival_interval_ms=arrival_interval_ms,
+                    dispatched_monotonic=dispatched_monotonic,
+                    queue_depth_at_enqueue=queue_depth_at_enqueue,
                 )
             finally:
                 self.tick_queue.task_done()
@@ -1479,12 +1517,16 @@ class DemoRunner:
                     queued_monotonic = finite_number(message.get("_runner_received_monotonic"))
                     received_counter = finite_number(message.get("_runner_receive_counter"))
                     arrival_interval_ms = finite_number(message.get("_runner_arrival_interval_ms"))
+                    dispatched_monotonic = time.perf_counter()
+                    queue_depth_at_enqueue = self.tick_queue.qsize()
                     self.tick_queue.put_nowait((
                         message["tick"],
                         queued_at if queued_at is not None else time.time(),
-                        queued_monotonic if queued_monotonic is not None else time.perf_counter(),
+                        queued_monotonic if queued_monotonic is not None else dispatched_monotonic,
                         int(received_counter) if received_counter is not None else self.latest_received_tick_counter,
                         arrival_interval_ms,
+                        dispatched_monotonic,
+                        queue_depth_at_enqueue,
                     ))
                 elif kind == "balance":
                     # The next independent control poll publishes the new balance;
@@ -1526,6 +1568,8 @@ class DemoRunner:
         received_monotonic: float | None = None,
         received_counter: int | None = None,
         arrival_interval_ms: float | None = None,
+        dispatched_monotonic: float | None = None,
+        queue_depth_at_enqueue: int | None = None,
     ) -> None:
         if tick.get("symbol") and tick.get("symbol") != self.session.get("symbol"):
             return
@@ -1571,7 +1615,16 @@ class DemoRunner:
             int(received_counter)
             if received_counter is not None else int(self.latest_received_tick_counter)
         )
-        queue_wait_ms = max(0.0, (time.perf_counter() - received_monotonic) * 1000.0)
+        processing_started_monotonic = time.perf_counter()
+        queue_wait_ms = max(0.0, (processing_started_monotonic - received_monotonic) * 1000.0)
+        websocket_dispatch_wait_ms = (
+            max(0.0, (dispatched_monotonic - received_monotonic) * 1000.0)
+            if dispatched_monotonic is not None else None
+        )
+        processor_queue_wait_ms = (
+            max(0.0, (processing_started_monotonic - dispatched_monotonic) * 1000.0)
+            if dispatched_monotonic is not None else None
+        )
         self.last_tick_at = received_at
         tick_identity = (
             tick_id or f"{self.session['symbol']}:{deriv_epoch}"
@@ -1609,6 +1662,9 @@ class DemoRunner:
             self.last_deriv_tick_id = tick_id
 
         self.seq += 1
+        # A successor real tick makes all older proposal-only attempts stale.
+        # Free those capacity slots immediately; buyReqId/uncertain entries stay.
+        self._discard_superseded_unbought_proposals(self.seq)
         api_started = time.perf_counter()
         neural_payload = {
             "client_id": self.session["client_id"],
@@ -1624,6 +1680,9 @@ class DemoRunner:
             "worker_tick_interval_ms": tick_interval_ms,
             "worker_queue_wait_ms": queue_wait_ms,
             "worker_arrival_interval_ms": arrival_interval_ms,
+            "worker_websocket_dispatch_wait_ms": websocket_dispatch_wait_ms,
+            "worker_processor_queue_wait_ms": processor_queue_wait_ms,
+            "worker_queue_depth_at_enqueue": queue_depth_at_enqueue,
         }
         try:
             result = None
@@ -1682,6 +1741,15 @@ class DemoRunner:
                 timing={
                     "queue_wait_ms": round(queue_wait_ms, 2),
                     "worker_arrival_interval_ms": arrival_interval_ms,
+                    "websocket_dispatch_wait_ms": (
+                        round(websocket_dispatch_wait_ms, 2)
+                        if websocket_dispatch_wait_ms is not None else None
+                    ),
+                    "processor_queue_wait_ms": (
+                        round(processor_queue_wait_ms, 2)
+                        if processor_queue_wait_ms is not None else None
+                    ),
+                    "queue_depth_at_enqueue": queue_depth_at_enqueue,
                     "worker_to_server_ms": round(
                         max(0.0, (time.time() - received_at) * 1000.0), 2
                     ),
@@ -1723,6 +1791,15 @@ class DemoRunner:
                 timing={
                     "queue_wait_ms": round(queue_wait_ms, 2),
                     "worker_arrival_interval_ms": arrival_interval_ms,
+                    "websocket_dispatch_wait_ms": (
+                        round(websocket_dispatch_wait_ms, 2)
+                        if websocket_dispatch_wait_ms is not None else None
+                    ),
+                    "processor_queue_wait_ms": (
+                        round(processor_queue_wait_ms, 2)
+                        if processor_queue_wait_ms is not None else None
+                    ),
+                    "queue_depth_at_enqueue": queue_depth_at_enqueue,
                     "worker_processing_ms": round((time.perf_counter() - received_monotonic) * 1000.0, 2),
                 },
             )
@@ -1730,6 +1807,7 @@ class DemoRunner:
             return
         api_round_trip_ms = (time.perf_counter() - api_started) * 1000.0
         prediction_ready_at = time.time()
+        prediction_ready_monotonic = time.perf_counter()
         server_timing = result.get("tick_timing") if isinstance(result.get("tick_timing"), dict) else {}
         forecast_record = result.get("new_forecast") if isinstance(result.get("new_forecast"), dict) else {}
         forecast_id_value = forecast_record.get("forecast_id")
@@ -1749,7 +1827,16 @@ class DemoRunner:
             ),
             "cadence_status": "GAP_OBSERVED" if cadence_gap else "NO_GAP_DETECTED",
             "worker_arrival_interval_ms": round(arrival_interval_ms, 2) if arrival_interval_ms is not None else None,
+            "websocket_dispatch_wait_ms": (
+                round(websocket_dispatch_wait_ms, 2)
+                if websocket_dispatch_wait_ms is not None else None
+            ),
+            "processor_queue_wait_ms": (
+                round(processor_queue_wait_ms, 2)
+                if processor_queue_wait_ms is not None else None
+            ),
             "queue_wait_ms": round(queue_wait_ms, 2),
+            "queue_depth_at_enqueue": queue_depth_at_enqueue,
             "queue_depth_at_processing": self.tick_queue.qsize() if self.tick_queue is not None else 0,
             "received_counter": received_counter,
             "api_round_trip_ms": round(api_round_trip_ms, 2),
@@ -1763,6 +1850,7 @@ class DemoRunner:
             "tick_received_monotonic_ms": round(received_monotonic * 1000.0, 3),
             "tick_received_monotonic_source": "time.perf_counter",
             "prediction_ready_at": prediction_ready_at,
+            "prediction_ready_monotonic_ms": round(prediction_ready_monotonic * 1000.0, 3),
             "worker_processing_ms": worker_processing_ms,
         }
         worker_state = self.session.setdefault("state", self.state_defaults())
@@ -1806,6 +1894,7 @@ class DemoRunner:
             "tradeBlockReason": str(result.get("trade_block_reason", ""))[:180],
             "receiveCounter": received_counter,
             "tickReceivedMonotonic": received_monotonic,
+            "predictionReadyMonotonic": prediction_ready_monotonic,
             "tickIntervalMs": tick_interval_ms,
             "timing": telemetry,
         }
@@ -1975,16 +2064,55 @@ class DemoRunner:
         return True
 
     async def maybe_trade(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
-        """Serialize a complete tick-bound proposal/buy flow."""
-        lock = getattr(self, "trade_pipeline_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            self.trade_pipeline_lock = lock
-        async with lock:
-            await self._maybe_trade_serial(result, prediction)
+        """Wait for the prior contract outside the buy lock, then process this tick."""
+        contract_idle_result = None
+        forecast = result.get("new_forecast") if isinstance(result, dict) else None
+        forecast_id = str(forecast.get("forecast_id") or "") if isinstance(forecast, dict) else ""
+        prediction_seq = int(prediction.get("seq", 0) or 0)
+        should_wait_for_contract = (
+            isinstance(result, dict)
+            and result.get("cadence_valid") is True
+            and bool(forecast_id)
+            and forecast_id == str(prediction.get("forecastId") or "")
+            and prediction_seq > 0
+            and prediction.get("decision") in ("EVEN", "ODD")
+            and self.desired_state == "RUNNING"
+            and not self.settlement_retry_contracts
+        )
+        if should_wait_for_contract:
+            contract_idle_started = time.perf_counter()
+            idle, idle_reason, idle_age_ms = await self._wait_for_contract_idle(prediction)
+            contract_idle_wait_ms = max(
+                0.0, (time.perf_counter() - contract_idle_started) * 1000.0
+            )
+            contract_idle_result = (
+                idle, idle_reason, idle_age_ms, contract_idle_wait_ms
+            )
 
-    async def _maybe_trade_serial(self, result: dict[str, Any], prediction: dict[str, Any]) -> None:
+        # Proposal requests are correlated independently by req_id/forecast_id.
+        # Do not hold a global lock while waiting for Deriv: a slow quote for an
+        # older tick must not stall the proposal pipeline for a newer real tick.
+        # buy_send_lock is retained for the final one-at-a-time purchase gate.
+        await self._maybe_trade_for_tick(
+            result,
+            prediction,
+            contract_idle_result=contract_idle_result,
+        )
+
+    async def _maybe_trade_for_tick(
+        self,
+        result: dict[str, Any],
+        prediction: dict[str, Any],
+        *,
+        contract_idle_result: tuple[bool, str, float | None, float] | None = None,
+    ) -> None:
         """Buy only while the proposal and latest live tick match the prediction."""
+        trade_started_monotonic = time.perf_counter()
+        prediction_ready_monotonic = finite_number(prediction.get("predictionReadyMonotonic"))
+        prediction_to_trade_start_ms = (
+            max(0.0, (trade_started_monotonic - prediction_ready_monotonic) * 1000.0)
+            if prediction_ready_monotonic is not None else None
+        )
         prediction_seq = int(prediction.get("seq", 0) or 0)
         prediction_epoch = finite_number(prediction.get("derivEpoch"))
         forecast = result.get("new_forecast") if isinstance(result, dict) else None
@@ -2034,7 +2162,43 @@ class DemoRunner:
                 event_at=prediction_epoch,
             )
             return
-        idle, idle_reason, idle_age_ms = await self._wait_for_contract_idle(prediction)
+        if contract_idle_result is None:
+            # This can occur only when the state changed between the cheap
+            # pre-wait validation and lock acquisition. Never block here while
+            # holding the pipeline lock; take a fail-closed instant snapshot.
+            self._refresh_contract_idle_event()
+            idle = (
+                not self.active_contracts
+                and not self.settling_contracts
+                and not self.settlement_retry_contracts
+            )
+            idle_reason = (
+                "settlement_persistence_pending"
+                if self.settlement_retry_contracts
+                else "prior_contract_still_open" if not idle else "ready"
+            )
+            idle_age_ms = None
+            contract_idle_wait_ms = 0.0
+        else:
+            idle, idle_reason, idle_age_ms, contract_idle_wait_ms = contract_idle_result
+
+        # Another task may have opened a contract while this forecast waited
+        # outside the lock. Recheck inside the lock to prevent overlapping buys.
+        self._refresh_contract_idle_event()
+        if self.settlement_retry_contracts:
+            idle = False
+            idle_reason = "settlement_persistence_pending"
+        elif self.active_contracts or self.settling_contracts:
+            idle = False
+            idle_reason = "prior_contract_still_open"
+
+        trade_timing = dict(
+            prediction.get("timing")
+            if isinstance(prediction.get("timing"), dict) else {}
+        )
+        if prediction_to_trade_start_ms is not None:
+            trade_timing["prediction_to_trade_start_ms"] = round(prediction_to_trade_start_ms, 2)
+        trade_timing["contract_idle_wait_ms"] = round(contract_idle_wait_ms, 2)
         if not idle:
             state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
             self.record_event(
@@ -2044,6 +2208,8 @@ class DemoRunner:
                 forecast_id=prediction.get("forecastId"),
                 reason_code=idle_reason,
                 signal_age_ms=idle_age_ms,
+                contract_idle_wait_ms=round(contract_idle_wait_ms, 2),
+                timing=trade_timing,
                 event_at=prediction_epoch,
             )
             return
@@ -2099,6 +2265,7 @@ class DemoRunner:
         if not isinstance(pending_requests, dict):
             pending_requests = {}
             state["pendingBuyRequests"] = pending_requests
+        self._discard_superseded_unbought_proposals(prediction_seq)
         if prediction_seq <= int(state.get("lastTradeSeq", -100000)):
             self.record_event(
                 "ENTRY_SKIPPED",
@@ -2218,7 +2385,7 @@ class DemoRunner:
             "predictionEpoch": prediction_epoch,
             "derivTickId": result.get("deriv_tick_id"),
             "tickIntervalMs": result.get("cadence_interval_ms"),
-            "timing": prediction.get("timing") if isinstance(prediction.get("timing"), dict) else {},
+            "timing": trade_timing,
         }
         # O registro pendente é uma cópia inicial, mas passa a ser a referência
         # única para a tentativa; req_ids e IDs de resposta são gravados nela.
@@ -2356,6 +2523,7 @@ class DemoRunner:
                 "passthrough": trade_correlation,
                 "req_id": proposal_req_id,
             }, timeout=8.0)
+            proposal_response_monotonic = time.perf_counter()
             meta["proposalResponseReqId"] = proposed.get("req_id") or proposal_req_id
             proposal_echo = proposed.get("echo_req", {}).get("passthrough") if isinstance(proposed.get("echo_req"), dict) else None
             if isinstance(proposal_echo, dict) and any(
@@ -2368,6 +2536,7 @@ class DemoRunner:
             ask_price = finite_number(proposal.get("ask_price")) if isinstance(proposal, dict) else None
             proposal_latency_ms = (time.perf_counter() - proposal_started_monotonic) * 1000.0
             meta["proposalLatencyMs"] = round(proposal_latency_ms, 2)
+            meta["timing"]["proposal_request_ms"] = round(proposal_latency_ms, 2)
             if not proposal_id or proposal_spot_time is None or ask_price is None or ask_price <= 0:
                 raise RunnerError("A Deriv retornou proposta sem id, spot_time ou ask_price válido.")
             meta["proposalId"] = str(proposal_id)
@@ -2405,11 +2574,90 @@ class DemoRunner:
                     latest_deriv_epoch=self.last_deriv_epoch,
                     latest_receive_counter=self.latest_received_tick_counter,
                     expected_receive_counter=prediction.get("receiveCounter"),
+                    superseded_by_seq=meta.get("supersededByTickSeq"),
                     event_at=prediction_epoch,
                 )
                 await self.update(self.runtime_status())
                 return
+            buy_send_lock_wait_started = time.perf_counter()
             async with self.buy_send_lock:
+                buy_send_lock_wait_ms = max(
+                    0.0, (time.perf_counter() - buy_send_lock_wait_started) * 1000.0
+                )
+                meta["timing"]["buy_send_lock_wait_ms"] = round(buy_send_lock_wait_ms, 2)
+
+                # A different tick may have arrived while this proposal was
+                # waiting for Deriv or for the final buy lock. Revalidate at
+                # the last possible point before sending the purchase.
+                buy_signal_current, buy_signal_reason, buy_signal_age_ms, buy_window_ms = signal_currentness()
+                if not buy_signal_current:
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: " + (
+                            "um tick sucessor chegou antes do envio do buy."
+                            if buy_signal_reason == "tick_superseded_before_proposal"
+                            else "a janela de execução do tick expirou antes do envio do buy."
+                        ),
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code=(
+                            "tick_superseded_at_buy_lock"
+                            if buy_signal_reason == "tick_superseded_before_proposal"
+                            else "tick_expired_at_buy_lock"
+                            if buy_signal_reason == "tick_expired_before_proposal"
+                            else buy_signal_reason
+                        ),
+                        proposal_id=str(proposal_id),
+                        proposal_spot_time=proposal_spot_time,
+                        signal_age_ms=round(buy_signal_age_ms, 2) if buy_signal_age_ms is not None else None,
+                        execution_window_ms=buy_window_ms,
+                        latest_deriv_epoch=self.last_deriv_epoch,
+                        latest_receive_counter=self.latest_received_tick_counter,
+                        expected_receive_counter=prediction.get("receiveCounter"),
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
+                self._refresh_contract_idle_event()
+                if (
+                    self.active_contracts
+                    or self.settling_contracts
+                    or self.settlement_retry_contracts
+                    or state.get("buyUncertain")
+                ):
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: outra posição ou uma confirmação financeira ainda está protegida.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="contract_or_buy_guard_at_buy_lock",
+                        active_contracts=len(self.active_contracts),
+                        settling_contracts=len(self.settling_contracts),
+                        pending_buy_uncertain=bool(state.get("buyUncertain")),
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
+                if self.desired_state != "RUNNING" or not bool(self.settings().get("enabled", True)):
+                    pending_requests.pop(str(prediction_seq), None)
+                    self.record_event(
+                        "ENTRY_SKIPPED",
+                        "Proposta descartada no bloqueio final: a execução foi pausada ou desativada antes do buy.",
+                        seq=prediction_seq,
+                        forecast_id=meta.get("forecastId"),
+                        reason_code="automation_paused_at_buy_lock",
+                        timing=meta.get("timing"),
+                        event_at=prediction_epoch,
+                    )
+                    await self.update(self.runtime_status())
+                    return
+
                 remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
                 if remaining_buy_interval_ms > 0:
                     pending_requests.pop(str(prediction_seq), None)
@@ -2427,6 +2675,18 @@ class DemoRunner:
                     await self.update(self.runtime_status())
                     return
                 buy_started_monotonic = time.perf_counter()
+                meta["timing"]["proposal_response_to_buy_send_ms"] = round(
+                    max(0.0, (buy_started_monotonic - proposal_response_monotonic) * 1000.0), 2
+                )
+                received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
+                if received_monotonic_value is not None:
+                    meta["timing"]["tick_received_to_buy_send_ms"] = round(
+                        max(0.0, (buy_started_monotonic - received_monotonic_value) * 1000.0), 2
+                    )
+                if prediction_ready_monotonic is not None:
+                    meta["timing"]["prediction_ready_to_buy_send_ms"] = round(
+                        max(0.0, (buy_started_monotonic - prediction_ready_monotonic) * 1000.0), 2
+                    )
                 buy_req_id = self._next_deriv_request_id()
                 meta["buyReqId"] = buy_req_id
                 state["lastBuyRequestAtMs"] = int(time.time() * 1000.0)
@@ -2439,14 +2699,25 @@ class DemoRunner:
                     "req_id": buy_req_id,
                 }, timeout=8.0)
                 meta["buyResponseReqId"] = purchased.get("req_id") or buy_req_id
+                meta["buyLatencyMs"] = round(
+                    max(0.0, (time.perf_counter() - buy_started_monotonic) * 1000.0), 2
+                )
+                meta["timing"]["buy_request_ms"] = meta["buyLatencyMs"]
                 response_buy = purchased.get("buy")
                 if isinstance(response_buy, dict) and response_buy.get("contract_id"):
                     meta["contractId"] = str(response_buy["contract_id"])
         except DerivRequestError as exc:
             if phase == "proposal":
+                proposal_failed_ms = max(0.0, (time.perf_counter() - proposal_started_monotonic) * 1000.0)
+                meta["proposalLatencyMs"] = round(proposal_failed_ms, 2)
+                meta["timing"]["proposal_request_ms"] = round(proposal_failed_ms, 2)
                 meta["proposalResponseReqId"] = exc.req_id or meta.get("proposalReqId")
                 meta["proposalResponseErrorCode"] = exc.code
             else:
+                if buy_started_monotonic is not None:
+                    buy_failed_ms = max(0.0, (time.perf_counter() - buy_started_monotonic) * 1000.0)
+                    meta["buyLatencyMs"] = round(buy_failed_ms, 2)
+                    meta["timing"]["buy_request_ms"] = round(buy_failed_ms, 2)
                 meta["buyResponseReqId"] = exc.req_id or meta.get("buyReqId")
                 meta["buyResponseErrorCode"] = exc.code
             pending_requests.pop(str(prediction_seq), None)
@@ -2490,6 +2761,9 @@ class DemoRunner:
             return
         except Exception as exc:
             if not buy_sent:
+                proposal_failed_ms = max(0.0, (time.perf_counter() - proposal_started_monotonic) * 1000.0)
+                meta["proposalLatencyMs"] = round(proposal_failed_ms, 2)
+                meta["timing"]["proposal_request_ms"] = round(proposal_failed_ms, 2)
                 if isinstance(exc, DerivRequestTimeout):
                     meta["proposalTimeoutReqId"] = exc.req_id
                 # Falha/timeout da cotação não envia contrato: não classificar
@@ -2516,6 +2790,10 @@ class DemoRunner:
                 return
             if isinstance(exc, DerivRequestTimeout):
                 meta["buyTimeoutReqId"] = exc.req_id
+            if buy_started_monotonic is not None:
+                buy_failed_ms = max(0.0, (time.perf_counter() - buy_started_monotonic) * 1000.0)
+                meta["buyLatencyMs"] = round(buy_failed_ms, 2)
+                meta["timing"]["buy_request_ms"] = round(buy_failed_ms, 2)
             pending_meta = pending_requests.get(str(prediction_seq))
             if isinstance(pending_meta, dict):
                 pending_meta["uncertain"] = True
@@ -2706,6 +2984,7 @@ class DemoRunner:
 
         try:
             # Sempre criar a assinatura correta, separada da resposta de buy.
+            contract_subscribe_started_monotonic = time.perf_counter()
             proposal_open_contract_req_id = self._next_deriv_request_id()
             meta["proposalOpenContractReqId"] = proposal_open_contract_req_id
             subscription_response = await self.connection.request({
@@ -2717,7 +2996,15 @@ class DemoRunner:
             meta["proposalOpenContractResponseReqId"] = (
                 subscription_response.get("req_id") or proposal_open_contract_req_id
             )
+            meta["contractSubscribeLatencyMs"] = round(
+                max(0.0, (time.perf_counter() - contract_subscribe_started_monotonic) * 1000.0), 2
+            )
+            meta["timing"]["contract_subscribe_request_ms"] = meta["contractSubscribeLatencyMs"]
         except Exception as exc:
+            meta["contractSubscribeLatencyMs"] = round(
+                max(0.0, (time.perf_counter() - contract_subscribe_started_monotonic) * 1000.0), 2
+            )
+            meta["timing"]["contract_subscribe_request_ms"] = meta["contractSubscribeLatencyMs"]
             if isinstance(exc, DerivRequestError):
                 meta["proposalOpenContractResponseReqId"] = exc.req_id or meta.get("proposalOpenContractReqId")
                 meta["proposalOpenContractErrorCode"] = exc.code
@@ -2730,6 +3017,7 @@ class DemoRunner:
                 forecast_id=meta.get("forecastId"),
                 contract_id=contract_id,
                 error=str(exc)[:160],
+                timing=meta.get("timing"),
                 event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
             )
             current_status = self.runtime_status()
@@ -2758,6 +3046,7 @@ class DemoRunner:
                 proposal_open_contract_response_req_id=meta.get("proposalOpenContractResponseReqId"),
                 proposal_open_contract_subscription_id=meta.get("proposalOpenContractSubscriptionId"),
                 proposal_open_contract_data_id=meta.get("proposalOpenContractDataId"),
+                timing=meta.get("timing"),
                 event_at=purchase_epoch if purchase_epoch is not None else prediction_epoch,
             )
             self._schedule_contract_watchdog(contract_id)

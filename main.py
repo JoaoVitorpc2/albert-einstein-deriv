@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import ipaddress
 import hmac
 import json
 import secrets
@@ -42,7 +43,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
@@ -317,6 +318,9 @@ class NeuralTickRequest(NeuralBase):
     neural_queue_delay_ms: float | None = Field(default=None, ge=0)
     worker_queue_wait_ms: float | None = Field(default=None, ge=0)
     worker_arrival_interval_ms: float | None = Field(default=None, ge=0)
+    worker_websocket_dispatch_wait_ms: float | None = Field(default=None, ge=0)
+    worker_processor_queue_wait_ms: float | None = Field(default=None, ge=0)
+    worker_queue_depth_at_enqueue: int | None = Field(default=None, ge=0)
 
     @field_validator("digit")
     @classmethod
@@ -1383,7 +1387,13 @@ class NeuralSession:
             f"|a{int(context.get('autocorrelation_lag1_bucket', 5) or 0)}"
         )
 
-    def seed(self, digits: list[int]) -> dict[str, Any]:
+    def seed(
+        self,
+        digits: list[int],
+        *,
+        prepared_time_machine: dict[str, Any] | None = None,
+        prepared_trainer: "NeuralSession | None" = None,
+    ) -> dict[str, Any]:
         """Carrega o historico e executa replay cronologico sem olhar o futuro."""
         had_previous_state = bool(self.ensemble_n or self.council.n or any(m.n for m in self.models.values()) or self.last_response)
         interrupted_forecast_id = self.ensemble_pending.get("forecast_id") if self.ensemble_pending else None
@@ -1396,14 +1406,29 @@ class NeuralSession:
         # recuperação e não melhora os pesos ativos; reutilize o relatório salvo.
         replay_started = time.perf_counter()
         cached_tm = self.time_machine_report
+        replay_elapsed_ms: float | None = None
         if had_previous_state and isinstance(cached_tm, dict):
             tm = dict(cached_tm)
             tm["replay_skipped_on_restore"] = True
             tm["reused_cached_report"] = True
+        elif isinstance(prepared_time_machine, dict):
+            tm = dict(prepared_time_machine)
+            tm["replay_skipped_on_restore"] = False
+            tm["reused_cached_report"] = False
+            replay_elapsed_ms = (
+                float(tm["elapsed_ms"])
+                if _is_finite_number(tm.get("elapsed_ms")) else None
+            )
+            if not had_previous_state and prepared_trainer is not None:
+                self._adopt_initial_training(prepared_trainer, clean_digits)
         else:
             tm = self._run_time_machine(clean_digits, adopt=not had_previous_state)
             tm["replay_skipped_on_restore"] = False
             tm["reused_cached_report"] = False
+            replay_elapsed_ms = (
+                float(tm["elapsed_ms"])
+                if _is_finite_number(tm.get("elapsed_ms")) else None
+            )
         tm["validates_active_model"] = bool(
             not had_previous_state and tm.get("adopted_as_initial_training")
         )
@@ -1454,8 +1479,57 @@ class NeuralSession:
             "digit_statistician": self.digit_statistician_report,
             "interrupted_forecast_id": interrupted_forecast_id,
             "time_machine": tm,
-            "training_ms": round((time.perf_counter() - replay_started) * 1000.0, 2),
+            "training_ms": round(
+                replay_elapsed_ms
+                if replay_elapsed_ms is not None
+                else (time.perf_counter() - replay_started) * 1000.0,
+                2,
+            ),
         }
+
+    def _adopt_initial_training(
+        self, source: "NeuralSession", full_history: list[int]
+    ) -> None:
+        """Copia atomicamente o modelo walk-forward preparado fora do lock global."""
+        self.history = deque(full_history, maxlen=MAX_TICKS_PER_SEED)
+        self.models = source.models
+        self.shadow_models = source.shadow_models
+        self.council = source.council
+        self.contextual_bandit = source.contextual_bandit
+        self.auditor = source.auditor
+        self.digit_analyst = source.digit_analyst
+        self.ensemble_n = source.ensemble_n
+        self.ensemble_correct = source.ensemble_correct
+        self.ensemble_rolling = source.ensemble_rolling
+        # O bloco OOS walk-forward é feedback prequential válido do modelo inicial.
+        if not self.ev_evidence_rows:
+            for row in self.ensemble_rolling:
+                decision = row.get("decision")
+                p_even = row.get("p_even")
+                if decision not in ("EVEN", "ODD") or row.get("actual_parity") not in ("EVEN", "ODD"):
+                    continue
+                if not _is_finite_number(p_even) or not 0.0 <= float(p_even) <= 1.0:
+                    continue
+                probability = row.get("decision_probability")
+                if not _is_finite_number(probability):
+                    probability = float(p_even) if decision == "EVEN" else 1.0 - float(p_even)
+                self.ev_evidence_rows.append({
+                    "decision": decision,
+                    "prediction": decision,
+                    "decision_probability": float(probability),
+                    "p_even": float(p_even),
+                    "actual_parity": row["actual_parity"],
+                    "brier": row.get("brier"),
+                })
+            self.ev_evidence_source = "walk_forward_prequential_seed"
+            self.ev_evidence_loaded = True
+            self.ev_evidence_revision = len(self.ev_evidence_rows)
+        self._ev_reference_cache.clear()
+        self._correlation_cache = source._correlation_cache
+        self._correlation_dirty = source._correlation_dirty
+        self._correlation_last_refresh_n = source._correlation_last_refresh_n
+        self.tick_gaps = 0
+        self.math_errors = 0
 
     def _run_time_machine(self, digits: list[int], *, adopt: bool) -> dict[str, Any]:
         started = time.perf_counter()
@@ -1602,49 +1676,7 @@ class NeuralSession:
             "reason": reason,
         }
         if adopt:
-            # Mantem todos os ticks recebidos como contexto para a proxima
-            # previsao, embora a validacao use um replay limitado para caber
-            # no alvo de latencia da inicializacao.
-            self.history = deque(full_history, maxlen=MAX_TICKS_PER_SEED)
-            self.models = shadow.models
-            self.shadow_models = shadow.shadow_models
-            self.council = shadow.council
-            self.contextual_bandit = shadow.contextual_bandit
-            self.auditor = shadow.auditor
-            self.digit_analyst = shadow.digit_analyst
-            self.ensemble_n = shadow.ensemble_n
-            self.ensemble_correct = shadow.ensemble_correct
-            self.ensemble_rolling = shadow.ensemble_rolling
-            # Em uma sessão nova sem arquivo de previsões anterior, o bloco OOS
-            # walk-forward já é feedback prequential válido do modelo inicial.
-            if not self.ev_evidence_rows:
-                for row in self.ensemble_rolling:
-                    decision = row.get("decision")
-                    p_even = row.get("p_even")
-                    if decision not in ("EVEN", "ODD") or row.get("actual_parity") not in ("EVEN", "ODD"):
-                        continue
-                    if not _is_finite_number(p_even) or not 0.0 <= float(p_even) <= 1.0:
-                        continue
-                    probability = row.get("decision_probability")
-                    if not _is_finite_number(probability):
-                        probability = float(p_even) if decision == "EVEN" else 1.0 - float(p_even)
-                    self.ev_evidence_rows.append({
-                        "decision": decision,
-                        "prediction": decision,
-                        "decision_probability": float(probability),
-                        "p_even": float(p_even),
-                        "actual_parity": row["actual_parity"],
-                        "brier": row.get("brier"),
-                    })
-                self.ev_evidence_source = "walk_forward_prequential_seed"
-                self.ev_evidence_loaded = True
-                self.ev_evidence_revision = len(self.ev_evidence_rows)
-            self._ev_reference_cache.clear()
-            self._correlation_cache = shadow._correlation_cache
-            self._correlation_dirty = shadow._correlation_dirty
-            self._correlation_last_refresh_n = shadow._correlation_last_refresh_n
-            self.tick_gaps = 0
-            self.math_errors = 0
+            self._adopt_initial_training(shadow, full_history)
         return report
 
     def _refresh_live_validation(self) -> None:
@@ -3513,6 +3545,7 @@ class NeuralRegistry:
     ) -> None:
         self.sessions: dict[tuple[str, str], NeuralSession] = {}
         self.lock = threading.RLock()
+        self.session_locks: dict[tuple[str, str], threading.RLock] = {}
         self.ticks_since_save = 0
         self.database_url = (
             os.getenv("DATABASE_URL", "").strip()
@@ -3536,6 +3569,16 @@ class NeuralRegistry:
         self.db = self._open_prediction_db()
         self._operation_feedback_hydrated: set[tuple[str, str]] = set()
         self._load()
+
+    def session_lock(self, client_id: str, symbol: str) -> threading.RLock:
+        """Lock por cliente/ativo para serializar seed, tick e mutações da mesma sessão."""
+        key = (str(client_id), str(symbol))
+        with self.lock:
+            lock = self.session_locks.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                self.session_locks[key] = lock
+            return lock
 
     def _initialise_schema(self, connection: _DatabaseAdapter) -> None:
         connection.execute("""
@@ -5121,6 +5164,226 @@ class NeuralRegistry:
 NEURAL = NeuralRegistry()
 
 
+def _diagnostic_number(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return int(value) if isinstance(value, int) else round(number, 4)
+
+
+def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
+    """Cria um relatório allowlist, sem IDs de cliente, tokens ou dados de conta."""
+    generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with registry.lock:
+        candidates = list(registry.sessions.items())
+        if not candidates:
+            persistence = registry.persistence_status()
+            return {
+                "schema_version": 1,
+                "generated_at": generated_at,
+                "source": "termux-local-api",
+                "mode": "demo-only",
+                "available": False,
+                "message": "Nenhuma sessão neural ativa foi encontrada. Abra o painel local e aguarde os primeiros ticks.",
+                "health": {
+                    "api_bind_scope": "127.0.0.1",
+                    "database_backend": persistence.get("database_backend"),
+                    "database_connected": bool(persistence.get("database_connected")),
+                    "model_state_saved": bool(persistence.get("model_state_saved")),
+                    "prediction_history_saved": bool(persistence.get("prediction_history_saved")),
+                    "durable_storage": bool(persistence.get("durable_across_redeploys")),
+                    "termux_local_storage": bool(persistence.get("termux_local_storage")),
+                    "state_load_errors": int(persistence.get("state_load_errors") or 0),
+                },
+            }
+        key, _ = max(
+            candidates,
+            key=lambda item: _diagnostic_number(getattr(item[1], "updated_at", 0)) or 0,
+        )
+        client_id, symbol = key
+        session_lock = registry.session_lock(client_id, symbol)
+
+    with session_lock, registry.lock:
+        session = registry.sessions.get(key)
+        if session is None:
+            return {
+                "schema_version": 1,
+                "generated_at": generated_at,
+                "source": "termux-local-api",
+                "mode": "demo-only",
+                "available": False,
+                "message": "A sessão mudou durante a coleta. Execute a exportação novamente.",
+            }
+
+        last = session.last_response if isinstance(session.last_response, dict) else {}
+        ensemble = last.get("ensemble") if isinstance(last.get("ensemble"), dict) else {}
+        timing = last.get("tick_timing") if isinstance(last.get("tick_timing"), dict) else {}
+        if not timing and isinstance(last.get("timing"), dict):
+            timing = last["timing"]
+
+        module_rows = []
+        saved_modules = ensemble.get("modules") if isinstance(ensemble.get("modules"), list) else []
+        if saved_modules:
+            for item in saved_modules:
+                if not isinstance(item, dict):
+                    continue
+                module_rows.append({
+                    "window": item.get("window"),
+                    "ready": bool(item.get("ready", False)),
+                    "vote": item.get("vote"),
+                    "samples": item.get("samples"),
+                    "p_even": _diagnostic_number(item.get("p_even")),
+                    "p_odd": _diagnostic_number(item.get("p_odd")),
+                    "accuracy": _diagnostic_number(item.get("accuracy")),
+                    "brier": _diagnostic_number(item.get("brier")),
+                })
+        else:
+            for window in WINDOWS:
+                model = session.models.get(window)
+                if model is None:
+                    continue
+                metrics = model.recent_metrics()
+                module_rows.append({
+                    "window": window,
+                    "ready": len(session.history) >= min(window, MIN_HISTORY_CONTEXT),
+                    "vote": None,
+                    "samples": int(model.n),
+                    "p_even": None,
+                    "p_odd": None,
+                    "accuracy": _diagnostic_number(metrics.get("accuracy")),
+                    "brier": _diagnostic_number(metrics.get("brier")),
+                })
+
+        tick_timing = {
+            name: _diagnostic_number(timing.get(name))
+            for name in (
+                "lock_wait_ms",
+                "model_ms",
+                "server_compute_ms",
+                "persistence_ms",
+                "server_total_ms",
+                "worker_to_server_ms",
+                "queue_wait_ms",
+                "worker_arrival_interval_ms",
+                "websocket_dispatch_wait_ms",
+                "processor_queue_wait_ms",
+            )
+            if _diagnostic_number(timing.get(name)) is not None
+        }
+        latest_tick = {
+            "seq": _diagnostic_number(last.get("seq")),
+            "digit": _diagnostic_number(last.get("digit")),
+            "parity": last.get("parity") if last.get("parity") in {"EVEN", "ODD"} else None,
+            "source": last.get("tick_source") if isinstance(last.get("tick_source"), str) else None,
+            "timestamp_source": last.get("timestamp_source") if isinstance(last.get("timestamp_source"), str) else None,
+            "deriv_epoch": _diagnostic_number(last.get("deriv_epoch")),
+            "cadence_valid": bool(last.get("cadence_valid")) if "cadence_valid" in last else None,
+            "cadence_interval_ms": _diagnostic_number(last.get("cadence_interval_ms")),
+            "timing": tick_timing,
+        }
+        latest_ensemble = {
+            "decision": ensemble.get("decision") if ensemble.get("decision") in {"EVEN", "ODD", "WAIT"} else "WAIT",
+            "p_even": _diagnostic_number(ensemble.get("p_even")),
+            "p_odd": _diagnostic_number(ensemble.get("p_odd")),
+            "decision_probability": _diagnostic_number(ensemble.get("decision_probability")),
+            "votes_even": int(ensemble.get("votes_even") or 0),
+            "votes_odd": int(ensemble.get("votes_odd") or 0),
+            "votes_neutral": int(ensemble.get("votes_neutral") or 0),
+            "votes_required": MAJORITY_VOTES_REQUIRED,
+            "full_ensemble": bool(ensemble.get("full_ensemble", False)),
+            "active_windows": _diagnostic_number(ensemble.get("active_windows")),
+            "eligible_for_demo_trade": bool(last.get("eligible_for_demo_trade", False)),
+            "trade_block_reason": (
+                str(last.get("trade_block_reason") or "")[:220]
+                if isinstance(last.get("trade_block_reason"), str) else ""
+            ),
+            "agents": module_rows,
+        }
+
+        forecasts, total = registry.recent_forecasts(client_id, symbol, 8)
+        safe_forecasts = []
+        for item in forecasts:
+            if not isinstance(item, dict):
+                continue
+            safe_forecasts.append({
+                "seq": _diagnostic_number(item.get("seq")),
+                "created_at": _diagnostic_number(item.get("created_at")),
+                "deriv_epoch": _diagnostic_number(item.get("deriv_epoch")),
+                "timestamp_source": item.get("timestamp_source") if isinstance(item.get("timestamp_source"), str) else None,
+                "next_tick_status": item.get("next_tick_status") if isinstance(item.get("next_tick_status"), str) else None,
+                "prediction": item.get("prediction") if item.get("prediction") in {"EVEN", "ODD", "WAIT"} else None,
+                "p_even": _diagnostic_number(item.get("p_even")),
+                "p_odd": _diagnostic_number(item.get("p_odd")),
+                "status": item.get("status") if isinstance(item.get("status"), str) else None,
+                "actual_digit": _diagnostic_number(item.get("actual_digit")),
+                "actual_parity": item.get("actual_parity") if item.get("actual_parity") in {"EVEN", "ODD"} else None,
+                "hit": item.get("hit") if isinstance(item.get("hit"), bool) else None,
+                "brier": _diagnostic_number(item.get("brier")),
+            })
+
+        persistence = registry.persistence_status()
+        return {
+            "schema_version": 1,
+            "generated_at": generated_at,
+            "source": "termux-local-api",
+            "mode": "demo-only",
+            "available": True,
+            "symbol": symbol,
+            "health": {
+                "api_bind_scope": "127.0.0.1",
+                "database_backend": persistence.get("database_backend"),
+                "database_connected": bool(persistence.get("database_connected")),
+                "model_state_saved": bool(persistence.get("model_state_saved")),
+                "prediction_history_saved": bool(persistence.get("prediction_history_saved")),
+                "durable_storage": bool(persistence.get("durable_across_redeploys")),
+                "termux_local_storage": bool(persistence.get("termux_local_storage")),
+                "state_load_errors": int(persistence.get("state_load_errors") or 0),
+                "database_error_present": bool(persistence.get("database_error")),
+                "model_state_error_present": bool(persistence.get("model_state_error")),
+                "prediction_db_error_present": bool(persistence.get("prediction_db_error")),
+            },
+            "session": {
+                "updated_at": _diagnostic_number(session.updated_at),
+                "last_seq": int(session.last_seq),
+                "history_size": len(session.history),
+                "forecast_count": int(session.ensemble_n),
+                "accuracy": _diagnostic_number(
+                    session.ensemble_correct / session.ensemble_n if session.ensemble_n else None
+                ),
+                "tick_gaps": int(session.tick_gaps),
+                "math_errors": int(session.math_errors),
+                "resync_count": int(session.resync_count),
+            },
+            "latest_tick": latest_tick,
+            "ensemble": latest_ensemble,
+            "forecast_history_total": int(total),
+            "recent_forecasts": safe_forecasts,
+            "safety": {
+                "account_mode": "DEMO_ONLY",
+                "diagnostics_only": True,
+                "can_place_trades": False,
+                "contains_deriv_credentials": False,
+                "contains_client_session_id": False,
+            },
+        }
+
+
+def _require_loopback_diagnostics_request(request: Request) -> None:
+    host = request.client.host if request.client is not None else ""
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # Permite o host sintético do Starlette TestClient, nunca um host de rede real.
+        is_loopback = host == "testclient"
+    if not is_loopback:
+        raise HTTPException(
+            status_code=403,
+            detail="Diagnóstico local disponível somente por conexão loopback.",
+        )
+
+
 # =============================================================================
 # Rotas HTTP
 # =============================================================================
@@ -5730,6 +5993,16 @@ async def health() -> JSONResponse:
     )
 
 
+@app.get("/api/local-diagnostics")
+def local_diagnostics(request: Request) -> JSONResponse:
+    """Exportação allowlist de diagnóstico, somente leitura e restrita a loopback."""
+    _require_loopback_diagnostics_request(request)
+    return JSONResponse(
+        content=_build_local_diagnostics_report(NEURAL),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
 @app.post("/api/accounts")
 async def get_demo_accounts(credentials: Credentials) -> JSONResponse:
     records = await _fetch_accounts(credentials.token, credentials.app_id)
@@ -5797,29 +6070,68 @@ async def create_demo_otp(payload: OTPRequest) -> JSONResponse:
 # o event loop que atende /api/health e as demais conexões durante um replay pesado.
 @app.post("/api/neural/seed")
 def neural_seed(payload: NeuralSeedRequest) -> JSONResponse:
-    """Inicializa ou restaura o contexto sem apagar pesos e metricas existentes."""
-    with NEURAL.lock:
-        session = NEURAL.get(payload.client_id, payload.symbol)
-        seed_info = session.seed(payload.digits)
-        if seed_info.get("interrupted_forecast_id"):
-            NEURAL._write_prediction_events(
-                payload.client_id, payload.symbol, None, None,
-                str(seed_info["interrupted_forecast_id"]), session=session,
+    """Inicializa o contexto sem bloquear o lock global durante o replay walk-forward."""
+    with NEURAL.session_lock(payload.client_id, payload.symbol):
+        # Capture only the state needed to decide whether a replay is required.
+        # Expensive replay runs on a detached session, outside NEURAL.lock.
+        with NEURAL.lock:
+            session = NEURAL.get(payload.client_id, payload.symbol)
+            had_previous_state = bool(
+                session.ensemble_n
+                or session.council.n
+                or any(model.n for model in session.models.values())
+                or session.last_response
             )
-        else:
-            NEURAL._persist_session_state(session)
-        result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
-        result.update({
-            "resumed": bool(seed_info.get("resumed")),
-            "time_machine": seed_info.get("time_machine"),
-            "training_ms": seed_info.get("training_ms"),
-            "message": (
-                "Estado neural anterior preservado; Máquina do Tempo executou uma auditoria independente do histórico."
-                if seed_info.get("resumed") else
-                "Histórico Deriv reproduzido em ordem cronológica; os agentes iniciaram o aprendizado com feedback histórico e teste separado."
-            ),
-        })
-        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+            cached_time_machine = isinstance(session.time_machine_report, dict)
+            expected_last_seq = int(session.last_seq)
+
+        prepared_time_machine: dict[str, Any] | None = None
+        prepared_trainer: NeuralSession | None = None
+        if not (had_previous_state and cached_time_machine):
+            prepared_trainer = NeuralSession(payload.client_id, payload.symbol)
+            try:
+                prepared_time_machine = prepared_trainer._run_time_machine(
+                    payload.digits, adopt=not had_previous_state
+                )
+            except (ArithmeticError, OverflowError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="A preparação walk-forward do motor neural falhou. A sessão ativa foi preservada.",
+                ) from exc
+
+        # Only the short state swap, feedback sync and persistence run under the
+        # registry lock. Same-session tick routes use this same per-session lock.
+        with NEURAL.lock:
+            session = NEURAL.get(payload.client_id, payload.symbol)
+            if int(session.last_seq) != expected_last_seq:
+                raise HTTPException(
+                    status_code=409,
+                    detail="A sessão neural mudou durante a preparação. Reenvie o histórico antes de operar.",
+                )
+            seed_info = session.seed(
+                payload.digits,
+                prepared_time_machine=prepared_time_machine,
+                prepared_trainer=prepared_trainer,
+            )
+            if seed_info.get("interrupted_forecast_id"):
+                NEURAL._write_prediction_events(
+                    payload.client_id, payload.symbol, None, None,
+                    str(seed_info["interrupted_forecast_id"]), session=session,
+                )
+            else:
+                NEURAL._persist_session_state(session)
+            result = NEURAL.snapshot(payload.client_id, payload.symbol, 30)
+            result.update({
+                "resumed": bool(seed_info.get("resumed")),
+                "time_machine": seed_info.get("time_machine"),
+                "training_ms": seed_info.get("training_ms"),
+                "message": (
+                    "Estado neural restaurado; replay diagnóstico reutilizado ou executado fora do lock global."
+                    if seed_info.get("resumed") else
+                    "Histórico Deriv reproduzido em ordem cronológica; o modelo inicial foi preparado fora do lock global."
+                ),
+            })
+            return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/neural/tick")
@@ -5873,7 +6185,7 @@ def neural_tick(
     request_started = time.perf_counter()
     request_started_wall = time.time()
     lock_started = time.perf_counter()
-    with NEURAL.lock:
+    with NEURAL.session_lock(payload.client_id, payload.symbol), NEURAL.lock:
         lock_wait_ms = (time.perf_counter() - lock_started) * 1000.0
         session = NEURAL.get(payload.client_id, payload.symbol)
         cadence_interval_ms = (
@@ -6039,6 +6351,9 @@ def neural_tick(
                 "tick_received_monotonic_source": tick_clock.get("tick_received_monotonic_source"),
                 "queue_wait_ms": payload.worker_queue_wait_ms,
                 "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
+                "websocket_dispatch_wait_ms": payload.worker_websocket_dispatch_wait_ms,
+                "processor_queue_wait_ms": payload.worker_processor_queue_wait_ms,
+                "queue_depth_at_enqueue": payload.worker_queue_depth_at_enqueue,
             }
             _broadcast_runner_stream(payload.runner_id, {
                 "type": "prediction",
@@ -6096,6 +6411,9 @@ def neural_tick(
             "clock_sync_uncertainty_ms": tick_clock.get("clock_sync_uncertainty_ms"),
             "queue_wait_ms": payload.worker_queue_wait_ms,
             "worker_arrival_interval_ms": payload.worker_arrival_interval_ms,
+            "websocket_dispatch_wait_ms": payload.worker_websocket_dispatch_wait_ms,
+            "processor_queue_wait_ms": payload.worker_processor_queue_wait_ms,
+            "queue_depth_at_enqueue": payload.worker_queue_depth_at_enqueue,
         }
 
         if payload.runner_id:
@@ -6176,7 +6494,7 @@ def neural_tick_batch(payload: NeuralTickBatchRequest) -> JSONResponse:
     lock_wait_ms = 0.0
     model_ms = 0.0
     persistence_ms = 0.0
-    with NEURAL.lock:
+    with NEURAL.session_lock(payload.client_id, payload.symbol), NEURAL.lock:
         lock_wait_ms = (time.perf_counter() - lock_started) * 1000.0
         session = NEURAL.get(payload.client_id, payload.symbol)
         result: dict[str, Any] | None = None
@@ -6348,7 +6666,7 @@ def neural_arena(payload: NeuralStateRequest) -> JSONResponse:
 
 @app.post("/api/neural/settings")
 def neural_settings(payload: NeuralSettingsRequest) -> JSONResponse:
-    with NEURAL.lock:
+    with NEURAL.session_lock(payload.client_id, payload.symbol), NEURAL.lock:
         session = NEURAL.get(payload.client_id, payload.symbol)
         session.require_brier_improvement = bool(payload.require_brier_improvement)
         session.brier_policy_initialized = True
@@ -6388,18 +6706,19 @@ def neural_forecasts(payload: NeuralForecastRequest) -> JSONResponse:
 @app.post("/api/neural/trade_result")
 def neural_trade_result(payload: TradeOutcomeRequest) -> JSONResponse:
     """Registra o P/L recebido pelo navegador no evento de liquidação Deriv; não consulta PAT ou conta."""
-    try:
-        result = NEURAL.record_trade_outcome(
+    with NEURAL.session_lock(payload.client_id, payload.symbol):
+        try:
+            result = NEURAL.record_trade_outcome(
             payload.client_id, payload.symbol, payload.contract_id,
             payload.forecast_id, payload.direction, payload.stake, payload.profit,
             payload.context_key, payload.prediction_probability,
             payload.ask_price, payload.payout, payload.votes_for,
             payload.prediction_epoch, payload.purchase_epoch, payload.deriv_tick_id, payload.tick_source,
-            payload.entry_epoch, payload.settled_epoch, payload.proposal_spot_epoch,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return JSONResponse(content={"ok": True, **result}, headers={"Cache-Control": "no-store"})
+                payload.entry_epoch, payload.settled_epoch, payload.proposal_spot_epoch,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(content={"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/neural/audit")
@@ -6439,7 +6758,7 @@ def neural_audit(payload: NeuralStateRequest) -> JSONResponse:
 
 @app.post("/api/neural/reset")
 def neural_reset(payload: NeuralResetRequest) -> JSONResponse:
-    with NEURAL.lock:
+    with NEURAL.session_lock(payload.client_id, payload.symbol), NEURAL.lock:
         NEURAL.reset(payload.client_id, payload.symbol, payload.reset_weights)
         NEURAL.save_if_needed(force=True)
         return JSONResponse(

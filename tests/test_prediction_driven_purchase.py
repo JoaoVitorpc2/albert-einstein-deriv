@@ -140,15 +140,17 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("MIN_BUY_INTERVAL_MS = 1_700.0", RUNNER)
         self.assertIn("def _buy_interval_remaining_ms", RUNNER)
         self.assertIn("async with self.buy_send_lock", RUNNER)
-        self.assertIn("async with lock:", RUNNER)
-        self.assertIn('lock = getattr(self, "trade_pipeline_lock", None)', RUNNER)
-        self.assertIn("await self._wait_for_contract_idle(prediction)", RUNNER)
+        wrapper = source_block(RUNNER, "async def maybe_trade(", "async def _maybe_trade_for_tick(")
+        self.assertIn("await self._wait_for_contract_idle(prediction)", wrapper)
+        self.assertIn("await self._maybe_trade_for_tick(", wrapper)
+        self.assertNotIn("async with lock:", wrapper)
+        self.assertNotIn("trade_pipeline_lock", RUNNER)
         self.assertIn('"passthrough": trade_correlation', RUNNER)
 
     def test_browser_reports_each_silent_trade_gate_without_removing_protections(self):
         request = source_block(
             UI,
-            "function reportTradeBlock(reason,key){",
+            "function reportTradeBlock(reason,key,signal=state.lastPrediction,timingExtra=null){",
             "async function handleProposal(data){",
         )
         self.assertNotIn("motor neural ainda não está sincronizado", request)
@@ -157,7 +159,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "armazenamento da fila financeira indisponível",
             "resultado(s) financeiro(s) foram rejeitados pelo servidor e exigem revisão",
             "existe uma liquidação pendente de gravação",
-            "já existe uma proposta aguardando resposta da Deriv",
+            "já existe uma proposta mais recente aguardando resposta da Deriv",
             "já existe um contrato DEMO em acompanhamento",
             "moeda da conta ainda não foi confirmada pela Deriv",
             "somente PAR ou ÍMPAR gera uma proposta",
@@ -166,7 +168,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
             "aguardando saldo confirmado pela Deriv",
         ):
             self.assertIn(reason, request)
-        self.assertIn("function reportTradeBlock(reason,key)", UI)
+        self.assertIn("function reportTradeBlock(reason,key,signal=state.lastPrediction,timingExtra=null)", UI)
         self.assertIn("now-state.lastTradeBlockLogAt>=15000", UI)
         self.assertIn("Entrada DEMO não enviada:", UI)
 
@@ -185,7 +187,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_trade_path_has_no_artificial_two_second_cooldown(self):
         trade = source_block(
             RUNNER,
-            "async def _maybe_trade_serial(self, result:",
+            "async def _maybe_trade_for_tick(",
             "async def _pause_on_server",
         )
         self.assertNotIn("lastTradeAt", trade)
@@ -295,7 +297,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         )
         trade = source_block(
             RUNNER,
-            "async def _maybe_trade_serial(self, result:",
+            "async def _maybe_trade_for_tick(",
             "async def _pause_on_server",
         )
         self.assertIn("asyncio.create_task(self._tick_processing_loop())", stream)
@@ -543,7 +545,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         methods = [
             node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == "_maybe_trade_serial"
+            and node.name == "_maybe_trade_for_tick"
         ]
         self.assertEqual(len(methods), 1)
         method = methods[0]
@@ -581,7 +583,7 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
     def test_cloud_worker_buys_directly_and_tracks_every_contract_independently(self):
         trade = source_block(
             RUNNER,
-            "async def _maybe_trade_serial(self, result:",
+            "async def _maybe_trade_for_tick(",
             "async def _pause_on_server",
         )
         settled = source_block(

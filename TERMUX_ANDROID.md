@@ -151,3 +151,47 @@ Depois, inicie novamente com bash scripts/termux-start.sh.
 - **Página não abre:** confirme que o servidor continua ativo e use exatamente o endereço e a porta mostrados no Termux.
 - **Erro de conexão com a Deriv:** confira App ID, PAT e permissões; selecione apenas conta DEMO.
 - **Dados não aparecem após reiniciar:** confirme que você voltou a abrir o painel no mesmo endereço local. O armazenamento do navegador é separado por origem.
+
+## 9. Exportar e sincronizar diagnósticos locais
+
+A API de diagnóstico é somente leitura e responde apenas a conexões locais (127.0.0.1/::1). Ela seleciona a sessão neural atual mais recente e gera um relatório com estado do motor, votos, métricas dos seis agentes, latência e as últimas previsões. O relatório não inclui PAT, OTP, senha, ID da sessão do navegador, identificadores de conta nem saldo; também não oferece comandos de negociação.
+
+Depois que a alteração estiver integrada à branch main, atualize o projeto com o servidor parado:
+
+~~~bash
+cd ~/albert-einstein-deriv
+git pull --ff-only origin main
+bash scripts/termux-install.sh
+~~~
+
+Mantenha o servidor ativo na primeira sessão do Termux. Abra outra sessão/aba do Termux e execute:
+
+~~~bash
+cd ~/albert-einstein-deriv
+bash scripts/termux-diagnostics.sh
+~~~
+
+O comando consulta http://127.0.0.1:8000/api/local-diagnostics e salva o JSON em:
+
+~/.local/share/albert-einstein-ai/diagnostics/latest.json
+
+Esse primeiro comando é local: não envia nada à internet. Se iniciou o painel em outra porta, informe-a, por exemplo:
+
+~~~bash
+bash scripts/termux-diagnostics.sh --url http://127.0.0.1:8001
+~~~
+
+### Enviar o relatório para o GitHub privado
+
+Crie no GitHub um repositório separado, por exemplo albert-einstein-deriv-diagnostics, e marque-o como **Private**. Depois crie um Fine-grained Personal Access Token limitado somente a esse repositório, com permissão **Contents: Read and write**. A permissão de metadados de leitura é necessária para o script verificar se o repositório é privado.
+
+No Termux, execute:
+
+~~~bash
+bash scripts/termux-diagnostics.sh --upload JoaoVitorpc2/albert-einstein-deriv-diagnostics
+~~~
+
+O script solicitará o token com entrada oculta. O token é usado somente em memória durante o envio; não é gravado em arquivo, no relatório, no repositório do bot nem enviado ao ChatGPT. O sincronizador recusa destinos públicos e atualiza somente diagnostics/latest.json no repositório privado.
+
+Nunca cole esse token no chat. Depois do primeiro envio, autorize o conector GitHub a ler o repositório privado de diagnósticos para que os relatórios possam ser consultados nesta conversa.
+

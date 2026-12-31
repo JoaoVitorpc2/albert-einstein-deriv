@@ -253,7 +253,18 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn("data.msg_type==='statement'", on_message)
         self.assertIn("String(data.req_id??data.echo_req?.req_id)", on_message)
         self.assertIn("handleProposal(data).catch(error=>", on_message)
-        self.assertIn("proposalResponseReqId=data.req_id??data.echo_req?.req_id", on_message)
+        proposal_wrapper = self.html[
+            self.html.index("async function handleProposal(data){"):
+            self.html.index("async function handleProposalResponse(data){")
+        ]
+        proposal_response = self.html[
+            self.html.index("async function handleProposalResponse(data){"):
+            self.html.index("function handleBuy(data){")
+        ]
+        self.assertIn("responseMatchesCurrentProposal", proposal_wrapper)
+        self.assertIn("if(responseMatchesCurrentProposal", proposal_wrapper)
+        self.assertIn("responseReqId=data?.req_id??data?.echo_req?.req_id", proposal_response)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", proposal_response)
         self.assertIn("data.msg_type==='proposal'", on_message)
         self.assertIn("data.msg_type==='buy'", on_message)
         self.assertIn("data.msg_type==='buy'){handleBuy(data);return;", on_message)
@@ -561,6 +572,33 @@ class TickStreamingUiTests(unittest.TestCase):
         self.assertIn('class="forecast-telemetry"', self.html)
         self.assertIn('class="log-telemetry"', self.html)
 
+
+    def test_local_pending_proposal_is_replaced_only_by_a_newer_real_tick(self):
+        self.assertIn("const previousProposal=state.pendingProposal", self.html)
+        self.assertIn("incomingSeq>previousSeq", self.html)
+        self.assertIn("Number(state.lastDerivEpoch)===Number(pred?.derivEpoch)", self.html)
+        self.assertIn("state.lastLiveTickIdentity===String(pred?.derivTickId||'')", self.html)
+        self.assertIn("'PROPOSTA SUBSTITUÍDA'", self.html)
+        self.assertIn("releaseDerivTradeReservation()", self.html)
+        self.assertIn("String(responseReqId)!==String(pending.proposalReqId)", self.html)
+        self.assertIn("if(data.msg_type==='proposal'){", self.html)
+        self.assertIn("handleProposal(data).catch", self.html)
+        self.assertIn("responseMatchesCurrentProposal", self.html)
+        self.assertIn("if(responseMatchesCurrentProposal", self.html)
+
+    def test_tick_latency_diagnostics_expose_each_execution_stage(self):
+        self.assertIn("websocket_dispatch_wait_ms", self.html)
+        self.assertIn("processor_queue_wait_ms", self.html)
+        self.assertIn("prediction_to_trade_start_ms", self.html)
+        self.assertIn("buy_send_lock_wait_ms", self.html)
+        self.assertIn("contract_idle_wait_ms", self.html)
+        self.assertIn("proposal_request_ms", self.html)
+        self.assertIn("proposal_response_to_buy_send_ms", self.html)
+        self.assertIn("tick_received_to_buy_send_ms", self.html)
+        self.assertIn("prediction_ready_to_buy_send_ms", self.html)
+        self.assertIn("buy_request_ms", self.html)
+        self.assertIn("contract_subscribe_request_ms", self.html)
+        self.assertIn("contract_open_duration_ms", self.html)
 
     def test_neural_prediction_queue_does_not_wait_for_the_proposal_and_buy_pipeline(self):
         self.assertIn("void maybeRequestTrade(state.lastPrediction)", self.queue_processor)
