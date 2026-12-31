@@ -479,8 +479,12 @@ class DemoRunner:
             pending_buy_requests = {}
         state["pendingBuyRequests"] = pending_buy_requests
         state.setdefault("buyUncertain", False)
-        if pending_buy_requests:
-            # Uma reinicialização durante o ACK de buy é ambígua; nunca repetir.
+        if any(
+            isinstance(meta, dict) and (meta.get("buyReqId") or meta.get("uncertain"))
+            for meta in pending_buy_requests.values()
+        ):
+            # Only attempts with a buy req_id can represent an uncertain order.
+            # Proposal-only requests never sent a purchase and are safe to retire.
             state["buyUncertain"] = True
         state.setdefault("lastPrediction", None)
         state.setdefault("lastTradeSeq", -100000)
@@ -516,6 +520,36 @@ class DemoRunner:
             self.contract_idle_event.clear()
         else:
             self.contract_idle_event.set()
+
+    def _discard_superseded_unbought_proposals(self, current_seq: int) -> int:
+        """Free proposal-only slots made stale by a newer real tick."""
+        state = self.session.get("state", {}) if isinstance(self.session, dict) else {}
+        pending = state.get("pendingBuyRequests", {}) if isinstance(state, dict) else {}
+        if not isinstance(pending, dict):
+            return 0
+        removed = 0
+        for key, meta in list(pending.items()):
+            if not isinstance(meta, dict):
+                continue
+            sequence_value = finite_number(meta.get("predictionSeq"))
+            if sequence_value is None:
+                try:
+                    sequence_value = float(key)
+                except (TypeError, ValueError):
+                    continue
+            # Never discard a request once a buy req_id has been reserved or
+            # a buy is marked uncertain. Only the quote phase is replaceable.
+            if int(sequence_value) >= int(current_seq) or meta.get("buyReqId") or meta.get("uncertain"):
+                continue
+            meta["supersededByTickSeq"] = int(current_seq)
+            pending.pop(key, None)
+            forecast_key = str(meta.get("forecastId") or "")
+            if forecast_key and self.execution_meta_by_forecast.get(forecast_key) is meta:
+                self.execution_meta_by_forecast.pop(forecast_key, None)
+            removed += 1
+        if removed:
+            self._refresh_contract_idle_event()
+        return removed
 
     async def _wait_for_contract_idle(self, prediction: dict[str, Any]) -> tuple[bool, str, float | None]:
         self._refresh_contract_idle_event()
@@ -1628,6 +1662,9 @@ class DemoRunner:
             self.last_deriv_tick_id = tick_id
 
         self.seq += 1
+        # A successor real tick makes all older proposal-only attempts stale.
+        # Free those capacity slots immediately; buyReqId/uncertain entries stay.
+        self._discard_superseded_unbought_proposals(self.seq)
         api_started = time.perf_counter()
         neural_payload = {
             "client_id": self.session["client_id"],
@@ -2228,6 +2265,7 @@ class DemoRunner:
         if not isinstance(pending_requests, dict):
             pending_requests = {}
             state["pendingBuyRequests"] = pending_requests
+        self._discard_superseded_unbought_proposals(prediction_seq)
         if prediction_seq <= int(state.get("lastTradeSeq", -100000)):
             self.record_event(
                 "ENTRY_SKIPPED",
