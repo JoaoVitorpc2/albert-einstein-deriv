@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import ipaddress
 import hmac
 import json
 import secrets
@@ -42,7 +43,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
@@ -5163,6 +5164,226 @@ class NeuralRegistry:
 NEURAL = NeuralRegistry()
 
 
+def _diagnostic_number(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return int(value) if isinstance(value, int) else round(number, 4)
+
+
+def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
+    """Cria um relatório allowlist, sem IDs de cliente, tokens ou dados de conta."""
+    generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with registry.lock:
+        candidates = list(registry.sessions.items())
+        if not candidates:
+            persistence = registry.persistence_status()
+            return {
+                "schema_version": 1,
+                "generated_at": generated_at,
+                "source": "termux-local-api",
+                "mode": "demo-only",
+                "available": False,
+                "message": "Nenhuma sessão neural ativa foi encontrada. Abra o painel local e aguarde os primeiros ticks.",
+                "health": {
+                    "api_bind_scope": "127.0.0.1",
+                    "database_backend": persistence.get("database_backend"),
+                    "database_connected": bool(persistence.get("database_connected")),
+                    "model_state_saved": bool(persistence.get("model_state_saved")),
+                    "prediction_history_saved": bool(persistence.get("prediction_history_saved")),
+                    "durable_storage": bool(persistence.get("durable_across_redeploys")),
+                    "termux_local_storage": bool(persistence.get("termux_local_storage")),
+                    "state_load_errors": int(persistence.get("state_load_errors") or 0),
+                },
+            }
+        key, _ = max(
+            candidates,
+            key=lambda item: _diagnostic_number(getattr(item[1], "updated_at", 0)) or 0,
+        )
+        client_id, symbol = key
+        session_lock = registry.session_lock(client_id, symbol)
+
+    with session_lock, registry.lock:
+        session = registry.sessions.get(key)
+        if session is None:
+            return {
+                "schema_version": 1,
+                "generated_at": generated_at,
+                "source": "termux-local-api",
+                "mode": "demo-only",
+                "available": False,
+                "message": "A sessão mudou durante a coleta. Execute a exportação novamente.",
+            }
+
+        last = session.last_response if isinstance(session.last_response, dict) else {}
+        ensemble = last.get("ensemble") if isinstance(last.get("ensemble"), dict) else {}
+        timing = last.get("tick_timing") if isinstance(last.get("tick_timing"), dict) else {}
+        if not timing and isinstance(last.get("timing"), dict):
+            timing = last["timing"]
+
+        module_rows = []
+        saved_modules = ensemble.get("modules") if isinstance(ensemble.get("modules"), list) else []
+        if saved_modules:
+            for item in saved_modules:
+                if not isinstance(item, dict):
+                    continue
+                module_rows.append({
+                    "window": item.get("window"),
+                    "ready": bool(item.get("ready", False)),
+                    "vote": item.get("vote"),
+                    "samples": item.get("samples"),
+                    "p_even": _diagnostic_number(item.get("p_even")),
+                    "p_odd": _diagnostic_number(item.get("p_odd")),
+                    "accuracy": _diagnostic_number(item.get("accuracy")),
+                    "brier": _diagnostic_number(item.get("brier")),
+                })
+        else:
+            for window in WINDOWS:
+                model = session.models.get(window)
+                if model is None:
+                    continue
+                metrics = model.recent_metrics()
+                module_rows.append({
+                    "window": window,
+                    "ready": len(session.history) >= min(window, MIN_HISTORY_CONTEXT),
+                    "vote": None,
+                    "samples": int(model.n),
+                    "p_even": None,
+                    "p_odd": None,
+                    "accuracy": _diagnostic_number(metrics.get("accuracy")),
+                    "brier": _diagnostic_number(metrics.get("brier")),
+                })
+
+        tick_timing = {
+            name: _diagnostic_number(timing.get(name))
+            for name in (
+                "lock_wait_ms",
+                "model_ms",
+                "server_compute_ms",
+                "persistence_ms",
+                "server_total_ms",
+                "worker_to_server_ms",
+                "queue_wait_ms",
+                "worker_arrival_interval_ms",
+                "websocket_dispatch_wait_ms",
+                "processor_queue_wait_ms",
+            )
+            if _diagnostic_number(timing.get(name)) is not None
+        }
+        latest_tick = {
+            "seq": _diagnostic_number(last.get("seq")),
+            "digit": _diagnostic_number(last.get("digit")),
+            "parity": last.get("parity") if last.get("parity") in {"EVEN", "ODD"} else None,
+            "source": last.get("tick_source") if isinstance(last.get("tick_source"), str) else None,
+            "timestamp_source": last.get("timestamp_source") if isinstance(last.get("timestamp_source"), str) else None,
+            "deriv_epoch": _diagnostic_number(last.get("deriv_epoch")),
+            "cadence_valid": bool(last.get("cadence_valid")) if "cadence_valid" in last else None,
+            "cadence_interval_ms": _diagnostic_number(last.get("cadence_interval_ms")),
+            "timing": tick_timing,
+        }
+        latest_ensemble = {
+            "decision": ensemble.get("decision") if ensemble.get("decision") in {"EVEN", "ODD", "WAIT"} else "WAIT",
+            "p_even": _diagnostic_number(ensemble.get("p_even")),
+            "p_odd": _diagnostic_number(ensemble.get("p_odd")),
+            "decision_probability": _diagnostic_number(ensemble.get("decision_probability")),
+            "votes_even": int(ensemble.get("votes_even") or 0),
+            "votes_odd": int(ensemble.get("votes_odd") or 0),
+            "votes_neutral": int(ensemble.get("votes_neutral") or 0),
+            "votes_required": MAJORITY_VOTES_REQUIRED,
+            "full_ensemble": bool(ensemble.get("full_ensemble", False)),
+            "active_windows": _diagnostic_number(ensemble.get("active_windows")),
+            "eligible_for_demo_trade": bool(last.get("eligible_for_demo_trade", False)),
+            "trade_block_reason": (
+                str(last.get("trade_block_reason") or "")[:220]
+                if isinstance(last.get("trade_block_reason"), str) else ""
+            ),
+            "agents": module_rows,
+        }
+
+        forecasts, total = registry.recent_forecasts(client_id, symbol, 8)
+        safe_forecasts = []
+        for item in forecasts:
+            if not isinstance(item, dict):
+                continue
+            safe_forecasts.append({
+                "seq": _diagnostic_number(item.get("seq")),
+                "created_at": _diagnostic_number(item.get("created_at")),
+                "deriv_epoch": _diagnostic_number(item.get("deriv_epoch")),
+                "timestamp_source": item.get("timestamp_source") if isinstance(item.get("timestamp_source"), str) else None,
+                "next_tick_status": item.get("next_tick_status") if isinstance(item.get("next_tick_status"), str) else None,
+                "prediction": item.get("prediction") if item.get("prediction") in {"EVEN", "ODD", "WAIT"} else None,
+                "p_even": _diagnostic_number(item.get("p_even")),
+                "p_odd": _diagnostic_number(item.get("p_odd")),
+                "status": item.get("status") if isinstance(item.get("status"), str) else None,
+                "actual_digit": _diagnostic_number(item.get("actual_digit")),
+                "actual_parity": item.get("actual_parity") if item.get("actual_parity") in {"EVEN", "ODD"} else None,
+                "hit": item.get("hit") if isinstance(item.get("hit"), bool) else None,
+                "brier": _diagnostic_number(item.get("brier")),
+            })
+
+        persistence = registry.persistence_status()
+        return {
+            "schema_version": 1,
+            "generated_at": generated_at,
+            "source": "termux-local-api",
+            "mode": "demo-only",
+            "available": True,
+            "symbol": symbol,
+            "health": {
+                "api_bind_scope": "127.0.0.1",
+                "database_backend": persistence.get("database_backend"),
+                "database_connected": bool(persistence.get("database_connected")),
+                "model_state_saved": bool(persistence.get("model_state_saved")),
+                "prediction_history_saved": bool(persistence.get("prediction_history_saved")),
+                "durable_storage": bool(persistence.get("durable_across_redeploys")),
+                "termux_local_storage": bool(persistence.get("termux_local_storage")),
+                "state_load_errors": int(persistence.get("state_load_errors") or 0),
+                "database_error_present": bool(persistence.get("database_error")),
+                "model_state_error_present": bool(persistence.get("model_state_error")),
+                "prediction_db_error_present": bool(persistence.get("prediction_db_error")),
+            },
+            "session": {
+                "updated_at": _diagnostic_number(session.updated_at),
+                "last_seq": int(session.last_seq),
+                "history_size": len(session.history),
+                "forecast_count": int(session.ensemble_n),
+                "accuracy": _diagnostic_number(
+                    session.ensemble_correct / session.ensemble_n if session.ensemble_n else None
+                ),
+                "tick_gaps": int(session.tick_gaps),
+                "math_errors": int(session.math_errors),
+                "resync_count": int(session.resync_count),
+            },
+            "latest_tick": latest_tick,
+            "ensemble": latest_ensemble,
+            "forecast_history_total": int(total),
+            "recent_forecasts": safe_forecasts,
+            "safety": {
+                "account_mode": "DEMO_ONLY",
+                "diagnostics_only": True,
+                "can_place_trades": False,
+                "contains_deriv_credentials": False,
+                "contains_client_session_id": False,
+            },
+        }
+
+
+def _require_loopback_diagnostics_request(request: Request) -> None:
+    host = request.client.host if request.client is not None else ""
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # Permite o host sintético do Starlette TestClient, nunca um host de rede real.
+        is_loopback = host == "testclient"
+    if not is_loopback:
+        raise HTTPException(
+            status_code=403,
+            detail="Diagnóstico local disponível somente por conexão loopback.",
+        )
+
+
 # =============================================================================
 # Rotas HTTP
 # =============================================================================
@@ -5769,6 +5990,16 @@ async def health() -> JSONResponse:
             "prediction_storage": NEURAL.persistence_status(),
         },
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/local-diagnostics")
+def local_diagnostics(request: Request) -> JSONResponse:
+    """Exportação allowlist de diagnóstico, somente leitura e restrita a loopback."""
+    _require_loopback_diagnostics_request(request)
+    return JSONResponse(
+        content=_build_local_diagnostics_report(NEURAL),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
