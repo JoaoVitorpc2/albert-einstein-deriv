@@ -273,7 +273,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.desired_state = "RUNNING"
         runner.seq = 13
         runner.latest_received_tick_counter = 45
-        runner.last_deriv_epoch = 1700000001
+        runner.last_deriv_epoch = 1700000000
         runner.balance = 100.0
         runner.currency = "USD"
         runner.connection = FakeDerivTradeConnection()
@@ -294,8 +294,8 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         prediction = {
             "seq": 13,
-            "derivEpoch": 1700000001,
-            "derivTickId": "R_10:1700000001",
+            "derivEpoch": 1700000000,
+            "derivTickId": "R_10:1700000000",
             "tickIntervalMs": 1000.0,
             "tickReceivedMonotonic": time.perf_counter(),
             "decision": "ODD",
@@ -308,7 +308,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         }
         result = {
             "cadence_valid": True,
-            "deriv_tick_id": "R_10:1700000001",
+            "deriv_tick_id": "R_10:1700000000",
             "cadence_interval_ms": 1000.0,
             "new_forecast": {"forecast_id": "forecast-after-previous"},
         }
@@ -325,9 +325,9 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proposal["passthrough"]["prediction_seq"], 13)
         self.assertEqual(proposal["passthrough"]["forecast_id"], "forecast-after-previous")
         self.assertEqual(buy["buy"], "proposal-900001")
-        self.assertEqual(buy["passthrough"]["deriv_tick_id"], "R_10:1700000001")
+        self.assertEqual(buy["passthrough"]["deriv_tick_id"], "R_10:1700000000")
         self.assertIn("900001", runner.active_contracts)
-        self.assertTrue(runner.contract_idle_event.is_set())
+        self.assertFalse(runner.contract_idle_event.is_set())
 
     async def test_waiting_for_prior_contract_discards_old_tick_when_successor_arrives(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
