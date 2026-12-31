@@ -591,7 +591,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         if recovery_tasks:
             await asyncio.gather(*recovery_tasks, return_exceptions=True)
 
-    async def test_tick_bound_proposal_is_bought_even_if_a_successor_tick_arrives_during_network_wait(self):
+    async def test_worker_discards_proposal_intent_if_successor_tick_arrives_during_network_wait(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-stale-buy-test",
@@ -624,13 +624,15 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await runner.maybe_trade(
             {
                 "cadence_valid": True,
-                "eligible_for_demo_trade": True,
+                "deriv_tick_id": "R_10:1700000000",
+                "cadence_interval_ms": 2000.0,
                 "new_forecast": {"forecast_id": "forecast-stale"},
             },
             {
                 "seq": 12,
                 "eligible": True,
                 "derivEpoch": 1700000000,
+                "derivTickId": "R_10:1700000000",
                 "decision": "ODD",
                 "receiveCounter": 44,
                 "tickReceivedMonotonic": time.perf_counter(),
@@ -643,24 +645,16 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        proposal = next(item for item in runner.connection.requests if item.get("proposal") == 1)
-        buy = next(item for item in runner.connection.requests if item.get("buy") == "proposal-900001")
-        # This fake transport does not inject req_id; DerivConnection has its own
-        # reverse-order req_id routing regression above. Here we verify the exact
-        # proposal id returned by the quote is the one used for buy.
-        self.assertEqual(proposal.get("proposal"), 1)
-        self.assertEqual(buy["buy"], "proposal-900001")
-        self.assertNotIn("subscribe", buy)
-        self.assertEqual(runner.active_contract, "900001")
-        self.assertIn("900001", runner.active_contracts)
+        self.assertEqual(runner.connection.requests, [])
+        self.assertNotIn("900001", runner.active_contracts)
         self.assertEqual(runner.session["state"]["pendingBuyRequests"], {})
-        self.assertTrue(any(event["type"] == "TRADE_OPENED" for event in runner.session["state"]["events"]))
-        recovery_tasks = list(runner.contract_recovery_tasks.values())
-        for task in recovery_tasks:
-            task.cancel()
-        if recovery_tasks:
-            await asyncio.gather(*recovery_tasks, return_exceptions=True)
-
+        skipped = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "ENTRY_SKIPPED"
+        )
+        self.assertEqual(skipped["details"]["reason_code"], "tick_superseded_before_proposal")
+        self.assertEqual(skipped["details"]["expected_receive_counter"], 44)
+        self.assertEqual(skipped["details"]["latest_receive_counter"], 45)
 
     async def test_contract_updates_are_scheduled_without_blocking_stream_loop(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
