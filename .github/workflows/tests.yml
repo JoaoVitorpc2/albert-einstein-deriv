@@ -65,6 +65,14 @@ jobs:
       - name: Run immediate one-tick settlement stream regressions
         run: python -m unittest discover -s tests -p 'test_one_tick_settlement.py' -v
         timeout-minutes: 2
+      - name: Run focused tick pipeline latency and concurrency regressions
+        run: |
+          python -m unittest discover -s tests -p 'test_server_runner.py' -k contract_settlement_wait_does_not_hold_pipeline_lock_against_successor_tick -v
+          python -m unittest discover -s tests -p 'test_server_runner.py' -k controlled_deriv_delays_are_attributed_to_their_own_trade_stages -v
+          python -m unittest discover -s tests -p 'test_server_runner.py' -k contract_idle_gate_records_how_long_it_blocks_the_next_tick -v
+          python -m unittest discover -s tests -p 'test_server_runner.py' -k each_forecast_keeps_its_own_latency_telemetry -v
+          python -m unittest discover -s tests -p 'test_tick_streaming_ui.py' -k tick_latency_diagnostics_expose_each_execution_stage -v
+        timeout-minutes: 2
       - name: Run engine and auditor tests
         run: python -m unittest discover -s tests -v
         timeout-minutes: 10
