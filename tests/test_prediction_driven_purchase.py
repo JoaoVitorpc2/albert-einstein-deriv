@@ -84,6 +84,29 @@ class PredictionDrivenPurchaseTests(unittest.TestCase):
         self.assertIn("predictionSeq<=state.lastTradeTick", request)
         self.assertNotIn("state.tickCount!==pending.marketTickCount", proposal)
 
+    def test_browser_keeps_processing_ticks_during_1700ms_buy_wait_and_uses_latest_prediction(self):
+        scheduler = source_block(
+            UI,
+            "function scheduleTradeAfterBuyInterval(pred,remainingMs){",
+            "async function maybeRequestTradeNow(pred){",
+        )
+        request = source_block(
+            UI,
+            "async function maybeRequestTradeNow(pred){",
+            "async function handleProposal(data){",
+        )
+        processor = source_block(
+            UI,
+            "function processPendingNeuralDigits(){",
+            "function queueNeuralTick(tick){",
+        )
+        self.assertIn("state.buyIntervalTimer=setTimeout(", scheduler)
+        self.assertIn("const latest=state.lastPrediction", scheduler)
+        self.assertIn("void maybeRequestTrade(latest)", scheduler)
+        self.assertNotIn("await new Promise(resolve=>setTimeout(resolve,remainingBuyIntervalMs))", request)
+        self.assertIn("await maybeRequestTrade(state.lastPrediction)", processor)
+        self.assertIn("state.lastDerivEpoch)!==Number(pred.derivEpoch)", request)
+
     def test_browser_filters_exact_deriv_cadence_before_dispatching_trade(self):
         processor = source_block(
             UI,
