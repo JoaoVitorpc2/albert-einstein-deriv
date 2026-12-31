@@ -199,7 +199,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(runner.session["state"]["lastBuyRequestAtMs"], 0)
         self.assertIsNotNone(runner.last_buy_request_monotonic)
 
-    async def test_minimum_buy_interval_blocks_before_requesting_a_new_proposal(self):
+    async def test_minimum_buy_interval_waits_but_discards_if_source_tick_is_superseded(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
         runner.session = {
             "runner_id": "runner-buy-interval-test",
@@ -210,10 +210,16 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         runner.session["state"] = runner.state_defaults()
         runner.session["state"]["lastBuyRequestAtMs"] = int(time.time() * 1000) - 500
         runner.last_buy_request_monotonic = time.perf_counter() - 0.5
+        runner.last_deriv_epoch = 1700000001
         runner.desired_state = "RUNNING"
         runner.seq = 13
         runner.connection = FakeDerivTradeConnection()
 
+        async def supersede_source_tick():
+            await asyncio.sleep(0.05)
+            runner.last_deriv_epoch = 1700000002
+
+        supersede_task = asyncio.create_task(supersede_source_tick())
         await runner.maybe_trade(
             {
                 "cadence_valid": True,
@@ -236,6 +242,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 "timing": {},
             },
         )
+        await supersede_task
 
         self.assertEqual(runner.connection.requests, [])
         self.assertEqual(runner.session["state"]["lastTradeSeq"], 13)
@@ -244,8 +251,131 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             event for event in runner.session["state"]["events"]
             if event["type"] == "ENTRY_SKIPPED"
         )
-        self.assertEqual(skipped["details"]["reason_code"], "minimum_buy_interval")
+        self.assertEqual(skipped["details"]["reason_code"], "tick_superseded_during_buy_interval")
         self.assertEqual(skipped["details"]["minimum_interval_ms"], MIN_BUY_INTERVAL_MS)
+
+    async def test_waits_for_previous_one_tick_contract_and_buys_only_when_source_tick_remains_current(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-prior-contract-barrier",
+            "client_id": "client-prior-contract-barrier",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.config = {
+            "enabled": True,
+            "stake": 0.35,
+            "martingale_multiplier": 2.2,
+            "max_loss": 35.0,
+            "max_martingale_levels": 5,
+        }
+        runner.desired_state = "RUNNING"
+        runner.seq = 13
+        runner.latest_received_tick_counter = 45
+        runner.last_deriv_epoch = 1700000001
+        runner.balance = 100.0
+        runner.currency = "USD"
+        runner.connection = FakeDerivTradeConnection()
+        runner.active_contracts["previous-contract"] = {
+            "direction": "EVEN",
+            "type": "DIGITEVEN",
+            "amount": 0.35,
+            "symbol": "R_10",
+            "forecastId": "previous-forecast",
+            "subscriptionId": "previous-subscription",
+            "subscriptionSource": "proposal_open_contract",
+        }
+        runner._sync_active_contract_state()
+
+        async def fake_api_post(path, payload, *, internal=False):
+            return {"ok": True, "persisted_event_seq": payload.get("state", {}).get("eventSeq", 0)}
+        runner.api_post = fake_api_post
+
+        prediction = {
+            "seq": 13,
+            "derivEpoch": 1700000001,
+            "derivTickId": "R_10:1700000001",
+            "tickIntervalMs": 1000.0,
+            "tickReceivedMonotonic": time.perf_counter(),
+            "decision": "ODD",
+            "receiveCounter": 45,
+            "forecastId": "forecast-after-previous",
+            "votesEven": 2,
+            "votesOdd": 4,
+            "pDecision": 0.53,
+            "timing": {},
+        }
+        result = {
+            "cadence_valid": True,
+            "deriv_tick_id": "R_10:1700000001",
+            "cadence_interval_ms": 1000.0,
+            "new_forecast": {"forecast_id": "forecast-after-previous"},
+        }
+        task = asyncio.create_task(runner.maybe_trade(result, prediction))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        self.assertEqual(runner.connection.requests, [])
+        runner.active_contracts.pop("previous-contract")
+        runner._sync_active_contract_state()
+        await task
+
+        proposal = next(item for item in runner.connection.requests if item.get("proposal") == 1)
+        buy = next(item for item in runner.connection.requests if item.get("buy"))
+        self.assertEqual(proposal["passthrough"]["prediction_seq"], 13)
+        self.assertEqual(proposal["passthrough"]["forecast_id"], "forecast-after-previous")
+        self.assertEqual(buy["buy"], "proposal-900001")
+        self.assertEqual(buy["passthrough"]["deriv_tick_id"], "R_10:1700000001")
+        self.assertIn("900001", runner.active_contracts)
+        self.assertTrue(runner.contract_idle_event.is_set())
+
+    async def test_waiting_for_prior_contract_discards_old_tick_when_successor_arrives(self):
+        runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
+        runner.session = {
+            "runner_id": "runner-prior-contract-superseded",
+            "client_id": "client-prior-contract-superseded",
+            "symbol": "R_10",
+            "state": {},
+        }
+        runner.session["state"] = runner.state_defaults()
+        runner.desired_state = "RUNNING"
+        runner.seq = 13
+        runner.last_deriv_epoch = 1700000001
+        runner.connection = FakeDerivTradeConnection()
+        runner.active_contracts["previous-contract"] = {"direction": "EVEN"}
+        runner._sync_active_contract_state()
+
+        prediction = {
+            "seq": 13,
+            "derivEpoch": 1700000001,
+            "derivTickId": "R_10:1700000001",
+            "tickIntervalMs": 1000.0,
+            "tickReceivedMonotonic": time.perf_counter(),
+            "decision": "ODD",
+            "forecastId": "forecast-stale-behind-contract",
+            "votesEven": 2,
+            "votesOdd": 4,
+        }
+        result = {
+            "cadence_valid": True,
+            "deriv_tick_id": "R_10:1700000001",
+            "cadence_interval_ms": 1000.0,
+            "new_forecast": {"forecast_id": "forecast-stale-behind-contract"},
+        }
+        task = asyncio.create_task(runner.maybe_trade(result, prediction))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        runner.last_deriv_epoch = 1700000002
+        runner.active_contracts.clear()
+        runner._sync_active_contract_state()
+        await task
+
+        self.assertEqual(runner.connection.requests, [])
+        skipped = next(
+            event for event in runner.session["state"]["events"]
+            if event["type"] == "ENTRY_SKIPPED"
+        )
+        self.assertEqual(skipped["details"]["reason_code"], "tick_superseded_waiting_for_contract")
 
     async def test_final_buy_guard_discards_quote_if_another_buy_used_the_interval(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
@@ -318,7 +448,7 @@ class DerivConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             event for event in runner.session["state"]["events"]
             if event["type"] == "ENTRY_SKIPPED"
         )
-        self.assertEqual(skipped["details"]["reason_code"], "minimum_buy_interval")
+        self.assertEqual(skipped["details"]["reason_code"], "minimum_buy_interval_before_buy")
 
     async def test_missing_purchase_time_is_audit_only_for_a_confirmed_buy(self):
         runner = DemoRunner(None, Fernet.generate_key(), "x" * 40)
