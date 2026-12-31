@@ -1768,31 +1768,66 @@ class DemoRunner:
             return
 
         state = self.session["state"]
-        remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
-        if remaining_buy_interval_ms > 0:
-            state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
+        if self.settlement_retry_contracts:
             self.record_event(
                 "ENTRY_SKIPPED",
-                "Entrada não iniciada: intervalo mínimo de 1.700 ms entre compras da Deriv ainda não concluído.",
-                seq=prediction_seq,
-                forecast_id=prediction.get("forecastId"),
-                reason_code="minimum_buy_interval",
-                minimum_interval_ms=MIN_BUY_INTERVAL_MS,
-                remaining_interval_ms=round(remaining_buy_interval_ms, 2),
-                event_at=prediction_epoch,
-            )
-            return
-        if self.settlement_retry_contracts or self.settling_contracts:
-            self.record_event(
-                "ENTRY_SKIPPED",
-                "Entrada não iniciada: a Deriv já informou a liquidação, mas o resultado financeiro ainda está em reconciliação.",
+                "Entrada bloqueada: existe liquidação financeira não confirmada; nenhuma nova compra será feita antes da reconciliação.",
                 seq=prediction_seq,
                 forecast_id=prediction.get("forecastId"),
                 reason_code="settlement_persistence_pending",
-                pending_contracts=sorted(self.settlement_retry_contracts | self.settling_contracts),
+                pending_contracts=sorted(self.settlement_retry_contracts),
                 event_at=prediction_epoch,
             )
             return
+        idle, idle_reason, idle_age_ms = await self._wait_for_contract_idle(prediction)
+        if not idle:
+            state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Sinal descartado enquanto a posição anterior era liquidada; a proposta não será deslocada para outro tick.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code=idle_reason,
+                signal_age_ms=idle_age_ms,
+                event_at=prediction_epoch,
+            )
+            return
+        if self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0):
+            state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
+            self.record_event(
+                "ENTRY_SKIPPED",
+                "Sinal descartado: um tick sucessor da Deriv chegou enquanto o contrato anterior era liquidado.",
+                seq=prediction_seq,
+                forecast_id=prediction.get("forecastId"),
+                reason_code="tick_superseded_waiting_for_contract",
+                latest_deriv_epoch=self.last_deriv_epoch,
+                event_at=prediction_epoch,
+            )
+            return
+        remaining_buy_interval_ms = self._buy_interval_remaining_ms(state)
+        if remaining_buy_interval_ms > 0:
+            await asyncio.sleep(remaining_buy_interval_ms / 1000.0)
+            received_monotonic_value = finite_number(prediction.get("tickReceivedMonotonic"))
+            signal_age_ms = (
+                max(0.0, (time.perf_counter() - received_monotonic_value) * 1000.0)
+                if received_monotonic_value is not None else float("inf")
+            )
+            if (
+                (self.last_deriv_epoch is not None and self.last_deriv_epoch != int(prediction_epoch or 0))
+                or signal_age_ms >= MAX_EXECUTABLE_TICK_AGE_MS
+            ):
+                state["lastTradeSeq"] = max(int(state.get("lastTradeSeq", -100000)), prediction_seq)
+                self.record_event(
+                    "ENTRY_SKIPPED",
+                    "Sinal descartado durante o intervalo de 1.700 ms: o tick de origem já não é atual.",
+                    seq=prediction_seq,
+                    forecast_id=prediction.get("forecastId"),
+                    reason_code="tick_superseded_during_buy_interval",
+                    minimum_interval_ms=MIN_BUY_INTERVAL_MS,
+                    signal_age_ms=round(signal_age_ms, 2) if math.isfinite(signal_age_ms) else None,
+                    event_at=prediction_epoch,
+                )
+                return
         if state.get("buyUncertain") or not bool(self.settings().get("enabled", True)):
             self.record_event(
                 "ENTRY_SKIPPED",
