@@ -64,19 +64,33 @@ def run() -> None:
 
         latest = None
         live_digits = [rng.randrange(10) for _ in range(16)]
+        forecast_tick_ids: list[str] = []
+        server_processing_ms: list[float] = []
         for seq, digit in enumerate(live_digits, start=1):
+            expected_epoch = 1_800_000_000 + (seq * 2)
+            expected_tick_id = f"{symbol}:{expected_epoch}"
             response = client.post(
                 "/api/neural/tick",
                 json={
                     "client_id": client_id, "symbol": symbol, "seq": seq, "digit": digit,
-                    "deriv_epoch": 1_800_000_000 + (seq * 2),
-                    "deriv_tick_id": f"{symbol}:{1_800_000_000 + (seq * 2)}",
+                    "deriv_epoch": expected_epoch,
+                    "deriv_tick_id": expected_tick_id,
                     "deriv_tick_source": "live_subscription",
                     "deriv_tick_interval_ms": 2000.0,
                 },
             )
             require(response.status_code == 200, f"Tick {seq} failed: {response.text[:500]}")
             latest = response.json()
+            require(latest.get("cadence_valid") is True, f"Tick {seq} at 2,000 ms was rejected as invalid cadence")
+            require(latest.get("cadence_interval_ms") == 2000.0, f"Tick {seq} lost its exact 2,000 ms source interval")
+            forecast = latest.get("new_forecast")
+            require(isinstance(forecast, dict), f"Tick {seq} did not create its own forecast")
+            require(bool(forecast.get("forecast_id")), f"Tick {seq} forecast has no forecast_id")
+            require(forecast.get("deriv_tick_id") == expected_tick_id, f"Tick {seq} forecast was linked to another Deriv tick")
+            require(int(forecast.get("deriv_epoch", 0)) == expected_epoch, f"Tick {seq} forecast epoch does not match its source tick")
+            forecast_tick_ids.append(str(forecast["deriv_tick_id"]))
+            if isinstance(latest.get("server_processing_ms"), (int, float)):
+                server_processing_ms.append(float(latest["server_processing_ms"]))
             ensemble = latest.get("ensemble") or {}
             p_even = ensemble.get("p_even")
             p_odd = ensemble.get("p_odd")
@@ -133,6 +147,11 @@ def run() -> None:
         print(f"oos_forecasts={time_machine.get('test_forecasts')}")
         print(f"oos_ablation_reconstruction={contribution.get('reconstruction_status')}")
         print(f"live_synthetic_ticks={len(live_digits)}")
+        print(f"two_second_tick_forecasts={len(forecast_tick_ids)}/{len(live_digits)}")
+        print(f"unique_forecast_tick_ids={len(set(forecast_tick_ids))}")
+        if server_processing_ms:
+            print(f"server_processing_ms_avg={sum(server_processing_ms) / len(server_processing_ms):.2f}")
+            print(f"server_processing_ms_max={max(server_processing_ms):.2f}")
         print(f"last_decision={(latest.get('ensemble') or {}).get('decision')}")
         print(f"last_probability_even={(latest.get('ensemble') or {}).get('p_even'):.6f}")
         print(f"history_after_live={state.get('history_size')}")
