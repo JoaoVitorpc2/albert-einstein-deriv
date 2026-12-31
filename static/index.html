@@ -4386,7 +4386,7 @@
     const timing={...(details.timing&&typeof details.timing==='object'?details.timing:{})};
     for(const key of [
       'proposal_latency_ms','buy_latency_ms','signal_age_ms','execution_window_ms','interval_ms',
-      'prediction_to_trade_start_ms','trade_pipeline_lock_wait_ms','contract_idle_wait_ms',
+      'prediction_to_trade_start_ms','buy_send_lock_wait_ms','contract_idle_wait_ms',
       'proposal_request_ms','proposal_response_to_buy_send_ms','tick_received_to_buy_send_ms',
       'prediction_ready_to_buy_send_ms','buy_request_ms','contract_subscribe_request_ms',
       'websocket_dispatch_wait_ms','processor_queue_wait_ms','queue_depth_at_enqueue','contract_open_duration_ms'
@@ -4497,7 +4497,7 @@
       ' · servidor '+format(data.server_total_ms)+
       ' · API '+format(data.api_round_trip_ms)+
       ' · início execução '+format(data.prediction_to_trade_start_ms)+
-      ' · lock execução '+format(data.trade_pipeline_lock_wait_ms)+
+      ' · fila lock buy '+format(data.buy_send_lock_wait_ms)+
       ' · espera contrato '+format(data.contract_idle_wait_ms)+
       ' · cotação '+format(data.proposal_latency_ms??data.proposal_request_ms)+
       ' · cotação→buy '+format(data.proposal_response_to_buy_send_ms)+
@@ -4537,7 +4537,7 @@
       ' · servidor total: '+format(server)+
       ' · ida/volta API: '+format(api)+
       ' · início execução: '+format(telemetryValue(data.prediction_to_trade_start_ms))+
-      ' · lock execução: '+format(telemetryValue(data.trade_pipeline_lock_wait_ms))+
+      ' · fila lock buy: '+format(telemetryValue(data.buy_send_lock_wait_ms))+
       ' · espera contrato: '+format(telemetryValue(data.contract_idle_wait_ms))+
       ' · cotação: '+format(telemetryValue(data.proposal_request_ms))+
       ' · cotação→buy: '+format(telemetryValue(data.proposal_response_to_buy_send_ms))+
