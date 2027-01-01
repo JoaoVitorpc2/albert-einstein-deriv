@@ -193,5 +193,79 @@ class ApiResilienceTests(unittest.TestCase):
         compile(source, str(script), "exec")
 
 
+    def test_local_diagnostics_prefers_live_tick_progress_over_recent_empty_state_poll(self):
+        registry = main.NeuralRegistry(
+            sqlite_path=Path(":memory:"),
+            legacy_state_paths=[],
+        )
+        try:
+            empty_recent = main.NeuralSession("client-empty-poll", "R_10")
+            empty_recent.updated_at = 999999.0
+
+            progressed = main.NeuralSession("client-live-session", "R_10")
+            progressed.updated_at = 1000.0
+            progressed.last_seq = 7
+            progressed.history.extend([1, 2, 3, 4, 5, 6, 7])
+            progressed.last_response = {
+                "seq": 7,
+                "digit": 8,
+                "parity": "EVEN",
+                "tick_source": "live_subscription",
+                "timestamp_source": "DERIV_LIVE_TICK",
+                "deriv_epoch": 1700000007,
+                "ensemble": {
+                    "decision": "WAIT",
+                    "p_even": 0.52,
+                    "p_odd": 0.48,
+                    "votes_even": 2,
+                    "votes_odd": 1,
+                    "votes_neutral": 3,
+                },
+            }
+            registry.sessions[("client-empty-poll", "R_10")] = empty_recent
+            registry.sessions[("client-live-session", "R_10")] = progressed
+
+            report = main._build_local_diagnostics_report(registry)
+
+            self.assertEqual(report["session"]["last_seq"], 7)
+            self.assertEqual(report["latest_tick"]["digit"], 8)
+            self.assertEqual(report["progress"]["state"], "LIVE_TICK_PROCESSED")
+            self.assertEqual(report["session_selection"]["candidate_sessions"], 2)
+            self.assertEqual(report["session_selection"]["sessions_with_live_ticks"], 1)
+            self.assertEqual(report["session_selection"]["candidates"][0]["last_seq"], 7)
+            self.assertNotIn("client-live-session", json.dumps(report))
+            self.assertNotIn("client-empty-poll", json.dumps(report))
+        finally:
+            if registry.db is not None:
+                registry.db.close()
+
+    def test_local_diagnostics_explains_seeded_history_waiting_for_first_live_tick(self):
+        registry = main.NeuralRegistry(
+            sqlite_path=Path(":memory:"),
+            legacy_state_paths=[],
+        )
+        try:
+            seeded = main.NeuralSession("client-seeded-session", "R_10")
+            seeded.history.extend([0, 1, 2, 3, 4] * 20)
+            seeded.ensemble_n = 270
+            seeded.last_seq = 0
+            seeded.updated_at = 1000.0
+            registry.sessions[("client-seeded-session", "R_10")] = seeded
+
+            report = main._build_local_diagnostics_report(registry)
+
+            self.assertEqual(report["session"]["last_seq"], 0)
+            self.assertEqual(report["session"]["history_size"], 100)
+            self.assertEqual(report["session"]["forecast_count"], 270)
+            self.assertEqual(
+                report["progress"]["state"],
+                "HISTORY_LOADED_AWAITING_LIVE_TICK",
+            )
+            self.assertEqual(report["session_selection"]["sessions_with_live_ticks"], 0)
+        finally:
+            if registry.db is not None:
+                registry.db.close()
+
+
 if __name__ == "__main__":
     unittest.main()
