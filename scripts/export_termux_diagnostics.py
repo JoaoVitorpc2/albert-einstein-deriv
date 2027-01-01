@@ -202,17 +202,43 @@ def main() -> int:
         print(f"Relatório salvo localmente: {output}")
         print(f"Sessão neural disponível: {'sim' if report.get('available') else 'não'}")
         if report.get("available"):
+            session = report.get("session") if isinstance(report.get("session"), dict) else {}
             ensemble = report.get("ensemble") if isinstance(report.get("ensemble"), dict) else {}
+            progress = report.get("progress") if isinstance(report.get("progress"), dict) else {}
+            selection = report.get("session_selection") if isinstance(report.get("session_selection"), dict) else {}
             print(
                 "Ativo: "
                 + str(report.get("symbol"))
-                + " | sequência: "
-                + str((report.get("session") or {}).get("last_seq", "—"))
-                + " | decisão: "
+                + " | sequência ao vivo: "
+                + str(session.get("last_seq", "—"))
+                + " | histórico: "
+                + str(session.get("history_size", "—"))
+                + " ticks"
+                + " | amostras prequential: "
+                + str(session.get("forecast_count", "—"))
+            )
+            print(
+                "Estado do fluxo: "
+                + str(progress.get("state", "UNKNOWN"))
+                + " | sessões analisadas: "
+                + str(selection.get("candidate_sessions", "—"))
+                + " | sessões com ticks ao vivo: "
+                + str(selection.get("sessions_with_live_ticks", "—"))
+            )
+            if progress.get("message"):
+                print(str(progress["message"]))
+            print(
+                "Decisão: "
                 + str(ensemble.get("decision", "WAIT"))
                 + " | votos PAR/ÍMPAR/NEUTRO: "
                 + f"{ensemble.get('votes_even', 0)}/{ensemble.get('votes_odd', 0)}/{ensemble.get('votes_neutral', 0)}"
             )
+            if progress.get("state") != "LIVE_TICK_PROCESSED":
+                print(
+                    "ATENÇÃO: ainda não há tick ao vivo processado nesta sessão. "
+                    "Confira no Chrome a conexão DEMO e a assinatura de ticks; "
+                    "não é necessário ativar a automação para este teste."
+                )
 
         if args.upload:
             token = getpass.getpass(

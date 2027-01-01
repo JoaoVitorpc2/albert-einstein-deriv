@@ -5187,6 +5187,12 @@ def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
                 "mode": "demo-only",
                 "available": False,
                 "message": "Nenhuma sessão neural ativa foi encontrada. Abra o painel local e aguarde os primeiros ticks.",
+                "session_selection": {
+                    "policy": "highest_live_sequence_then_prequential_progress",
+                    "candidate_sessions": 0,
+                    "sessions_with_live_ticks": 0,
+                    "candidates": [],
+                },
                 "health": {
                     "api_bind_scope": "127.0.0.1",
                     "database_backend": persistence.get("database_backend"),
@@ -5198,11 +5204,36 @@ def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
                     "state_load_errors": int(persistence.get("state_load_errors") or 0),
                 },
             }
-        key, _ = max(
-            candidates,
-            key=lambda item: _diagnostic_number(getattr(item[1], "updated_at", 0)) or 0,
-        )
+        def session_rank(item: tuple[tuple[str, str], NeuralSession]) -> tuple[int, int, int, int, float]:
+            candidate_session = item[1]
+            last_response = candidate_session.last_response
+            return (
+                int(candidate_session.last_seq or 0),
+                int(candidate_session.ensemble_n or 0),
+                len(candidate_session.history),
+                int(isinstance(last_response, dict) and bool(last_response)),
+                float(_diagnostic_number(candidate_session.updated_at) or 0.0),
+            )
+
+        ranked_candidates = sorted(candidates, key=session_rank, reverse=True)
+        key, _ = ranked_candidates[0]
         client_id, symbol = key
+        candidate_summaries = []
+        for candidate_key, candidate_session in ranked_candidates[:8]:
+            candidate_summaries.append({
+                "symbol": candidate_key[1],
+                "last_seq": int(candidate_session.last_seq or 0),
+                "history_size": len(candidate_session.history),
+                "prequential_samples": int(candidate_session.ensemble_n or 0),
+                "has_live_response": bool(
+                    isinstance(candidate_session.last_response, dict)
+                    and candidate_session.last_response
+                ),
+            })
+        sessions_with_live_ticks = sum(
+            1 for _, candidate_session in candidates
+            if int(candidate_session.last_seq or 0) > 0
+        )
         session_lock = registry.session_lock(client_id, symbol)
 
     with session_lock, registry.lock:
@@ -5324,6 +5355,19 @@ def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
             })
 
         persistence = registry.persistence_status()
+        progress_state = (
+            "LIVE_TICK_PROCESSED"
+            if int(session.last_seq or 0) > 0
+            else "HISTORY_LOADED_AWAITING_LIVE_TICK"
+            if len(session.history) > 0
+            else "NO_TICK_OR_SEED_YET"
+        )
+        progress_message = {
+            "LIVE_TICK_PROCESSED": "O motor já processou ao menos um tick depois da última sincronização do histórico.",
+            "HISTORY_LOADED_AWAITING_LIVE_TICK": "O histórico está carregado, mas nenhum tick ao vivo foi processado desde a última sincronização.",
+            "NO_TICK_OR_SEED_YET": "Esta sessão ainda não recebeu histórico nem ticks processados.",
+        }[progress_state]
+
         return {
             "schema_version": 1,
             "generated_at": generated_at,
@@ -5331,6 +5375,16 @@ def _build_local_diagnostics_report(registry: NeuralRegistry) -> dict[str, Any]:
             "mode": "demo-only",
             "available": True,
             "symbol": symbol,
+            "session_selection": {
+                "policy": "highest_live_sequence_then_prequential_progress",
+                "candidate_sessions": len(candidates),
+                "sessions_with_live_ticks": sessions_with_live_ticks,
+                "candidates": candidate_summaries,
+            },
+            "progress": {
+                "state": progress_state,
+                "message": progress_message,
+            },
             "health": {
                 "api_bind_scope": "127.0.0.1",
                 "database_backend": persistence.get("database_backend"),
