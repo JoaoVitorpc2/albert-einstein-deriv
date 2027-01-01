@@ -78,6 +78,12 @@ No painel local:
 
 O modo local usa a conexão DEMO pelo navegador; não usa o worker remoto. Não coloque token, senha ou segredo no GitHub, em arquivos do projeto ou nesta documentação. Não envie suas credenciais pelo chat.
 
+### Manter somente uma aba do painel conectada
+
+O navegador usa um identificador neural persistente para recuperar o histórico. Por isso, mantenha **uma única aba** de `http://127.0.0.1:8000` conectada à Deriv por vez. Abas adicionais podem disputar a mesma sequência e provocar ressincronizações.
+
+A interface reserva a sessão ao vivo com o bloqueio de abas do navegador. Se outra aba já estiver controlando o fluxo, a nova conexão será recusada com um aviso. Feche as abas duplicadas e continue na aba que já estiver conectada; não tente iniciar uma segunda conexão DEMO.
+
 ## 5. Evitar que o Android suspenda o Termux
 
 No Android/Samsung, abra as informações do aplicativo Termux e, em Bateria, escolha a opção que permita uso sem restrições ou em segundo plano (o nome pode variar conforme a versão).

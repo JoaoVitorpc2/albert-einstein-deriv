@@ -553,6 +553,7 @@
     pendingProposal:null, activeContract:null, auto:false, paused:false,
     tickCount:0, session:{trades:0,wins:0,losses:0,pl:0,lossStreak:0,martingaleStep:0,lastStake:0},
     log:[], systemLog:[], tradeResults:[], learner:null, demoUrl:null, demoAccountId:null, requestSeq:20, lastTradeTick:-100000,
+    liveSessionLockRelease:null, liveSessionLockPromise:null, liveSessionLeaseHeartbeat:null,
     pingTimer:null, staleTimer:null, reconnectTimer:null, reconnectAttempts:0,
     manualDisconnect:false, lastTickAt:0, lastDerivEpoch:null, demoAuth:null, wakeLock:null, rateLimitUntil:0,
     lastBuyRequestAtMs:0, buyIntervalStorageKey:null, buyIntervalTimer:null, deferredTradePrediction:null,
@@ -1730,14 +1731,14 @@
       if(state.manualDisconnect)return;
       try{
         if(mode==='public'){
-          connectSocket(PUBLIC_WS,'public',true);
+          await connectSocket(PUBLIC_WS,'public',true);
         }else{
           const auth=state.demoAuth;
           if(!auth)throw new Error('Credenciais temporárias da demo indisponíveis.');
           const data=await apiPost('/api/otp',{token:auth.token,app_id:auth.appId,account_id:auth.accountId});
           if(data.mode!=='demo'||!String(data.url).includes('/ws/demo?'))throw new Error('A Deriv não autorizou uma nova sessão demo.');
           state.demoUrl=data.url;
-          connectSocket(data.url,'demo',true);
+          await connectSocket(data.url,'demo',true);
         }
       }catch(e){
         if([400,401,403].includes(Number(e.status))){
@@ -3767,7 +3768,152 @@
       addLog('Subscrição de saldo em tempo real solicitada à Deriv.');
     }
   }
-  function connectSocket(url,mode,isReconnect=false){
+  const LIVE_SESSION_LOCK_NAME='albert-einstein-deriv-live-session:'+location.origin;
+  const LIVE_SESSION_LEASE_KEY='albertEinsteinLiveSessionLease_v1:'+location.origin;
+  const LIVE_SESSION_LEASE_TTL_MS=30000;
+  const LIVE_SESSION_TAB_ID=(window.crypto&&window.crypto.randomUUID)
+    ?window.crypto.randomUUID()
+    :String(Date.now())+'-'+Math.random().toString(36).slice(2);
+
+  function releaseLiveSessionLease(){
+    if(state.liveSessionLeaseHeartbeat){
+      clearInterval(state.liveSessionLeaseHeartbeat);
+      state.liveSessionLeaseHeartbeat=null;
+    }
+    const release=state.liveSessionLockRelease;
+    state.liveSessionLockRelease=null;
+    if(typeof release==='function'){
+      try{release();}catch(_){}
+    }
+  }
+
+  function acquireFallbackLiveSessionLease(){
+    try{
+      const now=Date.now();
+      const existing=JSON.parse(localStorage.getItem(LIVE_SESSION_LEASE_KEY)||'null');
+      if(existing&&existing.owner!==LIVE_SESSION_TAB_ID&&Number(existing.expires_at)>now){
+        addLog('Outra aba deste painel já controla a sessão ao vivo. Use somente uma aba para evitar disputa da sequência neural.','warn');
+        return false;
+      }
+      const writeLease=()=>localStorage.setItem(LIVE_SESSION_LEASE_KEY,JSON.stringify({
+        owner:LIVE_SESSION_TAB_ID,
+        expires_at:Date.now()+LIVE_SESSION_LEASE_TTL_MS
+      }));
+      writeLease();
+      const confirmed=JSON.parse(localStorage.getItem(LIVE_SESSION_LEASE_KEY)||'null');
+      if(!confirmed||confirmed.owner!==LIVE_SESSION_TAB_ID){
+        addLog('Outra aba assumiu a sessão ao vivo primeiro. A conexão desta aba foi bloqueada.','warn');
+        return false;
+      }
+      const release=()=>{
+        if(state.liveSessionLeaseHeartbeat){
+          clearInterval(state.liveSessionLeaseHeartbeat);
+          state.liveSessionLeaseHeartbeat=null;
+        }
+        try{
+          const current=JSON.parse(localStorage.getItem(LIVE_SESSION_LEASE_KEY)||'null');
+          if(current&&current.owner===LIVE_SESSION_TAB_ID)localStorage.removeItem(LIVE_SESSION_LEASE_KEY);
+        }catch(_){}
+      };
+      state.liveSessionLockRelease=release;
+      state.liveSessionLeaseHeartbeat=setInterval(()=>{
+        try{
+          const current=JSON.parse(localStorage.getItem(LIVE_SESSION_LEASE_KEY)||'null');
+          if(!current||current.owner!==LIVE_SESSION_TAB_ID){
+            const heldRelease=state.liveSessionLockRelease;
+            state.liveSessionLockRelease=null;
+            if(state.liveSessionLeaseHeartbeat){
+              clearInterval(state.liveSessionLeaseHeartbeat);
+              state.liveSessionLeaseHeartbeat=null;
+            }
+            state.manualDisconnect=true;
+            state.auto=false;
+            state.paused=true;
+            state.autoResumeAfterNeuralRecovery=false;
+            if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
+            if(typeof heldRelease==='function')heldRelease();
+            addLog('A reserva da sessão ao vivo foi perdida para outra aba. Esta conexão foi encerrada para proteger a sequência neural.','warn');
+            status('Sessão controlada por outra aba',false);
+            renderAutomationStatus('Outra aba assumiu o controle da sessão ao vivo. Mantenha somente uma aba conectada.');
+            return;
+          }
+          writeLease();
+        }catch(_){
+          state.manualDisconnect=true;
+          state.auto=false;
+          state.paused=true;
+          if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(__){}}
+          addLog('Não foi possível renovar a reserva entre abas. Conexão encerrada preventivamente.','warn');
+        }
+      },8000);
+      return true;
+    }catch(error){
+      addLog('O navegador não permitiu verificar a reserva entre abas ('+String(error&&error.message||error)+'). A conexão foi bloqueada por segurança.','warn');
+      return false;
+    }
+  }
+
+  async function acquireLiveSessionLease(){
+    if(state.liveSessionLockRelease)return true;
+    if(state.liveSessionLockPromise)return state.liveSessionLockPromise;
+    const task=(async()=>{
+      if(navigator.locks&&typeof navigator.locks.request==='function'){
+        let resolveReady;
+        let settled=false;
+        const ready=new Promise(resolve=>{resolveReady=resolve;});
+        try{
+          const request=navigator.locks.request(
+            LIVE_SESSION_LOCK_NAME,
+            {mode:'exclusive',ifAvailable:true},
+            async lock=>{
+              if(!lock){
+                settled=true;
+                resolveReady(false);
+                return;
+              }
+              let release;
+              const held=new Promise(resolve=>{release=resolve;});
+              state.liveSessionLockRelease=release;
+              settled=true;
+              resolveReady(true);
+              await held;
+              if(state.liveSessionLockRelease===release)state.liveSessionLockRelease=null;
+            }
+          );
+          request.catch(error=>{
+            if(!settled){
+              settled=true;
+              resolveReady(false);
+            }
+            addLog('Falha ao manter a reserva exclusiva da sessão entre abas: '+String(error&&error.message||error),'warn');
+          });
+        }catch(error){
+          if(!settled){
+            settled=true;
+            resolveReady(false);
+          }
+          addLog('Não foi possível reservar a sessão ao vivo neste navegador: '+String(error&&error.message||error),'warn');
+        }
+        return await ready;
+      }
+      return acquireFallbackLiveSessionLease();
+    })();
+    state.liveSessionLockPromise=task;
+    try{
+      return await task;
+    }finally{
+      if(state.liveSessionLockPromise===task)state.liveSessionLockPromise=null;
+    }
+  }
+
+  async function connectSocket(url,mode,isReconnect=false){
+    const ownsLiveSession=await acquireLiveSessionLease();
+    if(!ownsLiveSession){
+      status('Outra aba controla a sessão',false);
+      renderAutomationStatus('Outra aba deste painel já controla a sessão ao vivo. Feche as outras abas do bot e mantenha somente esta conectada.');
+      addLog('Conexão não iniciada: outra aba já possui a reserva exclusiva da sessão neural.','warn');
+      return false;
+    }
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
     clearConnectionTimers();
     state.contractSubscriptionId=null;state.contractSubscribedForId=null;state.contractSubscribePendingForId=null;
@@ -4214,11 +4360,12 @@
       addLog('Conexão encerrada. O bot tentará restabelecer o fluxo automaticamente.','warn');
       scheduleReconnect(closedMode);
     };
+    return true;
   }
   async function connectPublic(){
     if(state.cloudRunner){addLog('O worker já recebe os ticks no servidor. Desconecte-o antes de iniciar uma conexão de análise no navegador.','warn');return;}
     if(state.ws)disconnectNow();
-    connectSocket(PUBLIC_WS,'public');
+    await connectSocket(PUBLIC_WS,'public');
   }
   async function apiPost(path,payload){
     const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -4317,7 +4464,12 @@
         $('riskState').textContent='Conta DEMO conectada. Operação automática será iniciada assim que o fluxo e o motor neural sincronizarem.';
         renderAutomationStatus('Conectando à Deriv · o bot vai operar automaticamente quando a sincronização terminar.');
         addLog('Worker em nuvem não está habilitado neste serviço. Conexão DEMO aberta pelo navegador; operação automática ativada. Mantenha a página ativa durante a sessão.','warn');
-        connectSocket(data.url,'demo');
+        const socketStarted=await connectSocket(data.url,'demo');
+        if(!socketStarted){
+          state.auto=false;state.paused=true;state.demoAuth=null;state.demoUrl=null;
+          state.autoResumeAfterNeuralRecovery=false;
+          $('riskState').textContent='Outra aba controla a sessão ao vivo. Feche as outras abas do bot e conecte somente nesta.';
+        }
         return;
       }
 
@@ -5912,6 +6064,7 @@
     state.pauseReason='Desconectado manualmente.';
     releaseScreenWakeLock();
     if(state.ws){const old=state.ws;state.ws=null;try{old.close();}catch(_){}}
+    releaseLiveSessionLease();
     setMode('off');status('Desconectado',false);$('disconnect').disabled=true;$('stopBot').disabled=true;
     state.pendingProposal=null;state.activeContract=null;updateResetPLButton();renderAutomationStatus();
   }
@@ -6103,7 +6256,7 @@
       button.disabled=false;button.textContent='RECONSTRUIR REPLAY CRONOLÓGICO';
     }
   });
-  window.addEventListener('beforeunload',()=>{saveStore();flushLocalForecastBackup();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();if(state.ws)state.ws.close();});
+  window.addEventListener('beforeunload',()=>{saveStore();flushLocalForecastBackup();state.manualDisconnect=true;releaseScreenWakeLock();clearConnectionTimers();releaseLiveSessionLease();if(state.ws)state.ws.close();});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){saveStore();persistMartingaleState();flushLocalForecastBackup();}else{scheduleTradeOutboxRetry(0);if(state.auto&&state.mode==='demo')requestScreenWakeLock();}});
   if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));}
   restoreMartingaleConfig();

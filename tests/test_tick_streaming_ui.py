@@ -12,6 +12,25 @@ class TickStreamingUiTests(unittest.TestCase):
         end = cls.html.index("function queueNeuralTick(tick){", start)
         cls.queue_processor = cls.html[start:end]
 
+    def test_only_one_browser_tab_can_own_the_live_neural_session(self):
+        self.assertIn("navigator.locks.request", self.html)
+        self.assertIn("LIVE_SESSION_LOCK_NAME", self.html)
+        self.assertIn("ifAvailable:true", self.html)
+        self.assertIn("acquireFallbackLiveSessionLease()", self.html)
+        connect = self.html[
+            self.html.index("async function connectSocket(url,mode,isReconnect=false){"):
+            self.html.index("async function connectPublic(){")
+        ]
+        self.assertIn("const ownsLiveSession=await acquireLiveSessionLease()", connect)
+        self.assertIn("return false;", connect)
+        disconnect = self.html[
+            self.html.index("function disconnectNow(){"):
+            self.html.index("async function switchSymbol(){")
+        ]
+        self.assertIn("releaseLiveSessionLease()", disconnect)
+        self.assertIn("releaseLiveSessionLease()", self.html[self.html.index("window.addEventListener('beforeunload'"):])
+        self.assertIn("Outra aba deste painel já controla a sessão ao vivo", self.html)
+
     def test_live_queue_processes_every_tick_individually_without_batch_dropping_forecasts(self):
         self.assertNotIn("if(state.neuralPendingDigits.length>1)", self.queue_processor)
         self.assertNotIn("apiPost('/api/neural/tick_batch'", self.queue_processor)

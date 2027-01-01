@@ -91,7 +91,7 @@ class DerivOfficialApiIntegrityTests(unittest.TestCase):
     def test_local_panel_uses_one_shot_history_and_separate_live_ticks_subscription(self):
         source = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
         start = source.index("  function requestFeed(){")
-        end = source.index("\n  function connectSocket", start)
+        end = source.index("\n  async function connectSocket", start)
         request_feed = source[start:end]
 
         self.assertIn("ticks_history:sym,count:1000,end:'latest',style:'ticks',req_id:historyReqId", request_feed)
